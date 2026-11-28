@@ -27,12 +27,11 @@ export function shouldNotifyIncomingMessage(params: {
   currentUid?: string | null;
   seenIds: Set<string>;
 }): boolean {
-  const { viewerMode, message, currentUid, seenIds } = params;
+  const { viewerMode, message, seenIds } = params;
   if (!message.id || seenIds.has(message.id)) return false;
   if (viewerMode === 'lector') return false;
-  if (currentUid && message.authorUid && message.authorUid === currentUid) {
-    return false;
-  }
+  // Role direction strictly prevents self-echoes (socio never triggers on socio; coach never triggers on coach)
+  // while still allowing the owner/coach to test Member App (phone) <-> Coach App (PC) with the same Google account.
   if (viewerMode === 'socio') {
     return message.senderRole === 'coach';
   }
@@ -180,6 +179,8 @@ export async function showGymNotification(payload: {
   title: string;
   body: string;
   tag?: string;
+  icon?: string;
+  requireInteraction?: boolean;
 }): Promise<boolean> {
   if (typeof window === 'undefined' || typeof Notification === 'undefined') {
     return false;
@@ -188,11 +189,17 @@ export async function showGymNotification(payload: {
     return false;
   }
 
+  const iconHref =
+    payload.icon && payload.icon.startsWith('/') && !payload.icon.startsWith('//')
+      ? payload.icon
+      : '/icon-pedestal-192.png';
+
   const options: NotificationOptions = {
     body: payload.body,
     tag: payload.tag || `fd-alert-${Date.now()}`,
-    icon: '/icon-pedestal-192.png',
+    icon: iconHref,
     badge: '/icon-pedestal-192.png',
+    requireInteraction: payload.requireInteraction,
   };
 
   // Prefer Service Worker showNotification (works best on installed Android/iOS PWAs)

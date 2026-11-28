@@ -1,6 +1,14 @@
-import * as webpush from 'web-push';
-import firebaseConfig from '../../firebase-applet-config.json';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as webpushModule from 'web-push';
 import { isAllowedPushEndpoint, sanitizePushUrlPath } from '../utils/webPushValidation';
+
+interface FirebasePublicConfig {
+  projectId: string;
+  apiKey: string;
+  firestoreDatabaseId?: string;
+}
 
 interface FirestoreStringField {
   stringValue?: string;
@@ -15,12 +23,17 @@ interface FirestoreListResponse {
   documents?: FirestoreDocResponse[];
 }
 
+interface FirestoreRunQueryEntry {
+  document?: FirestoreDocResponse;
+}
+
 export interface SendPushRequestBody {
   targetType?: 'member' | 'staff' | 'all-members';
   targetMemberId?: string;
   title?: string;
   body?: string;
   url?: string;
+  icon?: string;
   tag?: string;
   badgeCount?: number;
 }
@@ -53,6 +66,54 @@ interface StoredPushSub {
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_\-]{1,128}$/;
 
+let cachedFirebaseConfig: FirebasePublicConfig | null = null;
+
+function loadFirebasePublicConfig(): FirebasePublicConfig {
+  if (cachedFirebaseConfig) return cachedFirebaseConfig;
+
+  const candidatePaths: string[] = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    candidatePaths.push(path.resolve(here, '../../firebase-applet-config.json'));
+  } catch {
+    // Ignore import.meta.url resolution issues
+  }
+
+  for (const filePath of candidatePaths) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<FirebasePublicConfig>;
+        if (parsed.projectId && parsed.apiKey) {
+          cachedFirebaseConfig = {
+            projectId: parsed.projectId,
+            apiKey: parsed.apiKey,
+            firestoreDatabaseId: parsed.firestoreDatabaseId || '(default)',
+          };
+          return cachedFirebaseConfig;
+        }
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  cachedFirebaseConfig = {
+    projectId: process.env.FIREBASE_PROJECT_ID || '',
+    apiKey: process.env.FIREBASE_WEB_API_KEY || '',
+    firestoreDatabaseId: process.env.FIREBASE_DATABASE_ID || '(default)',
+  };
+  return cachedFirebaseConfig;
+}
+
+function getWebPushClient(): typeof webpushModule {
+  const maybeDefault = (webpushModule as unknown as { default?: typeof webpushModule }).default;
+  return maybeDefault && typeof maybeDefault.sendNotification === 'function'
+    ? maybeDefault
+    : webpushModule;
+}
+
 export function getPublicPushConfig(): { configured: boolean; publicKey: string | null } {
   const publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
   const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
@@ -63,7 +124,7 @@ export function getPublicPushConfig(): { configured: boolean; publicKey: string 
 }
 
 async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseCaller | null> {
-  const apiKey = firebaseConfig.apiKey;
+  const { apiKey } = loadFirebasePublicConfig();
   if (!apiKey || !idToken || idToken.length > 4096) return null;
 
   try {
@@ -92,8 +153,8 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseC
 }
 
 function getFirestoreBaseUrl(): string {
-  const projectId = firebaseConfig.projectId;
-  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const { projectId, firestoreDatabaseId } = loadFirebasePublicConfig();
+  const dbId = firestoreDatabaseId || '(default)';
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId
   )}/databases/${encodeURIComponent(dbId)}/documents`;
@@ -113,27 +174,55 @@ function parsePushSubDoc(doc: FirestoreDocResponse): StoredPushSub | null {
   return { docName: doc.name, uid, endpoint, p256dh, auth };
 }
 
-async function fetchFirestorePushSubCollection(
-  relativeCollectionPath: string,
-  idToken: string
-): Promise<{ status: number; subs: StoredPushSub[] }> {
-  const url = `${getFirestoreBaseUrl()}/${relativeCollectionPath}?pageSize=50`;
-  const res = await fetch(url, {
-    method: 'GET',
+/**
+ * Runs a Firestore REST structured query with an explicit equality filter so
+ * hardened `allow list` rules (e.g. `existing().role == 'staff'` or `existing().uid == request.auth.uid`)
+ * evaluate cleanly instead of returning HTTP 403 on unfiltered listDocuments requests.
+ */
+async function queryFirestorePushSubCollection(params: {
+  parentRelativePath?: string;
+  collectionId: string;
+  filterField: string;
+  filterValue: string;
+  idToken: string;
+}): Promise<{ status: number; subs: StoredPushSub[] }> {
+  const baseUrl = getFirestoreBaseUrl();
+  const parentUrl = params.parentRelativePath
+    ? `${baseUrl}/${params.parentRelativePath}`
+    : baseUrl;
+
+  const res = await fetch(`${parentUrl}:runQuery`, {
+    method: 'POST',
     headers: {
-      Authorization: `Bearer ${idToken}`,
+      Authorization: `Bearer ${params.idToken}`,
+      'Content-Type': 'application/json',
       Accept: 'application/json',
     },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: params.collectionId }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: params.filterField },
+            op: 'EQUAL',
+            value: { stringValue: params.filterValue },
+          },
+        },
+        limit: 50,
+      },
+    }),
   });
+
   if (res.status === 404) {
     return { status: 200, subs: [] };
   }
   if (!res.ok) {
     return { status: res.status, subs: [] };
   }
-  const data = (await res.json()) as FirestoreListResponse;
-  const subs = (data.documents || [])
-    .map(parsePushSubDoc)
+
+  const rows = (await res.json()) as FirestoreRunQueryEntry[];
+  const subs = (Array.isArray(rows) ? rows : [])
+    .map((entry) => (entry.document ? parsePushSubDoc(entry.document) : null))
     .filter((item): item is StoredPushSub => item !== null);
   return { status: 200, subs };
 }
@@ -163,7 +252,13 @@ async function fetchAllMemberPushSubscriptions(
     const slice = memberIds.slice(i, i + batchSize);
     const results = await Promise.all(
       slice.map((memberId) =>
-        fetchFirestorePushSubCollection(`members/${encodeURIComponent(memberId)}/pushSubscriptions`, idToken)
+        queryFirestorePushSubCollection({
+          parentRelativePath: `members/${encodeURIComponent(memberId)}`,
+          collectionId: 'pushSubscriptions',
+          filterField: 'uid',
+          filterValue: memberId,
+          idToken,
+        })
       )
     );
     for (const r of results) {
@@ -171,6 +266,15 @@ async function fetchAllMemberPushSubscriptions(
     }
   }
   return { status: 200, subs: collected };
+}
+
+function sanitizeLocalIconPath(rawIcon: string | undefined): string {
+  if (!rawIcon || typeof rawIcon !== 'string') return '/icon-pedestal-192.png';
+  const trimmed = rawIcon.trim();
+  if (/^\/icon-[a-z0-9\-]+\.png$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return '/icon-pedestal-192.png';
 }
 
 export async function handleSendPushRequest(params: {
@@ -220,6 +324,7 @@ export async function handleSendPushRequest(params: {
   }
 
   const safeUrl = sanitizePushUrlPath(body.url);
+  const safeIcon = sanitizeLocalIconPath(body.icon);
   const safeTag =
     typeof body.tag === 'string' && body.tag.trim()
       ? body.tag.trim().slice(0, 80)
@@ -233,12 +338,20 @@ export async function handleSendPushRequest(params: {
     if (!VALID_ID_REGEX.test(targetMemberId)) {
       return { status: 400, payload: { ok: false, error: 'Valid targetMemberId is required.' } };
     }
-    fetched = await fetchFirestorePushSubCollection(
-      `members/${encodeURIComponent(targetMemberId)}/pushSubscriptions`,
-      idToken
-    );
+    fetched = await queryFirestorePushSubCollection({
+      parentRelativePath: `members/${encodeURIComponent(targetMemberId)}`,
+      collectionId: 'pushSubscriptions',
+      filterField: 'uid',
+      filterValue: targetMemberId,
+      idToken,
+    });
   } else if (targetType === 'staff') {
-    fetched = await fetchFirestorePushSubCollection('staffPushSubscriptions', idToken);
+    fetched = await queryFirestorePushSubCollection({
+      collectionId: 'staffPushSubscriptions',
+      filterField: 'role',
+      filterValue: 'staff',
+      idToken,
+    });
   } else {
     fetched = await fetchAllMemberPushSubscriptions(idToken);
   }
@@ -247,7 +360,7 @@ export async function handleSendPushRequest(params: {
     return { status: 403, payload: { ok: false, error: 'Not authorized to push to this target.' } };
   }
 
-  // Deduplicate by endpoint and avoid echoing back to the sender when pushing to a group
+  // Deduplicate by endpoint and avoid echoing back to the sender on club-wide broadcasts
   const deduped = new Map<string, StoredPushSub>();
   for (const sub of fetched.subs) {
     if (targetType === 'all-members' && sub.uid === caller.uid) continue;
@@ -264,12 +377,14 @@ export async function handleSendPushRequest(params: {
     };
   }
 
+  const webpush = getWebPushClient();
   webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
 
   const notificationJson = JSON.stringify({
     title,
     body: messageBody,
     url: safeUrl,
+    icon: safeIcon,
     tag: safeTag,
     badgeCount,
   });
@@ -299,7 +414,6 @@ export async function handleSendPushRequest(params: {
             ? Number((err as { statusCode?: unknown }).statusCode)
             : 0;
         if (statusCode === 404 || statusCode === 410) {
-          // Clean up expired subscription if caller has delete permission
           void fetch(`https://firestore.googleapis.com/v1/${sub.docName}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${idToken}` },

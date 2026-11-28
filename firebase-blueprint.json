@@ -53,6 +53,10 @@
           "type": "string",
           "maxLength": 40
         },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 120000
+        },
         "tier": {
           "type": "string",
           "enum": ["Socio Fundador", "Socio Club"]
@@ -640,6 +644,169 @@
         "status",
         "createdAt"
       ]
+    },
+    "ClassBooking": {
+      "title": "ClassBooking",
+      "description": "Live group class booking or cancellation made by a gym member for Jiu-Jitsu, Boxeo, or Jumping Fitness.",
+      "type": "object",
+      "properties": {
+        "bookingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "discipline": {
+          "type": "string",
+          "enum": ["Jiu-Jitsu", "Boxeo", "Jumping Fitness"]
+        },
+        "day": {
+          "type": "string",
+          "enum": ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"]
+        },
+        "time": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 16
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "memberAlias": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "memberCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "memberAvatarUrl": {
+          "type": "string",
+          "maxLength": 120000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmada", "anulada"]
+        },
+        "cancelReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "bookingId",
+        "classId",
+        "classTitle",
+        "discipline",
+        "day",
+        "time",
+        "memberId",
+        "memberName",
+        "memberCode",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkoutLog": {
+      "title": "WorkoutLog",
+      "description": "Immutable completed workout session logged by a member with muscle groups and exercises so coaches can avoid repeating muscle groups.",
+      "type": "object",
+      "properties": {
+        "logId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "dateIso": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 16
+        },
+        "dayLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "muscleGroups": {
+          "type": "array"
+        },
+        "exerciseNames": {
+          "type": "array"
+        },
+        "totalSets": {
+          "type": "number"
+        },
+        "totalVolumeKg": {
+          "type": "number"
+        },
+        "durationMin": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "logId",
+        "memberId",
+        "memberName",
+        "title",
+        "dateIso",
+        "dayLabel",
+        "muscleGroups",
+        "exerciseNames",
+        "totalSets",
+        "totalVolumeKg",
+        "durationMin",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -653,7 +820,7 @@
     },
     "/members/{memberId}": {
       "schema": { "$ref": "#/entities/GymMember" },
-      "description": "Operational member records (fee status, memberCode, alias, billingDay, loyaltyPoints, check-in stats) without PII."
+      "description": "Operational member records (fee status, memberCode, alias, avatarUrl, billingDay, loyaltyPoints, check-in stats) without PII."
     },
     "/members/{memberId}/private/{docId}": {
       "schema": { "$ref": "#/entities/MemberPrivateContact" },
@@ -686,6 +853,14 @@
     "/memberSuggestions/{suggestionId}": {
       "schema": { "$ref": "#/entities/MemberSuggestion" },
       "description": "Member feedback and suggestions sent to reception/management."
+    },
+    "/classBookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/ClassBooking" },
+      "description": "Live group class bookings and cancellations synced between members and coaches."
+    },
+    "/workoutLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WorkoutLog" },
+      "description": "Immutable completed workout logs with trained muscle groups and exercises."
     }
   }
 }

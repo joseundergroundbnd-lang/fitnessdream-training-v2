@@ -31,7 +31,7 @@ test('Dirty Dozen #1 & #11: Validation blueprints enforce hasAll, hasOnly, and s
 test('Dirty Dozen #2: Regular members cannot modify tier, feeStatus, monthlyFee, billingDay, loyaltyPoints, or outreachStatus on update', () => {
   assert.match(
     rulesText,
-    /affectedKeys\(\)\.hasOnly\(\[\s*'name',\s*'alias',\s*'goal',\s*'updatedAt'\s*\]\)/
+    /affectedKeys\(\)\.hasOnly\(\[\s*'name',\s*'alias',\s*'goal',\s*'avatarUrl',\s*'updatedAt'\s*\]\)/
   );
 });
 
@@ -80,6 +80,8 @@ test('Every collection in firebase-blueprint.json has an explicit match block in
     'directMessages',
     'clubAnnouncements',
     'memberSuggestions',
+    'classBookings',
+    'workoutLogs',
   ];
   for (const col of expectedMatches) {
     assert.ok(rulesText.includes(`match /${col}/`), `Missing match block for collection /${col}/`);
@@ -99,4 +101,12 @@ test('Club announcements & member suggestions enforce validation, non-blanket li
   assert.match(rulesText, /function isValidMemberSuggestion\(data\)/);
   assert.match(rulesText, /existing\(\)\.active == true/);
   assert.match(rulesText, /incoming\(\)\.status == 'nueva'/);
+});
+
+test('Class bookings and workout logs enforce owner/admin isolation, array bounds, and immutability', () => {
+  assert.match(rulesText, /function isValidClassBooking\(data\)/);
+  assert.match(rulesText, /function isValidWorkoutLog\(data\)/);
+  assert.match(rulesText, /match \/classBookings\/\{bookingId\}/);
+  assert.match(rulesText, /match \/workoutLogs\/\{logId\}/);
+  assert.match(rulesText, /data\.muscleGroups is list && data\.muscleGroups\.size\(\) >= 1 && data\.muscleGroups\.size\(\) <= 10/);
 });

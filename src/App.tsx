@@ -6,6 +6,7 @@ import {
   CalendarCheck,
   Camera,
   Dumbbell,
+  ExternalLink,
   FileText,
   Home,
   MapPin,
@@ -42,9 +43,11 @@ import {
 } from './firebase';
 import {
   addAuthorizedStaffEmail,
+  cancelLiveClassBooking,
   checkIsLiveAdmin,
   createWalkInPilotMember,
   fetchAllLiveMembersFromServer,
+  logLiveWorkoutSession,
   publishClubAnnouncement,
   publishLiveRoutine,
   removeAuthorizedStaffEmail,
@@ -55,16 +58,21 @@ import {
   subscribeAuthorizedStaff,
   subscribeClubAnnouncements,
   subscribeLiveAccessLogs,
+  subscribeLiveClassBookings,
   subscribeLiveMemberSelf,
   subscribeLiveMessages,
   subscribeLiveRoutines,
+  subscribeLiveWorkoutLogs,
   subscribeMemberSuggestions,
+  syncLiveClassBooking,
   updateLiveMemberReceptionSettings,
   upsertSignedInMemberProfile,
   type LiveAccessLog,
+  type LiveClassBookingDoc,
   type LiveCoachRoutineDoc,
   type LiveDirectMessageDoc,
   type LiveGymMember,
+  type LiveWorkoutLogDoc,
 } from './services/liveGymService';
 import {
   dispatchBackgroundPush,
@@ -142,6 +150,7 @@ import type {
   MemberSuggestionCategory,
   MonthlyChallengeCategory,
   MonthlyClubChallenge,
+  MuscleGroup,
   PeerChallengeMode,
   PeerWorkoutChallenge,
   SharedWorkoutPost,
@@ -390,6 +399,9 @@ export default function App() {
   const [isRefreshingMembers, setIsRefreshingMembers] = useState(false);
   const [liveMembers, setLiveMembers] = useState<LiveGymMember[]>([]);
   const [liveAccessLogs, setLiveAccessLogs] = useState<LiveAccessLog[]>([]);
+  const [liveClassBookings, setLiveClassBookings] = useState<LiveClassBookingDoc[]>([]);
+  const [liveWorkoutLogs, setLiveWorkoutLogs] = useState<LiveWorkoutLogDoc[]>([]);
+  const [liveMemberSelfReadyId, setLiveMemberSelfReadyId] = useState<string | null>(null);
   const [liveRoutines, setLiveRoutines] = useState<LiveCoachRoutineDoc[]>([]);
   const [liveMessages, setLiveMessages] = useState<LiveDirectMessageDoc[]>([]);
   const [liveAuthorizedStaff, setLiveAuthorizedStaff] = useState<AuthorizedStaffRecord[]>([]);
@@ -494,6 +506,7 @@ export default function App() {
           phone: currentProfile.phone || '',
           goal: currentProfile.goal || 'Hipertrofia y Fuerza',
           tier: currentProfile.tier || 'Socio Fundador',
+          avatarUrl: currentProfile.avatarUrl || redirectUser.photoURL || undefined,
         });
         setState((prev) => ({
           ...prev,
@@ -502,6 +515,7 @@ export default function App() {
             memberId: synced.id,
             name: synced.name,
             email: redirectUser.email || prev.profile.email,
+            avatarUrl: synced.avatarUrl || prev.profile.avatarUrl,
             founderNumber: synced.memberCode,
             feeStatus: synced.feeStatus,
             tier: synced.tier,
@@ -524,6 +538,9 @@ export default function App() {
         setIsLiveAdmin(false);
         setLiveMembers([]);
         setLiveAccessLogs([]);
+        setLiveClassBookings([]);
+        setLiveWorkoutLogs([]);
+        setLiveMemberSelfReadyId(null);
         setLiveRoutines([]);
         setLiveMessages([]);
         setLiveAuthorizedStaff([]);
@@ -565,8 +582,10 @@ export default function App() {
             phone: currentProfile.phone || '',
             goal: currentProfile.goal || 'Hipertrofia y Fuerza',
             tier: currentProfile.tier || 'Socio Fundador',
+            avatarUrl: currentProfile.avatarUrl || authUser.photoURL || undefined,
           })
             .then((created) => {
+              setLiveMemberSelfReadyId(created.id);
               setState((prev) => ({
                 ...prev,
                 profile: {
@@ -574,6 +593,7 @@ export default function App() {
                   memberId: created.id,
                   name: created.name,
                   email: authUser.email || prev.profile.email,
+                  avatarUrl: created.avatarUrl || prev.profile.avatarUrl,
                   founderNumber: created.memberCode,
                   feeStatus: created.feeStatus,
                   tier: created.tier,
@@ -591,6 +611,7 @@ export default function App() {
             });
           return;
         }
+        setLiveMemberSelfReadyId(selfDoc.id);
         setState((prev) => ({
           ...prev,
           profile: {
@@ -598,6 +619,7 @@ export default function App() {
             memberId: selfDoc.id,
             name: selfDoc.name || prev.profile.name,
             alias: selfDoc.alias || prev.profile.alias,
+            avatarUrl: selfDoc.avatarUrl || prev.profile.avatarUrl,
             tier: selfDoc.tier,
             goal: selfDoc.goal || prev.profile.goal,
             feeStatus: selfDoc.feeStatus,
@@ -645,21 +667,22 @@ export default function App() {
         }
         if (workspaceModeRef.current === 'socio' && newlyArrived.length > 0) {
           const latest = newlyArrived[0];
-          if (latest.createdByUid !== authUser.uid) {
-            const payload = formatIncomingRoutineNotification(latest);
-            setIncomingAlert({
-              id: latest.id,
-              title: payload.title,
-              body: payload.body,
-              actionLabel: 'Ver rutina',
-              target: 'socio-rutinas',
-              coachId: latest.coachId,
-            });
-            setAppNotificationBadge(newlyArrived.length);
-            playNotificationChime();
-            vibrateIncomingAlert();
-            void showGymNotification(payload);
-          }
+          const payload = formatIncomingRoutineNotification(latest);
+          setIncomingAlert({
+            id: latest.id,
+            title: payload.title,
+            body: payload.body,
+            actionLabel: 'Ver rutina',
+            target: 'socio-rutinas',
+            coachId: latest.coachId,
+          });
+          setAppNotificationBadge(newlyArrived.length);
+          playNotificationChime();
+          vibrateIncomingAlert();
+          void showGymNotification({
+            ...payload,
+            icon: appConfig.icon192Href,
+          });
         }
       })
     );
@@ -707,7 +730,11 @@ export default function App() {
             setAppNotificationBadge(notifyCandidates.length);
             playNotificationChime();
             vibrateIncomingAlert();
-            void showGymNotification(payload);
+            void showGymNotification({
+              ...payload,
+              icon: appConfig.icon192Href,
+              requireInteraction: workspaceModeRef.current !== 'socio',
+            });
           }
         },
         (msgErr) => {
@@ -719,6 +746,8 @@ export default function App() {
       )
     );
     unsubs.push(subscribeLiveAccessLogs(isLiveAdmin, authUser.uid, setLiveAccessLogs));
+    unsubs.push(subscribeLiveClassBookings(isLiveAdmin, authUser.uid, setLiveClassBookings));
+    unsubs.push(subscribeLiveWorkoutLogs(isLiveAdmin, authUser.uid, setLiveWorkoutLogs));
     unsubs.push(subscribeClubAnnouncements(isLiveAdmin, setLiveAnnouncements));
     unsubs.push(subscribeMemberSuggestions(isLiveAdmin, authUser.uid, setLiveSuggestions));
 
@@ -778,7 +807,11 @@ export default function App() {
               });
               playNotificationChime();
               vibrateIncomingAlert();
-              void showGymNotification(payload);
+              void showGymNotification({
+                ...payload,
+                icon: appConfig.icon192Href,
+                requireInteraction: true,
+              });
             }
           },
           (membersErr) => {
@@ -865,6 +898,7 @@ export default function App() {
       memberCode: sanitizeMemberCode(state.profile.founderNumber),
       name: state.profile.name,
       alias: state.profile.alias,
+      avatarUrl: state.profile.avatarUrl,
       tier: state.profile.tier,
       goal: state.profile.goal,
       feeStatus: state.profile.feeStatus,
@@ -1049,11 +1083,11 @@ export default function App() {
     return [...state.directMessages.filter((m) => !liveIds.has(m.id)), ...mappedLive];
   }, [authUser, liveMessages, state.directMessages]);
 
-  // Silently keep closed-app iOS/Android Push subscription synced whenever user is signed in with permission granted
+  // Silently keep closed-app iOS/Android/Desktop Push subscription synced once user & /members/{uid} are ready
   useEffect(() => {
     if (!authUser || notificationPermission !== 'granted') return;
     void registerDeviceForBackgroundPush({ user: authUser, isLiveAdmin });
-  }, [authUser, isLiveAdmin, notificationPermission]);
+  }, [authUser, isLiveAdmin, notificationPermission, liveMemberSelfReadyId]);
 
   const handleRequestNotificationPermission = async () => {
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
@@ -1087,6 +1121,9 @@ export default function App() {
         } else if (pushRes.status === 'ios_install_required') {
           pushNote =
             ' En iPhone, añade la app a tu Pantalla de inicio para recibir avisos también con la app cerrada.';
+        } else if (pushRes.status === 'server_not_configured') {
+          pushNote =
+            ' Aviso local activo (Web Push en segundo plano requiere desplegar las claves VAPID en el servidor).';
         }
       }
       await showGymNotification({
@@ -1096,6 +1133,8 @@ export default function App() {
             ? 'Te avisaremos al instante cuando tu Coach te envíe mensajes, audios o rutinas.'
             : 'Te avisaremos al instante cuando un socio se registre o envíe un mensaje.',
         tag: 'fd-permission-granted',
+        icon: appConfig.icon192Href,
+        requireInteraction: workspaceMode !== 'socio',
       });
       setAuthNotice({
         tone: 'success',
@@ -1113,8 +1152,29 @@ export default function App() {
   const handleTestNotification = async () => {
     playNotificationChime();
     vibrateIncomingAlert();
+    let pushSummaryNote = '';
     if (authUser) {
-      void registerDeviceForBackgroundPush({ user: authUser, isLiveAdmin });
+      const reg = await registerDeviceForBackgroundPush({ user: authUser, isLiveAdmin });
+      if (reg.status === 'subscribed') {
+        const dispatchRes = await dispatchBackgroundPush({
+          user: authUser,
+          targetType: workspaceMode === 'socio' ? 'member' : 'staff',
+          targetMemberId: workspaceMode === 'socio' ? authUser.uid : undefined,
+          title: 'Prueba Push en segundo plano · FitnessDreams',
+          body:
+            workspaceMode === 'socio'
+              ? '¡Confirmado! Recibirás mensajes y rutinas de tu Coach aunque la app esté cerrada.'
+              : '¡Confirmado! Recibirás avisos de socios en este ordenador/móvil incluso con la pestaña en segundo plano.',
+          url: workspaceMode === 'socio' ? '/' : window.location.pathname + window.location.search,
+          icon: appConfig.icon192Href,
+          tag: `fd-push-test-${Date.now()}`,
+        });
+        if (dispatchRes.ok && (dispatchRes.sent ?? 0) > 0) {
+          pushSummaryNote = ` Web Push en segundo plano enviado a ${dispatchRes.sent} dispositivo(s).`;
+        } else if (dispatchRes.configured === false) {
+          pushSummaryNote = ' (Web Push en servidor pendiente de configurar VAPID).';
+        }
+      }
     }
     const sent = await showGymNotification({
       title: 'Prueba de aviso · FitnessDreams Benidorm',
@@ -1123,11 +1183,13 @@ export default function App() {
           ? 'Así te avisaremos cuando Coach Javi o Joel te envíen un mensaje, audio o rutina.'
           : 'Así te avisaremos cuando un socio se registre o envíe un mensaje.',
       tag: `fd-test-${Date.now()}`,
+      icon: appConfig.icon192Href,
+      requireInteraction: workspaceMode !== 'socio',
     });
     setAuthNotice({
       tone: sent ? 'success' : 'warning',
       message: sent
-        ? 'Notificación de prueba enviada. Si no la ves en pantalla, revisa que el modo No Molestar no esté activado.'
+        ? `Notificación de prueba enviada.${pushSummaryNote} Si no la ves en pantalla, revisa que el modo No Molestar no esté activado.`
         : 'Permite primero las notificaciones en tu navegador para ver avisos del sistema.',
     });
   };
@@ -1161,7 +1223,9 @@ export default function App() {
         phone: state.profile.phone,
         goal: state.profile.goal,
         tier: state.profile.tier,
+        avatarUrl: state.profile.avatarUrl || user.photoURL || undefined,
       });
+      setLiveMemberSelfReadyId(synced.id);
       setState((prev) => ({
         ...prev,
         profile: {
@@ -1554,7 +1618,9 @@ export default function App() {
           phone: data.phone,
           goal: data.goal,
           tier: assignedTier,
+          avatarUrl: data.avatarUrl || authUser.photoURL || undefined,
         });
+        setLiveMemberSelfReadyId(synced.id);
         setState((prev) => ({
           ...prev,
           profile: {
@@ -1576,6 +1642,7 @@ export default function App() {
             title: `Nuevo socio registrado · ${synced.name}`,
             body: `${synced.name} (@${cleanAlias} · ${synced.memberCode}) se acaba de registrar en FitnessDreams.`,
             url: '/?mode=direccion',
+            icon: '/icon-direccion-192.png',
             tag: `fd-member-${synced.id}`,
           });
         }
@@ -1638,6 +1705,7 @@ export default function App() {
           phone: updates.phone,
           goal: updates.goal,
           tier: state.profile.tier,
+          avatarUrl: updates.avatarUrl || authUser.photoURL || undefined,
         });
       } catch {
         // Keep local update smoothly
@@ -1806,6 +1874,7 @@ export default function App() {
           title: `Nueva rutina de Coach ${routine.coachName}`,
           body: `${routine.frequency}: ${routine.title}. Pulsa para abrirla en Entreno.`,
           url: '/',
+          icon: '/icon-pedestal-192.png',
           tag: `fd-routine-${routine.id}`,
         });
       });
@@ -1875,6 +1944,20 @@ export default function App() {
       durationMin: summary.durationMin,
     };
 
+    // Capture trained muscle groups & exercise names for Coach 360° anti-repeat dossier
+    const exercisesWithProgress = state.activeExercises.filter((ex) =>
+      ex.sets.some((s) => s.completed)
+    );
+    const sourceExercises =
+      exercisesWithProgress.length > 0 ? exercisesWithProgress : state.activeExercises;
+    const trainedMuscleGroups: MuscleGroup[] = Array.from(
+      new Set(sourceExercises.map((ex) => ex.muscleGroup).filter(Boolean))
+    );
+    const trainedExerciseNames = sourceExercises
+      .map((ex) => ex.machineName)
+      .filter(Boolean)
+      .slice(0, 14);
+
     setState((prev) => {
       const nextDays = [...prev.profile.weeklyDaysDone];
       const nextSlot = nextDays.findIndex((d) => !d);
@@ -1897,6 +1980,21 @@ export default function App() {
         })),
       };
     });
+
+    if (authUser) {
+      void logLiveWorkoutSession({
+        memberId: authUser.uid,
+        memberName: state.profile.name,
+        title: summary.title,
+        muscleGroups: trainedMuscleGroups.length > 0 ? trainedMuscleGroups : ['Pecho'],
+        exerciseNames: trainedExerciseNames,
+        totalSets: summary.totalSets,
+        totalVolumeKg: summary.totalVolumeKg,
+        durationMin: summary.durationMin,
+      }).catch(() => {
+        // Keep local workout log intact if offline
+      });
+    }
   };
 
   const handleBookClass = (classId: string): string | null => {
@@ -1922,6 +2020,22 @@ export default function App() {
         activityPacks: packResult.updated,
       },
     }));
+
+    if (authUser) {
+      void syncLiveClassBooking({
+        memberId: authUser.uid,
+        memberName: state.profile.name,
+        memberAlias: getDisplayAlias(state.profile.alias, state.profile.name),
+        memberCode: sanitizeMemberCode(state.profile.founderNumber),
+        classId: target.id,
+        classTitle: target.title,
+        discipline: target.discipline,
+        day: target.day,
+        time: target.time,
+      }).catch(() => {
+        // Keep local booking intact if offline
+      });
+    }
     return null;
   };
 
@@ -1956,6 +2070,16 @@ export default function App() {
         activityPacks: refundResult.updated,
       },
     }));
+
+    if (authUser) {
+      void cancelLiveClassBooking({
+        memberId: authUser.uid,
+        classId: target.id,
+        cancelReason: cleanReason,
+      }).catch(() => {
+        // Keep local cancellation intact if offline
+      });
+    }
     return null;
   };
 
@@ -2237,6 +2361,11 @@ export default function App() {
         audioDurationSec: msg.audioDurationSec,
       });
 
+      // Ensure sender device stays subscribed for replies if permission is already granted
+      if (notificationPermission === 'granted') {
+        void registerDeviceForBackgroundPush({ user: authUser, isLiveAdmin });
+      }
+
       // Dispatch closed-app background Web Push (iOS Home Screen PWA + Android + Desktop)
       const isCoachSender = msg.senderRole === 'coach';
       const senderLabel = isCoachSender
@@ -2246,6 +2375,16 @@ export default function App() {
         msg.kind === 'audio'
           ? `Nota de voz (${Math.max(1, Math.round(msg.audioDurationSec ?? 5))}s). Pulsa para escucharla.`
           : (msg.text || 'Nuevo mensaje en FitnessDreams').slice(0, 140);
+      const targetUrl = isCoachSender
+        ? '/'
+        : msg.coachId === 'coach-joel'
+          ? '/?mode=coach-joel'
+          : '/?mode=coach-javi';
+      const targetIcon = isCoachSender
+        ? '/icon-pedestal-192.png'
+        : msg.coachId === 'coach-joel'
+          ? '/icon-coach-joel-192.png'
+          : '/icon-coach-javi-192.png';
 
       void dispatchBackgroundPush({
         user: authUser,
@@ -2256,7 +2395,8 @@ export default function App() {
             ? `Nueva nota de voz de ${senderLabel}`
             : `Nuevo mensaje de ${senderLabel}`,
         body: pushBody,
-        url: isCoachSender ? '/' : '/?mode=coach-javi',
+        url: targetUrl,
+        icon: targetIcon,
         tag: `fd-msg-${msgId}`,
       });
 
@@ -2738,7 +2878,20 @@ export default function App() {
                 Pase QR
               </button>
             ) : workspaceMode === 'coach' ? (
-              <PWAInstallButton compact appId={standaloneAppId} />
+              <>
+                <a
+                  href="/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <QrCode className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">Mi App Socio</span>
+                  <span className="sm:hidden">Socio</span>
+                  <ExternalLink className="w-3 h-3 shrink-0 opacity-75" />
+                </a>
+                <PWAInstallButton compact appId={standaloneAppId} />
+              </>
             ) : (
               <>
                 <PWAInstallButton compact appId="direccion" />
@@ -2853,6 +3006,35 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-24 md:pb-12 space-y-6">
+        {/* Clean 1-tap notification activation for App Socio ONLY when browser permission isn't granted yet */}
+        {workspaceMode === 'socio' &&
+          notificationPermission !== 'granted' &&
+          (notificationPermission === 'default' ||
+            (typeof navigator !== 'undefined' &&
+              typeof window !== 'undefined' &&
+              isIosBrowserNotInstalled(
+                navigator.userAgent || '',
+                window.matchMedia('(display-mode: standalone)').matches ||
+                  (window.navigator as unknown as { standalone?: boolean }).standalone === true
+              ))) && (
+            <div className="rounded-2xl bg-[#0D1624] border border-[#00A8FF]/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Bell className="w-4 h-4 text-[#33C1FF] shrink-0" />
+                <p className="text-xs text-slate-200 font-medium">
+                  Activa las notificaciones para recibir mensajes y rutinas de tu Coach aunque la
+                  app esté cerrada.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleRequestNotificationPermission()}
+                className="min-h-[36px] px-3.5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Activar avisos
+              </button>
+            </div>
+          )}
+
         {/* RECEPTION / DIRECTION-ONLY TOOLS BAR (Completely absent from App Socio and Coach apps) */}
         {showReceptionToolbar && (
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/8">
@@ -2983,6 +3165,11 @@ export default function App() {
             onSignOutGoogle={handleSignOutGoogle}
             liveMembers={liveMembers}
             localDemoMembers={localDemoMembers}
+            liveAccessLogs={liveAccessLogs}
+            liveWorkoutLogs={liveWorkoutLogs}
+            liveClassBookings={liveClassBookings}
+            classes={state.classes}
+            currentMemberAvatarUrl={state.profile.avatarUrl}
             coachRoutines={mergedCoachRoutines}
             directMessages={mergedDirectMessages}
             onSendDirectMessage={handleSendDirectMessage}
@@ -3038,6 +3225,8 @@ export default function App() {
             liveMembers={liveMembers}
             localDemoMembers={localDemoMembers}
             liveAccessLogs={liveAccessLogs}
+            liveWorkoutLogs={liveWorkoutLogs}
+            liveClassBookings={liveClassBookings}
             onToggleLiveMemberFee={handleToggleLiveMemberFee}
             onUpdateMemberReceptionSettings={handleUpdateMemberReceptionSettings}
             onCreateWalkInMember={handleCreateWalkInMember}

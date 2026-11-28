@@ -46,7 +46,12 @@ import {
   getAtRiskMembers,
 } from '../utils/gymLogic';
 import type { User } from 'firebase/auth';
-import type { LiveAccessLog, LiveGymMember } from '../services/liveGymService';
+import type {
+  LiveAccessLog,
+  LiveClassBookingDoc,
+  LiveGymMember,
+  LiveWorkoutLogDoc,
+} from '../services/liveGymService';
 import type { FeeStatus } from '../types/gym';
 import type { AuthorizedStaffRecord, AuthorizedStaffRole } from '../utils/staffAuth';
 import { buildCoachChatContacts } from '../utils/messaging';
@@ -104,6 +109,8 @@ interface AdminDashboardViewProps {
   liveMembers: LiveGymMember[];
   localDemoMembers: LiveGymMember[];
   liveAccessLogs: LiveAccessLog[];
+  liveWorkoutLogs?: LiveWorkoutLogDoc[];
+  liveClassBookings?: LiveClassBookingDoc[];
   onToggleLiveMemberFee: (memberId: string, nextStatus: FeeStatus) => Promise<void>;
   onUpdateMemberReceptionSettings?: (
     memberId: string,
@@ -185,6 +192,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   liveMembers,
   localDemoMembers,
   liveAccessLogs,
+  liveWorkoutLogs = [],
+  liveClassBookings = [],
   onToggleLiveMemberFee,
   onUpdateMemberReceptionSettings,
   onCreateWalkInMember,
@@ -1667,6 +1676,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           onSignOutGoogle={onSignOutGoogle}
           liveMembers={liveMembers}
           localDemoMembers={localDemoMembers}
+          liveAccessLogs={liveAccessLogs}
+          liveWorkoutLogs={liveWorkoutLogs}
+          liveClassBookings={liveClassBookings}
+          classes={classes}
+          currentMemberAvatarUrl={memberProfile.avatarUrl}
           coachRoutines={coachRoutines}
           directMessages={directMessages}
           onSendDirectMessage={onSendDirectMessage}

@@ -46,6 +46,7 @@ export interface LiveGymMember {
   memberCode: string;
   name: string;
   alias?: string;
+  avatarUrl?: string;
   tier: 'Socio Fundador' | 'Socio Club';
   goal: string;
   feeStatus: FeeStatus;
@@ -62,6 +63,38 @@ export interface LiveGymMember {
   isRealMember: boolean;
   email?: string;
   phone?: string;
+}
+
+export interface LiveClassBookingDoc {
+  id: string;
+  classId: string;
+  classTitle: string;
+  discipline: import('../types/gym').ClassDiscipline;
+  day: import('../types/gym').GymClassSession['day'];
+  time: string;
+  memberId: string;
+  memberName: string;
+  memberAlias?: string;
+  memberCode: string;
+  memberAvatarUrl?: string;
+  status: 'confirmada' | 'anulada';
+  cancelReason?: string;
+  createdAtMs: number;
+}
+
+export interface LiveWorkoutLogDoc {
+  id: string;
+  memberId: string;
+  memberName: string;
+  title: string;
+  dateIso: string;
+  dayLabel: string;
+  muscleGroups: import('../types/gym').MuscleGroup[];
+  exerciseNames: string[];
+  totalSets: number;
+  totalVolumeKg: number;
+  durationMin: number;
+  createdAtMs: number;
 }
 
 export interface LiveAccessLog {
@@ -229,6 +262,8 @@ function mapMemberDocToLiveGymMember(
     memberCode: String(d.memberCode ?? 'FD-0001'),
     name: String(d.name ?? 'Socio'),
     alias: typeof d.alias === 'string' && d.alias.trim() ? d.alias.trim() : undefined,
+    avatarUrl:
+      typeof d.avatarUrl === 'string' && d.avatarUrl.trim() ? d.avatarUrl.trim() : undefined,
     tier: d.tier === 'Socio Club' ? 'Socio Club' : 'Socio Fundador',
     goal: String(d.goal ?? ''),
     feeStatus: normalizeFeeStatus(d.feeStatus),
@@ -361,6 +396,7 @@ export async function upsertSignedInMemberProfile(
   profileInput: {
     name: string;
     alias?: string;
+    avatarUrl?: string;
     email: string;
     phone: string;
     goal: string;
@@ -380,6 +416,9 @@ export async function upsertSignedInMemberProfile(
       40,
       'Socio'
     );
+    const rawAvatar = (profileInput.avatarUrl || user.photoURL || '').trim();
+    const cleanAvatarUrl =
+      rawAvatar && rawAvatar.length <= 120000 ? rawAvatar : '';
     const cleanGoal = clampText(profileInput.goal || 'Hipertrofia y Fuerza', 120, 'Hipertrofia y Fuerza');
     const defaultTier: 'Socio Fundador' | 'Socio Club' =
       profileInput.tier === 'Socio Fundador' ? 'Socio Fundador' : 'Socio Club';
@@ -390,29 +429,34 @@ export async function upsertSignedInMemberProfile(
       const memberCode = generateMemberCodeFromUid(uid);
       const monthlyFee = defaultTier === 'Socio Fundador' ? 34.9 : 46.9;
 
+      const createPayload: Record<string, unknown> = {
+        uid,
+        memberCode,
+        name: cleanName,
+        alias: cleanAlias,
+        tier: defaultTier,
+        goal: cleanGoal,
+        feeStatus: 'al-dia',
+        monthlyFee,
+        billingDay: 5,
+        loyaltyPoints: 0,
+        streakDays: 1,
+        totalCheckIns: 0,
+        lastCheckInLabel: 'Recién registrado',
+        daysSinceLastVisit: 0,
+        outreachStatus: 'pendiente',
+        assignedCoach: 'Javi Busta',
+        isRealMember: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanAvatarUrl) {
+        createPayload.avatarUrl = cleanAvatarUrl;
+      }
+
       // 1. Write the main /members/{uid} document first so it can never be rolled back by PII subdoc writes
       await withCloudWriteTimeout(
-        setDoc(memberRef, {
-          uid,
-          memberCode,
-          name: cleanName,
-          alias: cleanAlias,
-          tier: defaultTier,
-          goal: cleanGoal,
-          feeStatus: 'al-dia',
-          monthlyFee,
-          billingDay: 5,
-          loyaltyPoints: 0,
-          streakDays: 1,
-          totalCheckIns: 0,
-          lastCheckInLabel: 'Recién registrado',
-          daysSinceLastVisit: 0,
-          outreachStatus: 'pendiente',
-          assignedCoach: 'Javi Busta',
-          isRealMember: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
+        setDoc(memberRef, createPayload),
         'registrar tu ficha de socio'
       );
 
@@ -438,6 +482,7 @@ export async function upsertSignedInMemberProfile(
         memberCode,
         name: cleanName,
         alias: cleanAlias,
+        avatarUrl: cleanAvatarUrl || undefined,
         tier: defaultTier,
         goal: cleanGoal,
         feeStatus: 'al-dia',
@@ -456,14 +501,18 @@ export async function upsertSignedInMemberProfile(
       };
     }
 
-    // Update ONLY Tier-2 allowed profile fields (name, alias, goal) — tier & billing belong to Reception!
+    // Update ONLY Tier-2 allowed profile fields (name, alias, goal, avatarUrl) — tier & billing belong to Reception!
+    const updatePayload: Record<string, unknown> = {
+      name: cleanName,
+      alias: cleanAlias,
+      goal: cleanGoal,
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanAvatarUrl) {
+      updatePayload.avatarUrl = cleanAvatarUrl;
+    }
     await withCloudWriteTimeout(
-      updateDoc(memberRef, {
-        name: cleanName,
-        alias: cleanAlias,
-        goal: cleanGoal,
-        updatedAt: serverTimestamp(),
-      }),
+      updateDoc(memberRef, updatePayload),
       'actualizar tu perfil de socio'
     );
     try {
@@ -503,6 +552,9 @@ export async function upsertSignedInMemberProfile(
       memberCode: String(data.memberCode ?? generateMemberCodeFromUid(uid)),
       name: cleanName,
       alias: cleanAlias,
+      avatarUrl:
+        cleanAvatarUrl ||
+        (typeof data.avatarUrl === 'string' && data.avatarUrl.trim() ? data.avatarUrl.trim() : undefined),
       tier: persistedTier,
       goal: cleanGoal,
       feeStatus: normalizeFeeStatus(data.feeStatus),
@@ -1049,6 +1101,8 @@ export function subscribeLiveMemberSelf(
         memberCode: String(d.memberCode ?? generateMemberCodeFromUid(cleanUid)),
         name: String(d.name ?? 'Socio'),
         alias: typeof d.alias === 'string' && d.alias.trim() ? d.alias.trim() : undefined,
+        avatarUrl:
+          typeof d.avatarUrl === 'string' && d.avatarUrl.trim() ? d.avatarUrl.trim() : undefined,
         tier: d.tier === 'Socio Club' ? 'Socio Club' : 'Socio Fundador',
         goal: String(d.goal ?? ''),
         feeStatus: normalizeFeeStatus(d.feeStatus),
@@ -1402,4 +1456,243 @@ export async function submitLiveMemberSuggestion(params: {
   } catch (error) {
     throw new Error(formatFirestoreErrorMessage(error, 'enviar tu sugerencia'));
   }
+}
+
+export async function syncLiveClassBooking(params: {
+  classId: string;
+  classTitle: string;
+  discipline: import('../types/gym').ClassDiscipline;
+  day: import('../types/gym').GymClassSession['day'];
+  time: string;
+  memberId: string;
+  memberName: string;
+  memberAlias?: string;
+  memberCode: string;
+  memberAvatarUrl?: string;
+}): Promise<void> {
+  const cleanClassId = sanitizeId(params.classId);
+  const cleanMemberId = sanitizeId(params.memberId);
+  const bookingId = sanitizeId(`${cleanClassId}__${cleanMemberId}`);
+  const ref = doc(db, 'classBookings', bookingId);
+  const cleanAvatar =
+    params.memberAvatarUrl && params.memberAvatarUrl.trim().length <= 120000
+      ? params.memberAvatarUrl.trim()
+      : '';
+
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      const updatePayload: Record<string, unknown> = {
+        status: 'confirmada',
+        memberName: clampText(params.memberName, 100, 'Socio'),
+        updatedAt: serverTimestamp(),
+      };
+      if (params.memberAlias?.trim()) {
+        updatePayload.memberAlias = clampText(params.memberAlias, 40);
+      }
+      if (cleanAvatar) {
+        updatePayload.memberAvatarUrl = cleanAvatar;
+      }
+      await withCloudWriteTimeout(updateDoc(ref, updatePayload), 'confirmar tu reserva de clase', 6000);
+    } else {
+      const createPayload: Record<string, unknown> = {
+        bookingId,
+        classId: cleanClassId,
+        classTitle: clampText(params.classTitle, 120, 'Clase Dirigida'),
+        discipline: params.discipline,
+        day: params.day,
+        time: clampText(params.time, 16, '19:00'),
+        memberId: cleanMemberId,
+        memberName: clampText(params.memberName, 100, 'Socio'),
+        memberCode: sanitizeMemberCode(params.memberCode || 'FD-0001'),
+        status: 'confirmada',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (params.memberAlias?.trim()) {
+        createPayload.memberAlias = clampText(params.memberAlias, 40);
+      }
+      if (cleanAvatar) {
+        createPayload.memberAvatarUrl = cleanAvatar;
+      }
+      await withCloudWriteTimeout(setDoc(ref, createPayload), 'guardar tu reserva de clase', 6000);
+    }
+  } catch (error) {
+    console.warn('[FitnessDreams] Aviso sincronizando reserva de clase:', error);
+  }
+}
+
+export async function cancelLiveClassBooking(params: {
+  classId: string;
+  memberId: string;
+  cancelReason: string;
+}): Promise<void> {
+  const cleanClassId = sanitizeId(params.classId);
+  const cleanMemberId = sanitizeId(params.memberId);
+  const bookingId = sanitizeId(`${cleanClassId}__${cleanMemberId}`);
+  const ref = doc(db, 'classBookings', bookingId);
+  try {
+    const existing = await getDoc(ref);
+    if (!existing.exists()) return;
+    await withCloudWriteTimeout(
+      updateDoc(ref, {
+        status: 'anulada',
+        cancelReason: clampText(params.cancelReason, 300, 'Anulada por el socio'),
+        updatedAt: serverTimestamp(),
+      }),
+      'anular tu reserva de clase',
+      6000
+    );
+  } catch (error) {
+    console.warn('[FitnessDreams] Aviso anulando reserva de clase en la nube:', error);
+  }
+}
+
+export function subscribeLiveClassBookings(
+  isAdminUser: boolean,
+  uid: string,
+  onData: (bookings: LiveClassBookingDoc[]) => void
+): Unsubscribe {
+  const path = 'classBookings';
+  const q = isAdminUser
+    ? query(collection(db, path), limit(200))
+    : query(collection(db, path), where('memberId', '==', sanitizeId(uid)), limit(40));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: LiveClassBookingDoc[] = snapshot.docs
+        .map((snap) => {
+          const d = snap.data();
+          const ts = formatTimestampLabel(d.updatedAt ?? d.createdAt);
+          const discipline: LiveClassBookingDoc['discipline'] =
+            d.discipline === 'Boxeo' || d.discipline === 'Jumping Fitness'
+              ? d.discipline
+              : 'Jiu-Jitsu';
+          const day: LiveClassBookingDoc['day'] =
+            d.day === 'Mar' || d.day === 'Mié' || d.day === 'Jue' || d.day === 'Vie' || d.day === 'Sáb'
+              ? d.day
+              : 'Lun';
+          return {
+            id: snap.id,
+            classId: String(d.classId ?? ''),
+            classTitle: String(d.classTitle ?? 'Clase Dirigida'),
+            discipline,
+            day,
+            time: String(d.time ?? '19:00'),
+            memberId: String(d.memberId ?? ''),
+            memberName: String(d.memberName ?? 'Socio'),
+            memberAlias: typeof d.memberAlias === 'string' && d.memberAlias ? d.memberAlias : undefined,
+            memberCode: String(d.memberCode ?? 'FD-0001'),
+            memberAvatarUrl:
+              typeof d.memberAvatarUrl === 'string' && d.memberAvatarUrl
+                ? d.memberAvatarUrl
+                : undefined,
+            status: (d.status === 'anulada' ? 'anulada' : 'confirmada') as 'confirmada' | 'anulada',
+            cancelReason: typeof d.cancelReason === 'string' ? d.cancelReason : undefined,
+            createdAtMs: ts.ms,
+          };
+        })
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list);
+    },
+    (error) => {
+      console.warn('[FitnessDreams] Error suscripción classBookings:', error);
+    }
+  );
+}
+
+export async function logLiveWorkoutSession(params: {
+  memberId: string;
+  memberName: string;
+  title: string;
+  muscleGroups: import('../types/gym').MuscleGroup[];
+  exerciseNames: string[];
+  totalSets: number;
+  totalVolumeKg: number;
+  durationMin: number;
+}): Promise<void> {
+  const cleanMemberId = sanitizeId(params.memberId);
+  const logId = sanitizeId(`wk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+  const now = new Date();
+  const dateIso = now.toISOString().slice(0, 10);
+  const dayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+  const dayLabel = `${dayNames[now.getDay()]} ${String(now.getDate()).padStart(2, '0')}/${String(
+    now.getMonth() + 1
+  ).padStart(2, '0')}`;
+
+  const uniqueMuscles = Array.from(new Set(params.muscleGroups)).slice(0, 10);
+  if (uniqueMuscles.length === 0) {
+    uniqueMuscles.push('Core / Funcional');
+  }
+  const cleanExercises = params.exerciseNames
+    .map((n) => clampText(n, 100))
+    .filter(Boolean)
+    .slice(0, 20);
+
+  try {
+    await withCloudWriteTimeout(
+      setDoc(doc(db, 'workoutLogs', logId), {
+        logId,
+        memberId: cleanMemberId,
+        memberName: clampText(params.memberName, 100, 'Socio'),
+        title: clampText(params.title, 120, 'Sesión en Sala'),
+        dateIso,
+        dayLabel,
+        muscleGroups: uniqueMuscles,
+        exerciseNames: cleanExercises,
+        totalSets: Math.min(200, Math.max(0, Math.round(params.totalSets || 0))),
+        totalVolumeKg: Math.min(500000, Math.max(0, Math.round(params.totalVolumeKg || 0))),
+        durationMin: Math.min(360, Math.max(1, Math.round(params.durationMin || 45))),
+        createdAt: serverTimestamp(),
+      }),
+      'guardar el entrenamiento completado',
+      6000
+    );
+  } catch (error) {
+    console.warn('[FitnessDreams] Aviso guardando historial de entreno en la nube:', error);
+  }
+}
+
+export function subscribeLiveWorkoutLogs(
+  isAdminUser: boolean,
+  uid: string,
+  onData: (logs: LiveWorkoutLogDoc[]) => void
+): Unsubscribe {
+  const path = 'workoutLogs';
+  const q = isAdminUser
+    ? query(collection(db, path), limit(200))
+    : query(collection(db, path), where('memberId', '==', sanitizeId(uid)), limit(40));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: LiveWorkoutLogDoc[] = snapshot.docs
+        .map((snap) => {
+          const d = snap.data();
+          const ts = formatTimestampLabel(d.createdAt);
+          return {
+            id: snap.id,
+            memberId: String(d.memberId ?? ''),
+            memberName: String(d.memberName ?? 'Socio'),
+            title: String(d.title ?? 'Sesión en sala'),
+            dateIso: String(d.dateIso ?? ''),
+            dayLabel: String(d.dayLabel ?? 'Reciente'),
+            muscleGroups: Array.isArray(d.muscleGroups)
+              ? (d.muscleGroups.map(String) as import('../types/gym').MuscleGroup[])
+              : [],
+            exerciseNames: Array.isArray(d.exerciseNames) ? d.exerciseNames.map(String) : [],
+            totalSets: Number(d.totalSets ?? 0),
+            totalVolumeKg: Number(d.totalVolumeKg ?? 0),
+            durationMin: Number(d.durationMin ?? 45),
+            createdAtMs: ts.ms,
+          };
+        })
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list);
+    },
+    (error) => {
+      console.warn('[FitnessDreams] Error suscripción workoutLogs:', error);
+    }
+  );
 }

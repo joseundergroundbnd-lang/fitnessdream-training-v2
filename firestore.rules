@@ -110,6 +110,7 @@ service cloud.firestore {
           'memberCode',
           'name',
           'alias',
+          'avatarUrl',
           'tier',
           'goal',
           'feeStatus',
@@ -132,6 +133,7 @@ service cloud.firestore {
         && data.memberCode.matches('^[A-Z0-9\\-]+$')
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('alias' in data) || (data.alias is string && data.alias.size() <= 40))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 120000))
         && data.tier in ['Socio Fundador', 'Socio Club']
         && data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 120
         && data.feeStatus in ['al-dia', 'pendiente']
@@ -453,6 +455,100 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidClassBooking(data) {
+      return data.keys().hasAll([
+          'bookingId',
+          'classId',
+          'classTitle',
+          'discipline',
+          'day',
+          'time',
+          'memberId',
+          'memberName',
+          'memberCode',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'bookingId',
+          'classId',
+          'classTitle',
+          'discipline',
+          'day',
+          'time',
+          'memberId',
+          'memberName',
+          'memberAlias',
+          'memberCode',
+          'memberAvatarUrl',
+          'status',
+          'cancelReason',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.bookingId)
+        && isValidId(data.classId)
+        && data.classTitle is string && data.classTitle.size() >= 1 && data.classTitle.size() <= 120
+        && data.discipline in ['Jiu-Jitsu', 'Boxeo', 'Jumping Fitness']
+        && data.day in ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
+        && data.time is string && data.time.size() >= 3 && data.time.size() <= 16
+        && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && (!('memberAlias' in data) || (data.memberAlias is string && data.memberAlias.size() <= 40))
+        && data.memberCode is string && data.memberCode.size() >= 3 && data.memberCode.size() <= 32
+        && (!('memberAvatarUrl' in data) || (data.memberAvatarUrl is string && data.memberAvatarUrl.size() <= 120000))
+        && data.status in ['confirmada', 'anulada']
+        && (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkoutLog(data) {
+      return data.keys().hasAll([
+          'logId',
+          'memberId',
+          'memberName',
+          'title',
+          'dateIso',
+          'dayLabel',
+          'muscleGroups',
+          'exerciseNames',
+          'totalSets',
+          'totalVolumeKg',
+          'durationMin',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'logId',
+          'memberId',
+          'memberName',
+          'title',
+          'dateIso',
+          'dayLabel',
+          'muscleGroups',
+          'exerciseNames',
+          'totalSets',
+          'totalVolumeKg',
+          'durationMin',
+          'createdAt'
+        ])
+        && isValidId(data.logId)
+        && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.dateIso is string && data.dateIso.size() >= 8 && data.dateIso.size() <= 16
+        && data.dayLabel is string && data.dayLabel.size() >= 2 && data.dayLabel.size() <= 32
+        && data.muscleGroups is list && data.muscleGroups.size() >= 1 && data.muscleGroups.size() <= 10
+        && data.muscleGroups[0] is string && data.muscleGroups[0].size() >= 1 && data.muscleGroups[0].size() <= 40
+        && data.exerciseNames is list && data.exerciseNames.size() <= 20
+        && (data.exerciseNames.size() == 0 || (data.exerciseNames[0] is string && data.exerciseNames[0].size() <= 100))
+        && data.totalSets is number && data.totalSets >= 0 && data.totalSets <= 200
+        && data.totalVolumeKg is number && data.totalVolumeKg >= 0 && data.totalVolumeKg <= 500000
+        && data.durationMin is number && data.durationMin >= 1 && data.durationMin <= 360
+        && data.createdAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // 1. Authorized Staff & Scanner Operators (/admins/{adminUid})
     // ---------------------------------------------------------
@@ -536,6 +632,7 @@ service cloud.firestore {
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'name',
             'alias',
+            'avatarUrl',
             'tier',
             'goal',
             'feeStatus',
@@ -552,11 +649,12 @@ service cloud.firestore {
             'updatedAt'
           ]))
           ||
-          // Tier 2: Member can ONLY edit their own name, alias, and goal (Reception assigns tier, feeStatus, billingDay & loyaltyPoints)
+          // Tier 2: Member can ONLY edit their own name, alias, goal, and avatarUrl (Reception assigns tier, feeStatus, billingDay & loyaltyPoints)
           (isOwner(memberId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'name',
             'alias',
             'goal',
+            'avatarUrl',
             'updatedAt'
           ]))
         );
@@ -773,6 +871,54 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
         && isAdmin();
       allow delete: if isValidId(suggestionId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // 8. Live Group Class Bookings (/classBookings/{bookingId})
+    // ---------------------------------------------------------
+    match /classBookings/{bookingId} {
+      allow get: if isValidId(bookingId) && (isAdmin() || (isSignedIn() && existing().memberId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().memberId == request.auth.uid);
+      allow create: if isValidId(bookingId)
+        && isVerified()
+        && isValidClassBooking(incoming())
+        && incoming().bookingId == bookingId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().memberId == request.auth.uid);
+      allow update: if isValidId(bookingId)
+        && isVerified()
+        && isValidClassBooking(incoming())
+        && incoming().bookingId == existing().bookingId
+        && incoming().classId == existing().classId
+        && incoming().memberId == existing().memberId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'cancelReason',
+          'memberName',
+          'memberAlias',
+          'memberAvatarUrl',
+          'updatedAt'
+        ])
+        && (isAdmin() || existing().memberId == request.auth.uid);
+      allow delete: if isValidId(bookingId) && (isAdmin() || (isSignedIn() && existing().memberId == request.auth.uid));
+    }
+
+    // ---------------------------------------------------------
+    // 9. Member Completed Workout Logs (/workoutLogs/{logId})
+    // ---------------------------------------------------------
+    match /workoutLogs/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || (isSignedIn() && existing().memberId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().memberId == request.auth.uid);
+      allow create: if isValidId(logId)
+        && isVerified()
+        && isValidWorkoutLog(incoming())
+        && incoming().logId == logId
+        && incoming().createdAt == request.time
+        && (isAdmin() || incoming().memberId == request.auth.uid);
+      allow update, delete: if false;
     }
   }
 }

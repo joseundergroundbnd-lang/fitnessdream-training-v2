@@ -52,6 +52,7 @@ interface GymPushPayload {
   title?: string;
   body?: string;
   url?: string;
+  icon?: string;
   tag?: string;
   badgeCount?: number;
 }
@@ -71,11 +72,15 @@ self.addEventListener('push', (event) => {
   const rawUrl = typeof payload.url === 'string' && payload.url.startsWith('/') && !payload.url.startsWith('//')
     ? payload.url
     : '/';
+  const safeIcon =
+    typeof payload.icon === 'string' && /^\/icon-[a-z0-9\-]+\.png$/i.test(payload.icon.trim())
+      ? payload.icon.trim()
+      : '/icon-pedestal-192.png';
   const tag = (payload.tag || `fd-push-${Date.now()}`).slice(0, 80);
 
   const options: NotificationOptions & { renotify?: boolean; vibrate?: number[] } = {
     body,
-    icon: '/icon-pedestal-192.png',
+    icon: safeIcon,
     badge: '/icon-pedestal-192.png',
     tag,
     renotify: true,

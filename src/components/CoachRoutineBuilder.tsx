@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  BarChart3,
   Bell,
   BellOff,
   Check,
@@ -8,6 +9,7 @@ import {
   Copy,
   Dumbbell,
   Edit3,
+  ExternalLink,
   Eye,
   FileText,
   Flame,
@@ -16,6 +18,7 @@ import {
   MessageCircle,
   PlayCircle,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   Send,
@@ -27,9 +30,14 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { BOOTSTRAPPED_OWNER_EMAIL, OFFICIAL_GYM_EMAIL } from '../firebase';
-import { COACH_TEAM } from '../data/seedData';
+import { COACH_TEAM, INITIAL_CLASSES } from '../data/seedData';
 import { getMachineByCode, TELJU_MACHINES } from '../data/teljuCatalog';
-import type { LiveGymMember } from '../services/liveGymService';
+import type {
+  LiveAccessLog,
+  LiveClassBookingDoc,
+  LiveGymMember,
+  LiveWorkoutLogDoc,
+} from '../services/liveGymService';
 import type {
   CoachProfile,
   CoachRoutine,
@@ -37,6 +45,7 @@ import type {
   CoachRoutineExercise,
   DirectMessage,
   FeeStatus,
+  GymClassSession,
   MuscleGroup,
   PyramidPreset,
   RepSchemeMode,
@@ -66,6 +75,9 @@ import {
 import { buildCoachChatContacts } from '../utils/messaging';
 import { mergeCoachDirectoryMembers } from '../utils/memberSync';
 import type { NotificationPermissionState } from '../utils/notifications';
+import { buildMemberDossierSummary } from '../utils/coachInsights';
+import { CoachClassDemandPanel } from './CoachClassDemandPanel';
+import { CoachMemberDossierCard } from './CoachMemberDossierCard';
 import { CoachMessageThread, type SendDirectMessageResult } from './CoachMessageThread';
 import type { PresentationKitTab } from './PresentationKitModal';
 
@@ -80,6 +92,11 @@ interface CoachRoutineBuilderProps {
   onSignOutGoogle?: () => Promise<void>;
   liveMembers: LiveGymMember[];
   localDemoMembers: LiveGymMember[];
+  liveAccessLogs?: LiveAccessLog[];
+  liveWorkoutLogs?: LiveWorkoutLogDoc[];
+  liveClassBookings?: LiveClassBookingDoc[];
+  classes?: GymClassSession[];
+  currentMemberAvatarUrl?: string | null;
   coachRoutines: CoachRoutine[];
   directMessages?: DirectMessage[];
   onSendDirectMessage?: (
@@ -135,6 +152,11 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
   onSignOutGoogle,
   liveMembers,
   localDemoMembers,
+  liveAccessLogs = [],
+  liveWorkoutLogs = [],
+  liveClassBookings = [],
+  classes = INITIAL_CLASSES,
+  currentMemberAvatarUrl = null,
   coachRoutines,
   directMessages = [],
   onSendDirectMessage,
@@ -150,7 +172,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
   isStandaloneCoachPortal = false,
   lockedCoachId = null,
 }) => {
-  const [portalSection, setPortalSection] = useState<'rutinas' | 'chat'>('rutinas');
+  const [portalSection, setPortalSection] = useState<'rutinas' | 'chat' | 'clases'>('rutinas');
 
   // Inline "+ Nuevo socio" quick-add right inside Coach Javi's page
   const [showQuickAddMember, setShowQuickAddMember] = useState(false);
@@ -389,6 +411,75 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
         : allDirectoryMembers.find((m) => m.id === selectedRecipientId) ?? null,
     [allDirectoryMembers, selectedRecipientId]
   );
+
+  const selectedRecipientDossier = useMemo(() => {
+    if (!selectedRecipient) return null;
+    return buildMemberDossierSummary({
+      member: selectedRecipient,
+      accessLogs: liveAccessLogs,
+      workoutLogs: liveWorkoutLogs,
+      classBookings: liveClassBookings,
+      classes,
+      coachRoutines,
+      currentMemberUid: authUser?.uid ?? null,
+      currentMemberAvatarUrl,
+    });
+  }, [
+    selectedRecipient,
+    liveAccessLogs,
+    liveWorkoutLogs,
+    liveClassBookings,
+    classes,
+    coachRoutines,
+    authUser?.uid,
+    currentMemberAvatarUrl,
+  ]);
+
+  const activeChatMemberRecord = useMemo(() => {
+    if (!activeChatContact) return null;
+    if (activeChatContact.recipientMemberId) {
+      const found = allDirectoryMembers.find((m) => m.id === activeChatContact.recipientMemberId);
+      if (found) return found;
+    }
+    const byUid = allDirectoryMembers.find(
+      (m) =>
+        m.uid === activeChatContact.threadMemberId ||
+        m.id === activeChatContact.threadMemberId ||
+        (activeChatContact.threadMemberId === 'current-user' &&
+          authUser &&
+          m.uid === authUser.uid)
+    );
+    return byUid ?? null;
+  }, [activeChatContact, allDirectoryMembers, authUser]);
+
+  const activeChatMemberDossier = useMemo(() => {
+    if (!activeChatMemberRecord) return null;
+    return buildMemberDossierSummary({
+      member: activeChatMemberRecord,
+      accessLogs: liveAccessLogs,
+      workoutLogs: liveWorkoutLogs,
+      classBookings: liveClassBookings,
+      classes,
+      coachRoutines,
+      currentMemberUid: authUser?.uid ?? null,
+      currentMemberAvatarUrl,
+    });
+  }, [
+    activeChatMemberRecord,
+    liveAccessLogs,
+    liveWorkoutLogs,
+    liveClassBookings,
+    classes,
+    coachRoutines,
+    authUser?.uid,
+    currentMemberAvatarUrl,
+  ]);
+
+  const weeklyBookedClassesCount = useMemo(() => {
+    const liveConfirmed = liveClassBookings.filter((b) => b.status === 'confirmada').length;
+    const baseBooked = classes.reduce((sum, c) => sum + c.bookedCount, 0);
+    return Math.max(baseBooked, liveConfirmed);
+  }, [classes, liveClassBookings]);
 
   const filteredDirectoryMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
@@ -781,6 +872,18 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {!isStandaloneCoachPortal && (
+              <a
+                href="/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[38px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <QrCode className="w-3.5 h-3.5 shrink-0" />
+                <span>Mi App Socio (QR)</span>
+                <ExternalLink className="w-3 h-3 shrink-0 opacity-75" />
+              </a>
+            )}
             {onRequestNotificationPermission && notificationPermission !== 'unsupported' && (
               notificationPermission === 'granted' ? (
                 <button
@@ -872,27 +975,27 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
             </div>
           </div>
         )}
-        {/* Portal Mode Switcher: Routine Builder vs Live Member Chat & Voice Notes */}
-        {onSendDirectMessage && (
-          <div
-            className="flex flex-wrap items-center gap-2 pt-3 border-t border-white/8"
-            role="tablist"
-            aria-label="Herramientas del Portal Coaches"
+        {/* Portal Mode Switcher: 100% Parity for Coach Javi & Coach Joel (Routines, Chat, Class Bookings & Weekly Demand) */}
+        <div
+          className="flex flex-wrap items-center gap-2 pt-3 border-t border-white/8"
+          role="tablist"
+          aria-label="Herramientas del Portal Coaches"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={portalSection === 'rutinas'}
+            onClick={() => setPortalSection('rutinas')}
+            className={`min-h-[42px] px-4 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              portalSection === 'rutinas'
+                ? 'bg-[#00A8FF] text-[#04070D]'
+                : 'bg-[#06080D] border border-white/12 text-slate-300 hover:text-white hover:border-[#00A8FF]/50'
+            }`}
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={portalSection === 'rutinas'}
-              onClick={() => setPortalSection('rutinas')}
-              className={`min-h-[42px] px-4 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
-                portalSection === 'rutinas'
-                  ? 'bg-[#00A8FF] text-[#04070D]'
-                  : 'bg-[#06080D] border border-white/12 text-slate-300 hover:text-white hover:border-[#00A8FF]/50'
-              }`}
-            >
-              <Dumbbell className="w-4 h-4 shrink-0" />
-              <span>Constructor de Rutinas</span>
-            </button>
+            <Dumbbell className="w-4 h-4 shrink-0" />
+            <span>Constructor de Rutinas</span>
+          </button>
+          {onSendDirectMessage && (
             <button
               type="button"
               role="tab"
@@ -919,9 +1022,42 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 {activeCoachMessagesCount}
               </span>
             </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={portalSection === 'clases'}
+            onClick={() => setPortalSection('clases')}
+            className={`min-h-[42px] px-4 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              portalSection === 'clases'
+                ? 'bg-amber-400 text-[#04070D]'
+                : 'bg-[#06080D] border border-white/12 text-slate-300 hover:text-white hover:border-amber-400/50'
+            }`}
+          >
+            <BarChart3 className="w-4 h-4 shrink-0" />
+            <span>Reservas y Demanda</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums ${
+                portalSection === 'clases'
+                  ? 'bg-[#04070D]/20 text-[#04070D]'
+                  : 'bg-amber-500/18 text-amber-200'
+              }`}
+            >
+              {weeklyBookedClassesCount}
+            </span>
+          </button>
+        </div>
       </div>
+
+      {/* CLASS BOOKINGS ROSTER & WEEKLY DEMAND ANALYTICS (IDENTICAL FOR COACH JAVI & COACH JOEL) */}
+      {portalSection === 'clases' && (
+        <CoachClassDemandPanel
+          classes={classes}
+          liveBookings={liveClassBookings}
+          directoryMembers={allDirectoryMembers}
+          coachName={activeCoach.name}
+        />
+      )}
 
       {/* LIVE BIDIRECTIONAL COACH <-> REAL MEMBER CHAT & VOICE AUDIO INBOX */}
       {portalSection === 'chat' && onSendDirectMessage && (
@@ -955,6 +1091,24 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
             <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1">
               {filteredChatContacts.map((contact) => {
                 const isSelected = activeChatContact?.threadMemberId === contact.threadMemberId;
+                const matchedMember = allDirectoryMembers.find(
+                  (m) =>
+                    m.id === contact.recipientMemberId ||
+                    m.uid === contact.threadMemberId ||
+                    (contact.threadMemberId === 'current-user' &&
+                      authUser &&
+                      m.uid === authUser.uid)
+                );
+                const contactAvatar =
+                  matchedMember?.avatarUrl ||
+                  (contact.threadMemberId === 'current-user' ? currentMemberAvatarUrl : null);
+                const initials = contact.name
+                  .trim()
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((p) => p[0] ?? '')
+                  .join('')
+                  .toUpperCase() || 'FD';
                 return (
                   <button
                     key={contact.threadMemberId}
@@ -971,34 +1125,48 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                           : 'bg-[#06080D] border-white/10 hover:border-white/25'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-white truncate flex items-center gap-1.5">
-                        {contact.hasMemberReplyWaiting && (
-                          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                        )}
-                        <span className="truncate">{contact.name}</span>
-                        {contact.isCloud ? (
-                          <span className="text-[10px] font-mono text-emerald-300 shrink-0">
-                            · Nube
-                          </span>
-                        ) : contact.isRealMember ? (
-                          <span className="text-[10px] font-mono text-[#33C1FF] shrink-0">
-                            · Alta
-                          </span>
-                        ) : null}
-                      </p>
-                      <p className="text-xs font-mono text-slate-400 truncate">
-                        {contact.latestMessage
-                          ? contact.latestMessage.kind === 'audio'
-                            ? `Audio (${contact.latestMessage.audioDurationSec ?? 5}s) · ${contact.latestMessage.timestampLabel}`
-                            : `${(contact.latestMessage.text || '').slice(0, 36)} · ${contact.latestMessage.timestampLabel}`
-                          : contact.subtitle}
-                      </p>
-                      {contact.otherCoachCount > 0 && contact.activeCoachCount === 0 && (
-                        <p className="text-[10px] text-amber-300 mt-0.5">
-                          Tiene {contact.otherCoachCount} msg con otro coach
-                        </p>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {contactAvatar ? (
+                        <img
+                          src={contactAvatar}
+                          alt={contact.name}
+                          referrerPolicy="no-referrer"
+                          className="w-9 h-9 rounded-xl object-cover object-top border border-white/15 shrink-0"
+                        />
+                      ) : (
+                        <span className="w-9 h-9 rounded-xl bg-white/8 border border-white/12 text-xs font-bold text-slate-200 flex items-center justify-center shrink-0">
+                          {initials}
+                        </span>
                       )}
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-white truncate flex items-center gap-1.5">
+                          {contact.hasMemberReplyWaiting && (
+                            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                          )}
+                          <span className="truncate">{contact.name}</span>
+                          {contact.isCloud ? (
+                            <span className="text-[10px] font-mono text-emerald-300 shrink-0">
+                              · Nube
+                            </span>
+                          ) : contact.isRealMember ? (
+                            <span className="text-[10px] font-mono text-[#33C1FF] shrink-0">
+                              · Alta
+                            </span>
+                          ) : null}
+                        </p>
+                        <p className="text-xs font-mono text-slate-400 truncate">
+                          {contact.latestMessage
+                            ? contact.latestMessage.kind === 'audio'
+                              ? `Audio (${contact.latestMessage.audioDurationSec ?? 5}s) · ${contact.latestMessage.timestampLabel}`
+                              : `${(contact.latestMessage.text || '').slice(0, 36)} · ${contact.latestMessage.timestampLabel}`
+                            : contact.subtitle}
+                        </p>
+                        {contact.otherCoachCount > 0 && contact.activeCoachCount === 0 && (
+                          <p className="text-[10px] text-amber-300 mt-0.5">
+                            Tiene {contact.otherCoachCount} msg con otro coach
+                          </p>
+                        )}
+                      </div>
                     </div>
                     <span
                       className={`text-xs font-mono tabular-nums shrink-0 px-2 py-0.5 rounded-md ${
@@ -1015,7 +1183,10 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
             </div>
           </section>
 
-          <div className="lg:col-span-8">
+          <div className="lg:col-span-8 space-y-4">
+            {activeChatMemberDossier && (
+              <CoachMemberDossierCard dossier={activeChatMemberDossier} compact />
+            )}
             {activeChatContact && (
               <CoachMessageThread
                 viewerRole="coach"
@@ -1193,6 +1364,16 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
               {filteredDirectoryMembers.map((member) => {
                 const isSelected = selectedRecipientId === member.id;
+                const memberAvatar =
+                  member.avatarUrl ||
+                  (authUser && member.uid === authUser.uid ? currentMemberAvatarUrl : null);
+                const memberInitials = member.name
+                  .trim()
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((p) => p[0] ?? '')
+                  .join('')
+                  .toUpperCase() || 'FD';
                 return (
                   <button
                     key={member.id}
@@ -1204,32 +1385,54 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                       setSelectedChatThreadId(matchedThreadId);
                     }}
                     aria-pressed={isSelected}
-                    className={`min-h-[58px] p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                    className={`min-h-[62px] p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2.5 ${
                       isSelected
                         ? 'bg-[#00A8FF]/16 border-[#00A8FF] text-white'
                         : 'bg-[#06080D] border-white/10 text-slate-200 hover:border-white/25'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-white truncate flex items-center gap-1.5">
-                        <span className="truncate">{member.name}</span>
-                        {member.isCloud ? (
-                          <span className="text-[10px] font-mono text-emerald-300 shrink-0">
-                            · Nube
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {memberAvatar ? (
+                        <img
+                          src={memberAvatar}
+                          alt={member.name}
+                          referrerPolicy="no-referrer"
+                          className="w-10 h-10 rounded-xl object-cover object-top border border-white/15 shrink-0"
+                        />
+                      ) : (
+                        <span className="w-10 h-10 rounded-xl bg-white/8 border border-white/12 text-xs font-bold text-slate-200 flex items-center justify-center shrink-0">
+                          {memberInitials}
+                        </span>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-white truncate flex items-center gap-1.5">
+                          <span className="truncate">{member.name}</span>
+                          {member.isCloud ? (
+                            <span className="text-[10px] font-mono text-emerald-300 shrink-0">
+                              · Nube
+                            </span>
+                          ) : member.isRealMember ? (
+                            <span className="text-[10px] font-mono text-[#33C1FF] shrink-0">
+                              · Alta
+                            </span>
+                          ) : null}
+                        </p>
+                        <p className="text-xs text-slate-400 truncate font-mono tabular-nums">
+                          {member.memberCode} ·{' '}
+                          <span
+                            className={
+                              member.feeStatus === 'al-dia'
+                                ? 'text-emerald-300 font-semibold'
+                                : 'text-rose-300 font-semibold'
+                            }
+                          >
+                            {member.feeStatus === 'al-dia' ? 'Al día' : 'Cuota pendiente'}
                           </span>
-                        ) : member.isRealMember ? (
-                          <span className="text-[10px] font-mono text-[#33C1FF] shrink-0">
-                            · Alta
-                          </span>
-                        ) : null}
-                      </p>
-                      <p className="text-xs text-slate-400 truncate font-mono tabular-nums">
-                        {member.memberCode} · {member.tier} ·{' '}
-                        {member.feeStatus === 'al-dia' ? 'Al día' : 'Cuota pendiente'}
-                      </p>
-                      <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                        {member.goal || 'Sala general'} · Coach {member.assignedCoach}
-                      </p>
+                        </p>
+                        <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                          {member.goal || 'Sala general'} · Coach {member.assignedCoach}
+                        </p>
+                      </div>
                     </div>
                     {isSelected && <UserCheck className="w-5 h-5 text-[#00A8FF] shrink-0" />}
                   </button>
@@ -1241,7 +1444,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 type="button"
                 onClick={() => setSelectedRecipientId('all')}
                 aria-pressed={selectedRecipientId === 'all'}
-                className={`min-h-[58px] p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                className={`min-h-[62px] p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
                   selectedRecipientId === 'all'
                     ? 'bg-[#00A8FF]/16 border-[#00A8FF] text-white'
                     : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/25'
@@ -1256,6 +1459,17 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 <Users className="w-5 h-5 text-[#33C1FF] shrink-0" />
               </button>
             </div>
+
+            {/* FULL 360° MEMBER DOSSIER ON CLICK: Photo, Payment, Booked Classes, Attendance Days & Workouts Trained */}
+            {selectedRecipientDossier && (
+              <CoachMemberDossierCard
+                dossier={selectedRecipientDossier}
+                onSelectMuscleGroup={(muscle) => {
+                  setSelectedMuscle(muscle);
+                  setExerciseSearch('');
+                }}
+              />
+            )}
 
             <div className="rounded-xl bg-[#06080D] border border-white/8 px-3.5 py-2.5 text-xs text-slate-300 flex items-center justify-between gap-2">
               <span>

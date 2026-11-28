@@ -80,12 +80,29 @@ export async function registerDeviceForBackgroundPush(params: {
 
   try {
     const registration = await navigator.serviceWorker.ready;
+    const expectedKeyBytes = urlBase64ToUint8Array(keyInfo.publicKey);
     let subscription = await registration.pushManager.getSubscription();
+
+    // If an old subscription exists from a previous VAPID key, unsubscribe and re-subscribe cleanly
+    if (subscription?.options?.applicationServerKey) {
+      const existingBytes = new Uint8Array(subscription.options.applicationServerKey);
+      const keyMatches =
+        existingBytes.length === expectedKeyBytes.length &&
+        existingBytes.every((b, idx) => b === expectedKeyBytes[idx]);
+      if (!keyMatches) {
+        try {
+          await subscription.unsubscribe();
+        } catch {
+          // Ignore unsubscribe failure and attempt fresh subscribe
+        }
+        subscription = null;
+      }
+    }
 
     if (!subscription) {
       subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(keyInfo.publicKey),
+        applicationServerKey: expectedKeyBytes,
       });
     }
 
@@ -173,6 +190,15 @@ export async function registerDeviceForBackgroundPush(params: {
   }
 }
 
+export interface BackgroundPushDispatchSummary {
+  ok: boolean;
+  configured?: boolean;
+  sent?: number;
+  failed?: number;
+  totalTargets?: number;
+  error?: string;
+}
+
 /**
  * Triggers a background Web Push notification (iOS Home Screen PWA + Android + Desktop)
  * through our authenticated server route /api/push/send. Non-fatal if push keys are not yet configured.
@@ -184,8 +210,9 @@ export async function dispatchBackgroundPush(params: {
   title: string;
   body: string;
   url?: string;
+  icon?: string;
   tag?: string;
-}): Promise<void> {
+}): Promise<BackgroundPushDispatchSummary> {
   try {
     const idToken = await params.user.getIdToken();
     const res = await fetch('/api/push/send', {
@@ -200,14 +227,22 @@ export async function dispatchBackgroundPush(params: {
         title: params.title.slice(0, 100),
         body: params.body.slice(0, 240),
         url: params.url || '/',
+        icon: params.icon,
         tag: params.tag,
         badgeCount: 1,
       }),
     });
+    const data = (await res.json().catch(() => ({}))) as BackgroundPushDispatchSummary;
     if (!res.ok) {
-      console.warn('[FitnessDreams] Push background status:', res.status);
+      console.warn('[FitnessDreams] Push background status:', res.status, data?.error);
+      return { ok: false, error: data?.error || `HTTP ${res.status}` };
     }
+    return data;
   } catch (err) {
     console.warn('[FitnessDreams] Aviso enviando push en segundo plano:', err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Error de red enviando notificación push.',
+    };
   }
 }

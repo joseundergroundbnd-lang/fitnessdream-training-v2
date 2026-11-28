@@ -21,7 +21,7 @@ test('shouldNotifyIncomingMessage notifies coach when a member sends a new messa
   );
 });
 
-test('shouldNotifyIncomingMessage skips already seen messages and own echoed messages', () => {
+test('shouldNotifyIncomingMessage skips already seen messages and same-role echoes, while allowing same-account cross-role testing', () => {
   const seen = new Set<string>(['msg-1']);
   assert.equal(
     shouldNotifyIncomingMessage({
@@ -32,14 +32,34 @@ test('shouldNotifyIncomingMessage skips already seen messages and own echoed mes
     }),
     false
   );
+  // Same-role echo is always ignored
   assert.equal(
     shouldNotifyIncomingMessage({
-      viewerMode: 'socio',
-      message: { id: 'msg-2', senderRole: 'coach', authorUid: 'uid-same' },
+      viewerMode: 'coach',
+      message: { id: 'msg-coach-own', senderRole: 'coach', authorUid: 'uid-same' },
       currentUid: 'uid-same',
       seenIds: seen,
     }),
     false
+  );
+  // Opposite-role message notifies even when owner tests Member App (phone) <-> Coach App (PC) with same Google account
+  assert.equal(
+    shouldNotifyIncomingMessage({
+      viewerMode: 'coach',
+      message: { id: 'msg-cross-1', senderRole: 'socio', authorUid: 'uid-same' },
+      currentUid: 'uid-same',
+      seenIds: seen,
+    }),
+    true
+  );
+  assert.equal(
+    shouldNotifyIncomingMessage({
+      viewerMode: 'socio',
+      message: { id: 'msg-cross-2', senderRole: 'coach', authorUid: 'uid-same' },
+      currentUid: 'uid-same',
+      seenIds: seen,
+    }),
+    true
   );
 });
 
