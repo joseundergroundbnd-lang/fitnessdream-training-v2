@@ -56,6 +56,14 @@ interface ReceptionLivePanelProps {
   localDemoMembers: LiveGymMember[];
   liveAccessLogs: LiveAccessLog[];
   onToggleMemberFee: (memberId: string, nextStatus: FeeStatus) => Promise<void>;
+  onUpdateMemberReceptionSettings?: (
+    memberId: string,
+    updates: {
+      tier?: 'Socio Fundador' | 'Socio Club';
+      billingDay?: number;
+      loyaltyPoints?: number;
+    }
+  ) => Promise<void>;
   onCreateWalkInMember: (input: {
     name: string;
     phone: string;
@@ -123,6 +131,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   localDemoMembers,
   liveAccessLogs,
   onToggleMemberFee,
+  onUpdateMemberReceptionSettings,
   onCreateWalkInMember,
   onRefreshLiveMembers,
   isRefreshingMembers = false,
@@ -269,6 +278,23 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
     setBusyMemberId(member.id);
     try {
       await onToggleMemberFee(member.id, next);
+    } finally {
+      setBusyMemberId(null);
+    }
+  };
+
+  const handleReceptionSettingChange = async (
+    member: LiveGymMember,
+    updates: {
+      tier?: 'Socio Fundador' | 'Socio Club';
+      billingDay?: number;
+      loyaltyPoints?: number;
+    }
+  ) => {
+    if (!onUpdateMemberReceptionSettings) return;
+    setBusyMemberId(member.id);
+    try {
+      await onUpdateMemberReceptionSettings(member.id, updates);
     } finally {
       setBusyMemberId(null);
     }
@@ -692,55 +718,116 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
               <div className="divide-y divide-white/8 border-t border-white/8">
                 {displayedMembers.map((member) => {
                   const isOverdue = member.feeStatus === 'pendiente';
+                  const currentPoints = member.loyaltyPoints ?? 0;
+                  const currentBillingDay = member.billingDay ?? 5;
                   return (
-                    <div
-                      key={member.id}
-                      className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="text-sm font-semibold text-white">{member.name}</p>
-                          <span className="text-xs font-mono text-[#33C1FF]">
-                            {member.memberCode}
-                          </span>
-                          <span
-                            className={`text-[11px] font-bold ${
-                              isOverdue ? 'text-red-400' : 'text-emerald-400'
+                    <div key={member.id} className="py-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-semibold text-white">{member.name}</p>
+                            {member.alias && (
+                              <span className="text-xs font-semibold text-emerald-300">
+                                @{member.alias}
+                              </span>
+                            )}
+                            <span className="text-xs font-mono text-[#33C1FF]">
+                              {member.memberCode}
+                            </span>
+                            <span
+                              className={`text-[11px] font-bold ${
+                                isOverdue ? 'text-red-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              · {isOverdue ? 'CUOTA PENDIENTE' : 'AL DÍA'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-400">
+                            {member.tier} ({member.monthlyFee.toFixed(2)} €/mes · Día cobro{' '}
+                            <span className="font-mono text-slate-200">{currentBillingDay}</span>) ·
+                            Puntos QR:{' '}
+                            <span className="font-mono text-amber-300 font-semibold">
+                              {currentPoints} pts
+                            </span>{' '}
+                            · Entradas:{' '}
+                            <span className="font-mono text-slate-200">{member.totalCheckIns}</span>
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewQrMember(member)}
+                            className="min-h-[38px] px-3 rounded-lg bg-[#131B28] hover:border-emerald-400 border border-white/12 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <QrCode className="w-3.5 h-3.5 text-emerald-400" />
+                            Ver QR
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyMemberId === member.id}
+                            onClick={() => void handleToggleFee(member)}
+                            aria-label={`Cambiar estado de cuota de ${member.name}`}
+                            className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                              isOverdue
+                                ? 'bg-emerald-500 hover:bg-emerald-400 text-[#04070D]'
+                                : 'bg-red-600/20 hover:bg-red-600/35 border border-red-500/45 text-red-300'
                             }`}
                           >
-                            · {isOverdue ? 'CUOTA PENDIENTE' : 'AL DÍA'}
-                          </span>
+                            {isOverdue ? 'Marcar al día' : 'Marcar pendiente'}
+                          </button>
                         </div>
-                        <p className="text-xs text-slate-400">
-                          {member.tier} ({member.monthlyFee.toFixed(2)} €/mes) · Entradas:{' '}
-                          <span className="font-mono text-slate-200">{member.totalCheckIns}</span> ·{' '}
-                          {member.lastCheckInLabel}
-                        </p>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewQrMember(member)}
-                          className="min-h-[38px] px-3 rounded-lg bg-[#131B28] hover:border-[#00A8FF] border border-white/12 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <QrCode className="w-3.5 h-3.5 text-[#33C1FF]" />
-                          Ver QR
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyMemberId === member.id}
-                          onClick={() => void handleToggleFee(member)}
-                          aria-label={`Cambiar estado de cuota de ${member.name}`}
-                          className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
-                            isOverdue
-                              ? 'bg-emerald-500 hover:bg-emerald-400 text-[#04070D]'
-                              : 'bg-red-600/20 hover:bg-red-600/35 border border-red-500/45 text-red-300'
-                          }`}
-                        >
-                          {isOverdue ? 'Marcar al día' : 'Marcar pendiente'}
-                        </button>
-                      </div>
+                      {onUpdateMemberReceptionSettings && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <select
+                            aria-label={`Tipo de membresía de ${member.name}`}
+                            value={member.tier}
+                            disabled={busyMemberId === member.id}
+                            onChange={(e) =>
+                              void handleReceptionSettingChange(member, {
+                                tier: e.target.value as 'Socio Fundador' | 'Socio Club',
+                              })
+                            }
+                            className="min-h-[34px] rounded-lg bg-[#06080D] border border-white/12 px-2.5 text-[11px] font-semibold text-slate-200 focus:outline-none focus:border-emerald-400"
+                          >
+                            <option value="Socio Fundador">Socio Fundador (34,90 €)</option>
+                            <option value="Socio Club">Socio Club (46,90 €)</option>
+                          </select>
+
+                          <select
+                            aria-label={`Día de cobro de ${member.name}`}
+                            value={currentBillingDay}
+                            disabled={busyMemberId === member.id}
+                            onChange={(e) =>
+                              void handleReceptionSettingChange(member, {
+                                billingDay: Number(e.target.value),
+                              })
+                            }
+                            className="min-h-[34px] rounded-lg bg-[#06080D] border border-white/12 px-2.5 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-emerald-400"
+                          >
+                            {[1, 5, 10, 15, 20].map((d) => (
+                              <option key={d} value={d}>
+                                Cobro día {d}
+                              </option>
+                            ))}
+                          </select>
+
+                          <button
+                            type="button"
+                            disabled={busyMemberId === member.id}
+                            onClick={() =>
+                              void handleReceptionSettingChange(member, {
+                                loyaltyPoints: currentPoints + 50,
+                              })
+                            }
+                            className="min-h-[34px] px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11px] font-bold text-amber-200 cursor-pointer whitespace-nowrap"
+                          >
+                            +50 pts QR compra
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

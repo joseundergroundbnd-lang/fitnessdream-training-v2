@@ -1,15 +1,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BellRing,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
   Coffee,
   Crown,
+  Disc3,
   Dumbbell,
   ExternalLink,
   FileText,
   Flame,
   Gift,
+  Megaphone,
+  MessageSquarePlus,
   Play,
   QrCode,
+  Send,
+  ShieldCheck,
   Square,
   Ticket,
   Trophy,
@@ -22,16 +31,23 @@ import {
   CAFE_MENU,
   CHALLENGE_70KG_EVENT_IMG,
   CHALLENGE_PEDESTAL_IMG,
+  COACH_TEAM,
 } from '../data/seedData';
 import type {
   ActiveExercise,
   CafeCategory,
   ChallengeAttempt,
+  ClubAnnouncement,
+  ClubAnnouncementCategory,
   ClubFriendProfile,
   CoachRoutine,
   GuestPass,
+  GymBroMessage,
   MemberProfile,
+  MemberSuggestion,
+  MemberSuggestionCategory,
   MonthlyClubChallenge,
+  PeerChallengeMode,
   PeerWorkoutChallenge,
   SharedWorkoutPost,
   StrengthLiftAttempt,
@@ -43,38 +59,56 @@ import {
   sortChallengeLeaderboard,
   sortStrengthLeaderboard,
 } from '../utils/gymLogic';
+import {
+  getDisplayAlias,
+  isNewDumbbellChallengeLeader,
+  isNewStrengthLiftLeader,
+} from '../utils/memberExperience';
 import { BrandLogo } from './BrandLogo';
 import { CommunitySocialPanel } from './CommunitySocialPanel';
 
 interface ClubViewProps {
   profile: MemberProfile;
   leaderboard: ChallengeAttempt[];
-  onLogChallengeAttempt: (weightKg: number, durationSec: number) => void;
+  onLogChallengeAttempt: (weightKg: number, durationSec: number, judgeCoachName: string) => void;
   strengthLeaderboard: StrengthLiftAttempt[];
   onLogStrengthLift: (
     exercise: 'press-banca' | 'sentadilla',
     weightKg: number,
-    reps: number
+    reps: number,
+    judgeCoachName: string
   ) => void;
+  onNewClubLeaderAlert?: (title: string, body: string) => void;
   monthlyChallenges: MonthlyClubChallenge[];
   onToggleJoinMonthlyChallenge: (challengeId: string) => void;
   guestPasses: GuestPass[];
   onCreateGuestPass: (guestName: string) => void;
   friends: ClubFriendProfile[];
   peerChallenges: PeerWorkoutChallenge[];
+  gymBroMessages: GymBroMessage[];
   sharedWorkouts: SharedWorkoutPost[];
   activeWorkoutTitle: string;
   activeExercises: ActiveExercise[];
   coachRoutines: CoachRoutine[];
   onFriendAction: (friendId: string, action: 'send-request' | 'accept' | 'remove') => void;
+  onAddGymBroByQr: (memberCode: string, alias: string) => { ok: boolean; message: string };
   onCreatePeerChallenge: (payload: {
     opponentId: string;
     opponentName: string;
+    opponentAlias: string;
+    exerciseName: string;
+    challengeMode: PeerChallengeMode;
+    weightKg?: number;
+    sets?: number;
+    reps?: number;
+    durationSec?: number;
+    scheduledForToday: boolean;
     workoutTitle: string;
     targetGoal: string;
     stakeNote: string;
   }) => void;
   onPeerChallengeAction: (challengeId: string, action: 'accept' | 'complete' | 'decline') => void;
+  onSendGymBroMessage: (msg: Omit<GymBroMessage, 'id' | 'timestampLabel'>) => void;
   onShareWorkout: (payload: {
     workoutTitle: string;
     summary: string;
@@ -83,6 +117,13 @@ interface ClubViewProps {
   }) => void;
   onToggleCheerSharedWorkout: (postId: string) => void;
   onLoadSharedWorkout: (post: SharedWorkoutPost) => void;
+  clubAnnouncements: ClubAnnouncement[];
+  memberSuggestions: MemberSuggestion[];
+  onSubmitSuggestion: (input: {
+    category: MemberSuggestionCategory;
+    message: string;
+    anonymous: boolean;
+  }) => Promise<void> | void;
 }
 
 const CAFE_CATEGORIES: ('Todas' | CafeCategory)[] = [
@@ -93,33 +134,39 @@ const CAFE_CATEGORIES: ('Todas' | CafeCategory)[] = [
   'Dulces Fit de Vitrina',
 ];
 
+const SUGGESTION_CATEGORIES: MemberSuggestionCategory[] = [
+  'Sala y Máquinas',
+  'Clases',
+  'Música / DJs',
+  'Fit Café',
+  'General',
+];
+
+const CARTA_PAGES = [
+  {
+    pageNumber: 1,
+    title: 'Portada · Disco Olímpico 20 kg',
+    subtitle: 'Carta física oficial FitnessDreams Benidorm',
+    type: 'cover' as const,
+  },
+  {
+    pageNumber: 2,
+    title: 'Página 1 · Plancha Fit & Vitrina Fría',
+    subtitle: 'Paninis en 3 min, bowls proteicos y opciones saludables',
+    type: 'food' as const,
+  },
+  {
+    pageNumber: 3,
+    title: 'Página 2 · Café, Matcha, Batidos & Dulces',
+    subtitle: 'Barra líquida pre/post entreno con descuento Socio Fundador',
+    type: 'drinks' as const,
+  },
+];
+
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/);
   return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? parts[0]?.[1] ?? '')).toUpperCase();
 }
-
-/** Deterministic crisp SVG QR pattern for fitnesdreamcalculator.lovable.app */
-const CALCULATOR_QR_CELLS: boolean[] = (() => {
-  const cells: boolean[] = [];
-  let state = 702026 * 1664525 + 1013904223;
-  for (let i = 0; i < 121; i++) {
-    const row = Math.floor(i / 11);
-    const col = i % 11;
-    const inTL = row < 3 && col < 3;
-    const inTR = row < 3 && col >= 8;
-    const inBL = row >= 8 && col < 3;
-    if (inTL || inTR || inBL) {
-      const border =
-        row === 0 || row === 2 || row === 8 || row === 10 || col === 0 || col === 2 || col === 8 || col === 10;
-      const center = (row === 1 && col === 1) || (row === 1 && col === 9) || (row === 9 && col === 1);
-      cells.push(border || center);
-    } else {
-      state = (state * 1103515245 + 12345) & 0x7fffffff;
-      cells.push(state % 10 > 4);
-    }
-  }
-  return cells;
-})();
 
 const MemberAvatarBadge: React.FC<{
   name: string;
@@ -131,6 +178,7 @@ const MemberAvatarBadge: React.FC<{
       <img
         src={avatarUrl}
         alt={name}
+        referrerPolicy="no-referrer"
         className={`w-10 h-10 rounded-xl object-cover object-top shrink-0 border ${
           highlight ? 'border-[#00A8FF]' : 'border-white/15'
         }`}
@@ -156,24 +204,34 @@ export const ClubView: React.FC<ClubViewProps> = ({
   onLogChallengeAttempt,
   strengthLeaderboard,
   onLogStrengthLift,
+  onNewClubLeaderAlert,
   monthlyChallenges,
   onToggleJoinMonthlyChallenge,
   guestPasses,
   onCreateGuestPass,
   friends,
   peerChallenges,
+  gymBroMessages,
   sharedWorkouts,
   activeWorkoutTitle,
   activeExercises,
   coachRoutines,
   onFriendAction,
+  onAddGymBroByQr,
   onCreatePeerChallenge,
   onPeerChallengeAction,
+  onSendGymBroMessage,
   onShareWorkout,
   onToggleCheerSharedWorkout,
   onLoadSharedWorkout,
+  clubAnnouncements,
+  memberSuggestions,
+  onSubmitSuggestion,
 }) => {
-  const [subtab, setSubtab] = useState<'challenge' | 'amigos' | 'fundador' | 'cafeteria'>('challenge');
+  const myAlias = getDisplayAlias(profile.alias, profile.name);
+  const [subtab, setSubtab] = useState<'challenge' | 'amigos' | 'fundador' | 'cafeteria' | 'tablon'>(
+    'challenge'
+  );
   const [challengeKind, setChallengeKind] = useState<'mancuerna' | 'press-banca' | 'sentadilla'>(
     'mancuerna'
   );
@@ -181,29 +239,42 @@ export const ClubView: React.FC<ClubViewProps> = ({
     friends.filter((f) => f.status === 'solicitud-recibida').length +
     peerChallenges.filter((c) => c.direction === 'recibido' && c.status === 'pendiente').length;
 
-  // Challenge de la Mancuerna 70 kg interactive logger + stopwatch
+  // Coach Judge Verification state (required for official records!)
+  const [judgeCoachName, setJudgeCoachName] = useState<string>(COACH_TEAM[0].name);
+  const [judgeVerified, setJudgeVerified] = useState<boolean>(false);
+  const [newLeaderBanner, setNewLeaderBanner] = useState<string | null>(null);
+
+  // Challenge de la Mancuerna 70 kg
   const [challengeWeight, setChallengeWeight] = useState<number>(70);
   const [challengeSeconds, setChallengeSeconds] = useState<number>(20);
   const [stopwatchRunning, setStopwatchRunning] = useState(false);
   const [challengeSavedMsg, setChallengeSavedMsg] = useState<string | null>(null);
 
-  // Press Banca & Sentadilla lift form
+  // Press Banca & Sentadilla
   const [liftWeight, setLiftWeight] = useState<number>(110);
   const [liftReps, setLiftReps] = useState<number>(1);
   const [liftSavedMsg, setLiftSavedMsg] = useState<string | null>(null);
 
-  // Guest pass form
+  // Guest pass
   const [guestName, setGuestName] = useState('');
   const [guestError, setGuestError] = useState<string | null>(null);
 
-  // Fit Café state (Dosier Disco Olímpico 20 kg)
-  const [cafeViewMode, setCafeViewMode] = useState<'cerrado' | 'abierta'>('abierta');
+  // Fit Café Digital Page-Flip State
+  const [cartaPageIdx, setCartaPageIdx] = useState<number>(0);
   const [cafeCategory, setCafeCategory] = useState<'Todas' | CafeCategory>('Todas');
   const [cafeTicket, setCafeTicket] = useState<{
     itemName: string;
     price: number;
     code: string;
   } | null>(null);
+
+  // Tablón & Buzón State
+  const [boardFilter, setBoardFilter] = useState<'todos' | ClubAnnouncementCategory>('todos');
+  const [suggestionCategory, setSuggestionCategory] =
+    useState<MemberSuggestionCategory>('Sala y Máquinas');
+  const [suggestionText, setSuggestionText] = useState('');
+  const [suggestionAnonymous, setSuggestionAnonymous] = useState(false);
+  const [suggestionNotice, setSuggestionNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!stopwatchRunning) return;
@@ -213,7 +284,6 @@ export const ClubView: React.FC<ClubViewProps> = ({
     return () => window.clearInterval(id);
   }, [stopwatchRunning]);
 
-  // Adjust default suggested lift weight when switching between Press Banca and Sentadilla
   useEffect(() => {
     if (challengeKind === 'press-banca') {
       setLiftWeight(110);
@@ -258,31 +328,82 @@ export const ClubView: React.FC<ClubViewProps> = ({
     return CAFE_MENU.filter((item) => item.category === cafeCategory);
   }, [cafeCategory]);
 
+  const filteredAnnouncements = useMemo(() => {
+    const active = clubAnnouncements.filter((a) => a.active);
+    if (boardFilter === 'todos') return active;
+    return active.filter((a) => a.category === boardFilter);
+  }, [clubAnnouncements, boardFilter]);
+
   const handleSaveChallenge = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!judgeVerified) {
+      setChallengeSavedMsg(
+        'Para registrar una marca oficial debe verificarla presencialmente el Coach juez (marca la casilla).'
+      );
+      return;
+    }
     if (challengeWeight < 4 || challengeSeconds < 5) {
       setChallengeSavedMsg('Introduce al menos 4 kg y 5 segundos para registrar una marca válida.');
       return;
     }
+    const beatsLeader = isNewDumbbellChallengeLeader(leaderboard, {
+      weightKg: challengeWeight,
+      durationSec: challengeSeconds,
+    });
     setStopwatchRunning(false);
-    onLogChallengeAttempt(challengeWeight, challengeSeconds);
+    onLogChallengeAttempt(challengeWeight, challengeSeconds, judgeCoachName);
+    setJudgeVerified(false);
+
+    if (beatsLeader) {
+      const msg = `¡NUEVO #1 DEL CLUB! @${myAlias} lidera Mancuerna 70 kg (${challengeWeight} kg × ${challengeSeconds}s · Juez: Coach ${judgeCoachName}). Aviso enviado a los socios.`;
+      setNewLeaderBanner(msg);
+      onNewClubLeaderAlert?.(
+        '¡Nuevo #1 en Challenge Mancuerna!',
+        `@${myAlias} marca ${challengeWeight} kg × ${challengeSeconds}s verificado por Coach ${judgeCoachName}.`
+      );
+    }
+
     setChallengeSavedMsg(
-      `Marca registrada: ${challengeWeight} kg durante ${challengeSeconds}s (${previewTier.tierName}).`
+      `Marca oficial registrada (${challengeWeight} kg × ${challengeSeconds}s) · Verificada por Coach ${judgeCoachName}.`
     );
-    window.setTimeout(() => setChallengeSavedMsg(null), 3500);
+    window.setTimeout(() => setChallengeSavedMsg(null), 4000);
   };
 
   const handleSaveStrengthLift = (e: React.FormEvent) => {
     e.preventDefault();
     if (challengeKind === 'mancuerna') return;
+    if (!judgeVerified) {
+      setLiftSavedMsg(
+        'Selecciona el Coach juez y confirma que ha verificado el peso y ejecución oficial.'
+      );
+      return;
+    }
     if (liftWeight < 20 || liftReps < 1) {
       setLiftSavedMsg('Introduce al menos 20 kg y 1 repetición válida.');
       return;
     }
-    onLogStrengthLift(challengeKind, liftWeight, liftReps);
     const label = challengeKind === 'press-banca' ? 'Press Banca' : 'Sentadilla';
-    setLiftSavedMsg(`Marca oficial de ${label} guardada: ${liftWeight} kg × ${liftReps} rep.`);
-    window.setTimeout(() => setLiftSavedMsg(null), 3500);
+    const beatsLeader = isNewStrengthLiftLeader(strengthLeaderboard, {
+      exercise: challengeKind,
+      weightKg: liftWeight,
+      reps: liftReps,
+    });
+    onLogStrengthLift(challengeKind, liftWeight, liftReps, judgeCoachName);
+    setJudgeVerified(false);
+
+    if (beatsLeader) {
+      const msg = `¡NUEVO #1 DEL CLUB! @${myAlias} lidera ${label} con ${liftWeight} kg × ${liftReps} rep (Juez: Coach ${judgeCoachName}). Aviso enviado a los socios.`;
+      setNewLeaderBanner(msg);
+      onNewClubLeaderAlert?.(
+        `¡Nuevo #1 en ${label}!`,
+        `@${myAlias} levanta ${liftWeight} kg × ${liftReps} rep verificado por Coach ${judgeCoachName}.`
+      );
+    }
+
+    setLiftSavedMsg(
+      `Marca oficial de ${label} guardada: ${liftWeight} kg × ${liftReps} rep (Juez: Coach ${judgeCoachName}).`
+    );
+    window.setTimeout(() => setLiftSavedMsg(null), 4000);
   };
 
   const handleCreateGuest = (e: React.FormEvent) => {
@@ -306,19 +427,37 @@ export const ClubView: React.FC<ClubViewProps> = ({
     setCafeTicket({ itemName, price: finalPrice, code });
   };
 
+  const handleSendSuggestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!suggestionText.trim()) {
+      setSuggestionNotice('Escribe tu sugerencia antes de enviarla.');
+      return;
+    }
+    await onSubmitSuggestion({
+      category: suggestionCategory,
+      message: suggestionText.trim(),
+      anonymous: suggestionAnonymous,
+    });
+    setSuggestionText('');
+    setSuggestionNotice('¡Gracias! Tu sugerencia ha llegado al equipo de FitnessDreams.');
+    window.setTimeout(() => setSuggestionNotice(null), 4000);
+  };
+
   const activeStrengthBoard =
     challengeKind === 'press-banca' ? sortedPressBanca : sortedSentadilla;
 
+  const activeCartaPage = CARTA_PAGES[cartaPageIdx];
+
   return (
     <div className="space-y-6">
-      {/* Header & Club Subtabs */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      {/* Header & Club 5 Subtabs */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-medium text-[#33C1FF]">
-            Comunidad FitnessDreams · Work Your Dreams
+          <p className="text-xs font-semibold text-[#33C1FF]">
+            Comunidad FitnessDreams · Tu alias público: @{myAlias}
           </p>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-[0.01em] text-white mt-1">
-            Club, Challenges y Fit Café
+            Club FitnessDreams
           </h1>
         </div>
 
@@ -334,11 +473,11 @@ export const ClubView: React.FC<ClubViewProps> = ({
             onClick={() => setSubtab('challenge')}
             className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
               subtab === 'challenge'
-                ? 'bg-[#00A8FF] text-[#04070D]'
+                ? 'bg-[#00A8FF] text-[#04070D] font-bold'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Challenges &amp; Rankings
+            Challenger
           </button>
           <button
             type="button"
@@ -347,11 +486,11 @@ export const ClubView: React.FC<ClubViewProps> = ({
             onClick={() => setSubtab('amigos')}
             className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
               subtab === 'amigos'
-                ? 'bg-[#00A8FF] text-[#04070D]'
+                ? 'bg-[#00A8FF] text-[#04070D] font-bold'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Amigos &amp; Retos 1v1{pendingSocialCount > 0 ? ` (${pendingSocialCount})` : ''}
+            Gym Bro{pendingSocialCount > 0 ? ` (${pendingSocialCount})` : ''}
           </button>
           <button
             type="button"
@@ -360,11 +499,11 @@ export const ClubView: React.FC<ClubViewProps> = ({
             onClick={() => setSubtab('fundador')}
             className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
               subtab === 'fundador'
-                ? 'bg-[#00A8FF] text-[#04070D]'
+                ? 'bg-[#00A8FF] text-[#04070D] font-bold'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Socio Fundador
+            Pase Fundador
           </button>
           <button
             type="button"
@@ -373,19 +512,53 @@ export const ClubView: React.FC<ClubViewProps> = ({
             onClick={() => setSubtab('cafeteria')}
             className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
               subtab === 'cafeteria'
-                ? 'bg-[#00A8FF] text-[#04070D]'
+                ? 'bg-[#00A8FF] text-[#04070D] font-bold'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Cafetería Fit Café
+            Fit Café
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subtab === 'tablon'}
+            onClick={() => setSubtab('tablon')}
+            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+              subtab === 'tablon'
+                ? 'bg-[#00A8FF] text-[#04070D] font-bold'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            Tablón &amp; Buzón
           </button>
         </div>
       </div>
 
-      {/* SUBTAB 1: CHALLENGES & RANKINGS (Mancuerna 70 kg + Press Banca + Sentadilla) */}
+      {/* Club-Wide #1 Leader Alert Banner */}
+      {newLeaderBanner && (
+        <div
+          role="status"
+          className="rounded-2xl bg-[#00A8FF]/18 border border-[#00A8FF] px-5 py-3.5 flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3">
+            <BellRing className="w-5 h-5 text-[#33C1FF] shrink-0" />
+            <p className="text-sm font-bold text-white">{newLeaderBanner}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNewLeaderBanner(null)}
+            className="text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SUBTAB 1: CHALLENGER & RANKINGS (Aliases + Coach Judge + #1 Alert)    */}
+      {/* ===================================================================== */}
       {subtab === 'challenge' && (
         <div className="space-y-6">
-          {/* Challenge Selector Bar */}
           <div
             className="grid grid-cols-1 sm:grid-cols-3 gap-3"
             role="tablist"
@@ -404,7 +577,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
             >
               <div>
                 <p className="text-xs text-[#33C1FF] font-semibold">Reto Pedestal</p>
-                <p className="text-base font-bold font-display tracking-wide">Mancuerna 70 kg</p>
+                <p className="text-base font-bold">Mancuerna 70 kg</p>
               </div>
               <Trophy className="w-5 h-5 text-[#00A8FF] shrink-0" />
             </button>
@@ -422,7 +595,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
             >
               <div>
                 <p className="text-xs text-[#33C1FF] font-semibold">Telju 4SHO073/0</p>
-                <p className="text-base font-bold font-display tracking-wide">Ranking Press Banca</p>
+                <p className="text-base font-bold">Ranking Press Banca</p>
               </div>
               <Dumbbell className="w-5 h-5 text-[#00A8FF] shrink-0" />
             </button>
@@ -440,118 +613,80 @@ export const ClubView: React.FC<ClubViewProps> = ({
             >
               <div>
                 <p className="text-xs text-[#33C1FF] font-semibold">Rack / 4SHO004/0</p>
-                <p className="text-base font-bold font-display tracking-wide">Ranking Sentadilla</p>
+                <p className="text-base font-bold">Ranking Sentadilla</p>
               </div>
               <Flame className="w-5 h-5 text-[#00A8FF] shrink-0" />
             </button>
           </div>
 
-          {/* MODE A: RETO MANCUERNA 70 KG */}
-          {challengeKind === 'mancuerna' && (
+          {challengeKind === 'mancuerna' ? (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              {/* Left: Pedestal + Event Visuals & Stopwatch Logger */}
               <div className="lg:col-span-6 space-y-6">
                 <div className="rounded-2xl bg-[#0D121B] border border-white/10 overflow-hidden">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-0.5 bg-[#06080D]">
-                    <div className="relative h-48 overflow-hidden">
-                      <img
-                        src={CHALLENGE_PEDESTAL_IMG}
-                        alt="Pedestal oficial de la Mancuerna del Desafío FitnessDreams"
-                        className="w-full h-full object-cover"
-                      />
-                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#06080D] via-[#06080D]/60 to-transparent px-3 py-2">
-                        <p className="text-[11px] font-semibold text-[#33C1FF]">
-                          Pedestal Sala Central
-                        </p>
-                      </div>
-                    </div>
-                    <div className="relative h-48 overflow-hidden">
-                      <img
-                        src={CHALLENGE_70KG_EVENT_IMG}
-                        alt="Evento mensual Reto 70 kg FitnessDreams"
-                        className="w-full h-full object-cover"
-                      />
-                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#06080D] via-[#06080D]/60 to-transparent px-3 py-2">
-                        <p className="text-[11px] font-semibold text-[#33C1FF]">
-                          Reto Oficial 70 kg
-                        </p>
-                      </div>
-                    </div>
+                  <div className="grid grid-cols-2 gap-0.5 bg-[#06080D]">
+                    <img
+                      src={CHALLENGE_PEDESTAL_IMG}
+                      alt="Pedestal Mancuerna del Desafío"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-44 object-cover"
+                    />
+                    <img
+                      src={CHALLENGE_70KG_EVENT_IMG}
+                      alt="Evento Reto 70 kg"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-44 object-cover"
+                    />
                   </div>
-
-                  <div className="p-6 space-y-4">
-                    <div>
-                      <p className="text-xs font-medium text-[#33C1FF]">
-                        Reto oficial FitnessDreams · Fuerza de agarre y voluntad
-                      </p>
-                      <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-[0.01em] mt-0.5">
-                        El Challenge de la Mancuerna
-                      </h2>
-                    </div>
-
-                    <p className="text-sm text-slate-300 leading-relaxed">
-                      Levanta y sostén nuestra mancuerna gigante de{' '}
-                      <strong className="text-white">hasta 70 kg</strong> en el pedestal central.
-                      Tu puntuación multiplica kilos por segundos y desbloquea los aros:{' '}
-                      <strong className="text-white">Aro de Hierro</strong>,{' '}
-                      <strong className="text-white">Aro de Acero</strong>,{' '}
-                      <strong className="text-white">Aro Eléctrico</strong> y{' '}
-                      <strong className="text-[#33C1FF]">Leyenda Dream</strong>.
+                  <div className="p-5 space-y-3">
+                    <h2 className="text-2xl font-bold text-white">Challenge Mancuerna 70 kg</h2>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Toda marca oficial debe registrarse con un{' '}
+                      <strong className="text-white">Coach como juez</strong> para validar peso y
+                      tiempo. Si consigues el <strong className="text-[#33C1FF]">puesto #1</strong>,
+                      se envía un aviso a todos los socios del club.
                     </p>
-
-                    <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/8">
+                    <div className="grid grid-cols-3 gap-3 pt-2 border-t border-white/8 text-xs">
                       <div>
-                        <p className="text-xs text-slate-400">Tu nivel actual</p>
-                        <p className="text-base font-bold text-[#33C1FF] mt-0.5">
-                          {userTier.tierName}
-                        </p>
+                        <p className="text-slate-400">Tu nivel</p>
+                        <p className="font-bold text-[#33C1FF]">{userTier.tierName}</p>
                       </div>
                       <div>
-                        <p className="text-xs text-slate-400">Tu puntuación</p>
-                        <p className="text-base font-bold font-mono tabular-nums text-white mt-0.5">
-                          {userTier.score} pts
-                        </p>
+                        <p className="text-slate-400">Tu puntuación</p>
+                        <p className="font-mono font-bold text-white">{userTier.score} pts</p>
                       </div>
                       <div>
-                        <p className="text-xs text-slate-400">Siguiente aro</p>
-                        <p className="text-base font-bold font-mono tabular-nums text-slate-200 mt-0.5">
-                          {userTier.nextMilestoneScore
-                            ? `${userTier.nextMilestoneScore} pts`
-                            : 'Máximo'}
-                        </p>
+                        <p className="text-slate-400">Tu alias</p>
+                        <p className="font-bold text-white">@{myAlias}</p>
                       </div>
                     </div>
                   </div>
                 </div>
 
-                {/* Stopwatch Attempt Form */}
+                {/* Official Attempt Form WITH Required Coach Judge */}
                 <form
                   onSubmit={handleSaveChallenge}
-                  className="rounded-2xl bg-[#0D121B] border border-white/10 p-6 space-y-5"
+                  className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-4"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xl font-bold text-white">Registrar intento oficial</h3>
-                    <span className="text-xs font-mono tabular-nums text-[#33C1FF]">
-                      {previewTier.score} pts · {previewTier.tierName}
+                    <h3 className="text-lg font-bold text-white">Registrar marca oficial</h3>
+                    <span className="text-xs font-mono text-[#33C1FF]">
+                      {previewTier.score} pts
                     </span>
                   </div>
 
                   {challengeSavedMsg && (
                     <div
                       role="status"
-                      className="rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 px-4 py-3 text-xs text-white"
+                      className="rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 px-3.5 py-2.5 text-xs text-white"
                     >
                       {challengeSavedMsg}
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
-                      <label
-                        htmlFor="challenge-weight"
-                        className="block text-xs text-slate-400 mb-1.5"
-                      >
-                        Peso mancuerna (kg, máx 70)
+                      <label htmlFor="challenge-weight" className="block text-xs text-slate-400 mb-1">
+                        Peso mancuerna (kg)
                       </label>
                       <input
                         id="challenge-weight"
@@ -561,16 +696,12 @@ export const ClubView: React.FC<ClubViewProps> = ({
                         step={2}
                         value={challengeWeight}
                         onChange={(e) => setChallengeWeight(Number(e.target.value))}
-                        className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-[#00A8FF]"
+                        className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
                       />
                     </div>
-
                     <div>
-                      <label
-                        htmlFor="challenge-seconds"
-                        className="block text-xs text-slate-400 mb-1.5"
-                      >
-                        Tiempo sostenido (segundos)
+                      <label htmlFor="challenge-seconds" className="block text-xs text-slate-400 mb-1">
+                        Tiempo sostenido (s)
                       </label>
                       <div className="flex gap-2">
                         <input
@@ -580,7 +711,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                           max={600}
                           value={challengeSeconds}
                           onChange={(e) => setChallengeSeconds(Number(e.target.value))}
-                          className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-[#00A8FF]"
+                          className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
                         />
                         <button
                           type="button"
@@ -592,11 +723,10 @@ export const ClubView: React.FC<ClubViewProps> = ({
                               setStopwatchRunning(false);
                             }
                           }}
-                          aria-label={stopwatchRunning ? 'Detener cronómetro' : 'Iniciar cronómetro'}
-                          className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                          className={`min-h-[44px] px-3 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 ${
                             stopwatchRunning
-                              ? 'bg-rose-500 text-white'
-                              : 'bg-[#131B28] text-slate-200 border border-white/10 hover:border-[#00A8FF]'
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-[#131B28] border border-white/12 text-white'
                           }`}
                         >
                           {stopwatchRunning ? (
@@ -615,26 +745,55 @@ export const ClubView: React.FC<ClubViewProps> = ({
                     </div>
                   </div>
 
+                  {/* Coach Judge Verification Block */}
+                  <div className="rounded-xl bg-[#06080D] border border-[#00A8FF]/30 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="judge-coach-mancuerna" className="text-xs font-bold text-[#33C1FF] flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4" />
+                        Coach Juez verificador (obligatorio)
+                      </label>
+                      <select
+                        id="judge-coach-mancuerna"
+                        value={judgeCoachName}
+                        onChange={(e) => setJudgeCoachName(e.target.value)}
+                        className="min-h-[34px] rounded-lg bg-[#0D121B] border border-white/12 px-2.5 text-xs text-white"
+                      >
+                        {COACH_TEAM.map((c) => (
+                          <option key={c.id} value={c.name}>
+                            Coach {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={judgeVerified}
+                        onChange={(e) => setJudgeVerified(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 accent-[#00A8FF]"
+                      />
+                      <span>
+                        Confirmado presencialmente por <strong className="text-white">Coach {judgeCoachName}</strong> (peso y tiempo oficiales).
+                      </span>
+                    </label>
+                  </div>
+
                   <button
                     type="submit"
-                    className="w-full min-h-[46px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    className="w-full min-h-[46px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Trophy className="w-4 h-4" />
-                    Guardar marca en Ranking Mancuerna
+                    Guardar marca oficial
                   </button>
                 </form>
               </div>
 
-              {/* Right: Mancuerna Leaderboard with Member Photos */}
-              <div className="lg:col-span-6 rounded-2xl bg-[#0D121B] border border-white/10 p-6 space-y-4">
+              {/* Mancuerna Leaderboard using Aliases */}
+              <div className="lg:col-span-6 rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <h2 className="text-2xl font-bold text-white tracking-[0.01em]">
-                      Ranking Mancuerna 70 kg · Benidorm
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Top socios con foto de perfil oficial
-                    </p>
+                    <h2 className="text-xl font-bold text-white">Ranking Mancuerna 70 kg</h2>
+                    <p className="text-xs text-slate-400">Mostrando alias de socios y juez</p>
                   </div>
                   <Trophy className="w-5 h-5 text-[#00A8FF]" />
                 </div>
@@ -642,43 +801,195 @@ export const ClubView: React.FC<ClubViewProps> = ({
                 <div className="divide-y divide-white/8">
                   {sortedMancuerna.map((entry, idx) => {
                     const tier = getMancuernaChallengeTier(entry.weightKg, entry.durationSec);
+                    const alias = entry.isCurrentUser
+                      ? myAlias
+                      : getDisplayAlias(entry.memberAlias, entry.memberName);
                     return (
                       <div
                         key={entry.id}
-                        className={`py-3.5 px-3 -mx-3 rounded-xl flex items-center justify-between gap-3 ${
+                        className={`py-3 px-3 -mx-3 rounded-xl flex items-center justify-between gap-3 ${
                           entry.isCurrentUser ? 'bg-[#00A8FF]/10 border border-[#00A8FF]/25' : ''
                         }`}
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <span
-                            className={`w-7 text-center font-mono tabular-nums font-bold text-sm shrink-0 ${
+                            className={`w-7 text-center font-mono font-bold text-sm shrink-0 ${
                               idx === 0 ? 'text-[#33C1FF]' : 'text-slate-400'
                             }`}
                           >
                             #{idx + 1}
                           </span>
                           <MemberAvatarBadge
-                            name={entry.memberName}
+                            name={alias}
                             avatarUrl={entry.isCurrentUser ? profile.avatarUrl : entry.avatarUrl}
                             highlight={Boolean(entry.isCurrentUser)}
                           />
                           <div className="min-w-0">
-                            <p className="text-sm font-semibold text-white truncate">
-                              {entry.memberName}
+                            <p className="text-sm font-bold text-white truncate">
+                              @{alias}
                               {entry.isCurrentUser ? ' (Tú)' : ''}
                             </p>
-                            <p className="text-xs text-slate-400 truncate">
-                              {entry.memberTag} · {tier.tierName} · {entry.dateLabel}
+                            <p className="text-[11px] text-slate-400 truncate">
+                              {tier.tierName}
+                              {entry.verifiedByCoach ? ` · Juez: ${entry.verifiedByCoach}` : ''}
                             </p>
                           </div>
                         </div>
-
                         <div className="text-right shrink-0">
-                          <p className="text-sm font-bold font-mono tabular-nums text-[#33C1FF]">
+                          <p className="text-sm font-bold font-mono text-[#33C1FF]">
                             {tier.score} pts
                           </p>
-                          <p className="text-xs font-mono tabular-nums text-slate-400">
+                          <p className="text-xs font-mono text-slate-400">
                             {entry.weightKg} kg × {entry.durationSec}s
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-5">
+                <form
+                  onSubmit={handleSaveStrengthLift}
+                  className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-4"
+                >
+                  <h2 className="text-xl font-bold text-white">
+                    Registrar {challengeKind === 'press-banca' ? 'Press Banca' : 'Sentadilla'}
+                  </h2>
+
+                  {liftSavedMsg && (
+                    <div
+                      role="status"
+                      className="rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 px-3.5 py-2.5 text-xs text-white"
+                    >
+                      {liftSavedMsg}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-3.5">
+                    <div>
+                      <label htmlFor="strength-weight-kg" className="block text-xs text-slate-400 mb-1">
+                        Peso (kg)
+                      </label>
+                      <input
+                        id="strength-weight-kg"
+                        type="number"
+                        min={20}
+                        max={350}
+                        step={2.5}
+                        value={liftWeight}
+                        onChange={(e) => setLiftWeight(Number(e.target.value))}
+                        className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="strength-reps" className="block text-xs text-slate-400 mb-1">
+                        Reps válidas
+                      </label>
+                      <input
+                        id="strength-reps"
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={liftReps}
+                        onChange={(e) => setLiftReps(Number(e.target.value))}
+                        className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Coach Judge Verification */}
+                  <div className="rounded-xl bg-[#06080D] border border-[#00A8FF]/30 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="judge-coach-lift" className="text-xs font-bold text-[#33C1FF] flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4" />
+                        Coach Juez
+                      </label>
+                      <select
+                        id="judge-coach-lift"
+                        value={judgeCoachName}
+                        onChange={(e) => setJudgeCoachName(e.target.value)}
+                        className="min-h-[34px] rounded-lg bg-[#0D121B] border border-white/12 px-2.5 text-xs text-white"
+                      >
+                        {COACH_TEAM.map((c) => (
+                          <option key={c.id} value={c.name}>
+                            Coach {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={judgeVerified}
+                        onChange={(e) => setJudgeVerified(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 accent-[#00A8FF]"
+                      />
+                      <span>
+                        Verificado presencialmente por <strong className="text-white">Coach {judgeCoachName}</strong>.
+                      </span>
+                    </label>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full min-h-[46px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Trophy className="w-4 h-4" />
+                    Subir marca oficial
+                  </button>
+                </form>
+              </div>
+
+              <div className="lg:col-span-7 rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-4">
+                <h2 className="text-xl font-bold text-white">
+                  {challengeKind === 'press-banca' ? 'Top Press Banca' : 'Top Sentadilla'}
+                </h2>
+                <div className="divide-y divide-white/8">
+                  {activeStrengthBoard.map((entry, idx) => {
+                    const alias = entry.isCurrentUser
+                      ? myAlias
+                      : getDisplayAlias(entry.memberAlias, entry.memberName);
+                    return (
+                      <div
+                        key={entry.id}
+                        className={`py-3 px-3 -mx-3 rounded-xl flex items-center justify-between gap-3 ${
+                          entry.isCurrentUser ? 'bg-[#00A8FF]/10 border border-[#00A8FF]/25' : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            className={`w-7 text-center font-mono font-bold text-sm ${
+                              idx === 0 ? 'text-[#33C1FF]' : 'text-slate-400'
+                            }`}
+                          >
+                            #{idx + 1}
+                          </span>
+                          <MemberAvatarBadge
+                            name={alias}
+                            avatarUrl={entry.isCurrentUser ? profile.avatarUrl : entry.avatarUrl}
+                            highlight={Boolean(entry.isCurrentUser)}
+                          />
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-white truncate">
+                              @{alias}
+                              {entry.isCurrentUser ? ' (Tú)' : ''}
+                            </p>
+                            <p className="text-[11px] text-slate-400 truncate">
+                              {entry.dateLabel}
+                              {entry.verifiedByCoach ? ` · Juez: ${entry.verifiedByCoach}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-base font-bold font-mono text-[#33C1FF]">
+                            {entry.weightKg} kg
+                          </p>
+                          <p className="text-xs font-mono text-slate-400">
+                            {entry.reps} {entry.reps === 1 ? 'rep' : 'reps'}
                           </p>
                         </div>
                       </div>
@@ -689,218 +1000,34 @@ export const ClubView: React.FC<ClubViewProps> = ({
             </div>
           )}
 
-          {/* MODE B & C: RANKING PRESS BANCA & RANKING SENTADILLA */}
-          {(challengeKind === 'press-banca' || challengeKind === 'sentadilla') && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              {/* Left: Register Max Lift Form */}
-              <div className="lg:col-span-5 space-y-6">
-                <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-6 space-y-4">
-                  <div className="flex items-center gap-3">
-                    <MemberAvatarBadge
-                      name={profile.name}
-                      avatarUrl={profile.avatarUrl}
-                      highlight
-                    />
-                    <div>
-                      <p className="text-xs font-medium text-[#33C1FF]">
-                        {challengeKind === 'press-banca'
-                          ? 'Banco Press Banca Telju · 4SHO073/0'
-                          : 'Jaula / Multipower Telju · 4SHO004/0'}
-                      </p>
-                      <h2 className="text-2xl font-bold text-white tracking-[0.01em]">
-                        {challengeKind === 'press-banca'
-                          ? 'Desafío Press Banca'
-                          : 'Desafío Sentadilla'}
-                      </h2>
-                    </div>
-                  </div>
-
-                  <p className="text-sm text-slate-300 leading-relaxed">
-                    {challengeKind === 'press-banca'
-                      ? 'Sube tu levantamiento máximo de Press Banca con técnica limpia (barra al pecho y extensión completa). El ranking ordena por mayor peso levantado y desempata por repeticiones.'
-                      : 'Registra tu mejor marca en Sentadilla rompiendo el paralelo en Rack o Multipower Telju. Tu foto de perfil aparecerá automáticamente en el podio del club.'}
-                  </p>
-                </div>
-
-                <form
-                  onSubmit={handleSaveStrengthLift}
-                  className="rounded-2xl bg-[#0D121B] border border-white/10 p-6 space-y-5"
-                >
-                  <h3 className="text-xl font-bold text-white">
-                    Registrar marca de{' '}
-                    {challengeKind === 'press-banca' ? 'Press Banca' : 'Sentadilla'}
-                  </h3>
-
-                  {liftSavedMsg && (
-                    <div
-                      role="status"
-                      className="rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 px-4 py-3 text-xs text-white"
-                    >
-                      {liftSavedMsg}
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <label
-                        htmlFor="strength-weight-kg"
-                        className="block text-xs text-slate-400 mb-1.5"
-                      >
-                        Peso levantado (kg)
-                      </label>
-                      <input
-                        id="strength-weight-kg"
-                        type="number"
-                        min={20}
-                        max={350}
-                        step={2.5}
-                        value={liftWeight}
-                        onChange={(e) => setLiftWeight(Number(e.target.value))}
-                        className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-[#00A8FF]"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="strength-reps"
-                        className="block text-xs text-slate-400 mb-1.5"
-                      >
-                        Repeticiones válidas
-                      </label>
-                      <input
-                        id="strength-reps"
-                        type="number"
-                        min={1}
-                        max={20}
-                        value={liftReps}
-                        onChange={(e) => setLiftReps(Number(e.target.value))}
-                        className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-[#00A8FF]"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="w-full min-h-[46px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <Trophy className="w-4 h-4" />
-                    Subir marca al ranking de{' '}
-                    {challengeKind === 'press-banca' ? 'Press Banca' : 'Sentadilla'}
-                  </button>
-                </form>
-              </div>
-
-              {/* Right: Strength Leaderboard with Member Photos */}
-              <div className="lg:col-span-7 rounded-2xl bg-[#0D121B] border border-white/10 p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="text-2xl font-bold text-white tracking-[0.01em]">
-                      {challengeKind === 'press-banca'
-                        ? 'Top Press Banca · Mayor Peso'
-                        : 'Top Sentadilla · Mayor Peso'}
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Clasificación oficial de socios FitnessDreams Benidorm
-                    </p>
-                  </div>
-                  <Trophy className="w-5 h-5 text-[#00A8FF]" />
-                </div>
-
-                <div className="divide-y divide-white/8">
-                  {activeStrengthBoard.map((entry, idx) => (
-                    <div
-                      key={entry.id}
-                      className={`py-3.5 px-3 -mx-3 rounded-xl flex items-center justify-between gap-3 ${
-                        entry.isCurrentUser ? 'bg-[#00A8FF]/10 border border-[#00A8FF]/25' : ''
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          className={`w-7 text-center font-mono tabular-nums font-bold text-sm shrink-0 ${
-                            idx === 0 ? 'text-[#33C1FF]' : 'text-slate-400'
-                          }`}
-                        >
-                          #{idx + 1}
-                        </span>
-                        <MemberAvatarBadge
-                          name={entry.memberName}
-                          avatarUrl={entry.isCurrentUser ? profile.avatarUrl : entry.avatarUrl}
-                          highlight={Boolean(entry.isCurrentUser)}
-                        />
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-white truncate">
-                            {entry.memberName}
-                            {entry.isCurrentUser ? ' (Tú)' : ''}
-                          </p>
-                          <p className="text-xs text-slate-400 truncate">
-                            {entry.memberTag} · {entry.dateLabel}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        <p className="text-base font-bold font-mono tabular-nums text-[#33C1FF]">
-                          {entry.weightKg} kg
-                        </p>
-                        <p className="text-xs font-mono tabular-nums text-slate-400">
-                          {entry.reps} {entry.reps === 1 ? 'rep' : 'reps'}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Active Monthly Challenges & Official Prizes published from Owner Panel */}
+          {/* Monthly Club Challenges */}
           {monthlyChallenges.some((c) => c.active) && (
-            <div className="rounded-2xl bg-[#0D121B] border border-[#00A8FF]/30 p-6 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-medium text-[#33C1FF]">
-                    Retos Oficiales del Mes · Publicados por Dirección FitnessDreams
-                  </p>
-                  <h2 className="text-2xl font-bold text-white tracking-[0.01em] mt-0.5">
-                    Premios del Mes Activos
-                  </h2>
-                </div>
-                <span className="text-xs font-mono tabular-nums text-slate-400">
-                  {monthlyChallenges.filter((c) => c.active).length} retos abiertos
-                </span>
-              </div>
-
+            <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-4">
+              <h2 className="text-xl font-bold text-white">Retos del Mes Activos</h2>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {monthlyChallenges
                   .filter((c) => c.active)
                   .map((item) => (
                     <div
                       key={item.id}
-                      className="rounded-xl bg-[#06080D] border border-white/10 p-4 flex flex-col justify-between gap-4"
+                      className="rounded-xl bg-[#06080D] border border-white/10 p-4 flex flex-col justify-between gap-3"
                     >
-                      <div className="space-y-1.5">
-                        <p className="text-xs text-slate-400">
+                      <div className="space-y-1">
+                        <p className="text-[11px] text-slate-400">
                           {item.category} · Hasta {item.endDateLabel}
                         </p>
-                        <h3 className="text-base font-bold text-white leading-snug">
-                          {item.title}
-                        </h3>
-                        <p className="text-xs text-slate-300 leading-relaxed">
-                          {item.targetDescription}
-                        </p>
-                        <p className="text-xs font-semibold text-[#33C1FF] pt-1">
-                          Premio: {item.prize}
-                        </p>
+                        <h3 className="text-sm font-bold text-white">{item.title}</h3>
+                        <p className="text-xs text-slate-300">{item.targetDescription}</p>
+                        <p className="text-xs font-semibold text-[#33C1FF]">Premio: {item.prize}</p>
                       </div>
-
-                      <div className="pt-3 border-t border-white/8 flex items-center justify-between gap-2">
-                        <span className="text-xs font-mono tabular-nums text-slate-400">
+                      <div className="pt-2 border-t border-white/8 flex items-center justify-between">
+                        <span className="text-xs font-mono text-slate-400">
                           {item.participantsCount} socios
                         </span>
                         <button
                           type="button"
                           onClick={() => onToggleJoinMonthlyChallenge(item.id)}
-                          className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
+                          className={`min-h-[36px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
                             item.joinedByUser
                               ? 'bg-[#00A8FF]/20 text-[#33C1FF] border border-[#00A8FF]/45'
                               : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D]'
@@ -917,44 +1044,47 @@ export const ClubView: React.FC<ClubViewProps> = ({
         </div>
       )}
 
-      {/* SUBTAB 2: AMIGOS DEL CLUB, RETOS 1v1 Y ENTRENAMIENTOS COMPARTIDOS */}
+      {/* ===================================================================== */}
+      {/* SUBTAB 2: GYM BRO HUB (QR + Challenges + Exercise Ranking + Audio Chat)*/}
+      {/* ===================================================================== */}
       {subtab === 'amigos' && (
         <CommunitySocialPanel
           profile={profile}
           friends={friends}
           peerChallenges={peerChallenges}
+          gymBroMessages={gymBroMessages}
           sharedWorkouts={sharedWorkouts}
           activeWorkoutTitle={activeWorkoutTitle}
           activeExercises={activeExercises}
           coachRoutines={coachRoutines}
           onFriendAction={onFriendAction}
+          onAddGymBroByQr={onAddGymBroByQr}
           onCreatePeerChallenge={onCreatePeerChallenge}
           onPeerChallengeAction={onPeerChallengeAction}
+          onSendGymBroMessage={onSendGymBroMessage}
           onShareWorkout={onShareWorkout}
           onToggleCheerSharedWorkout={onToggleCheerSharedWorkout}
           onLoadSharedWorkout={onLoadSharedWorkout}
         />
       )}
 
-      {/* SUBTAB 3: SOCIO FUNDADOR & DESCUENTOS */}
+      {/* ===================================================================== */}
+      {/* SUBTAB 3: PASE FUNDADOR & 2 INVITACIONES (KEPT INTACT)                */}
+      {/* ===================================================================== */}
       {subtab === 'fundador' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Founder Credential Card */}
-          <div className="lg:col-span-6 rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-6 sm:p-8 space-y-6">
+          <div className="lg:col-span-6 rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-6 space-y-5">
             <div className="flex items-start justify-between gap-4">
               <div className="space-y-3">
                 <BrandLogo variant="lockup" className="h-14 w-auto" />
                 <div className="flex items-center gap-3">
-                  <MemberAvatarBadge
-                    name={profile.name}
-                    avatarUrl={profile.avatarUrl}
-                    highlight
-                  />
+                  <MemberAvatarBadge name={myAlias} avatarUrl={profile.avatarUrl} highlight />
                   <div>
                     <p className="text-xs font-medium text-[#33C1FF]">
-                      Membresía Vitalicia Blindada · {profile.feeStatus === 'al-dia' ? 'Cuota al día' : 'Cuota pendiente'}
+                      Membresía {profile.tier} ·{' '}
+                      {profile.feeStatus === 'al-dia' ? 'Al corriente' : 'Cuota pendiente'}
                     </p>
-                    <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-[0.01em]">
+                    <h2 className="text-2xl font-bold text-white">
                       {profile.tier} {profile.founderNumber}
                     </h2>
                   </div>
@@ -965,101 +1095,66 @@ export const ClubView: React.FC<ClubViewProps> = ({
 
             <div className="grid grid-cols-2 gap-4 py-4 border-y border-white/10">
               <div>
-                <p className="text-xs text-slate-400">Tu cuota garantizada</p>
-                <p className="text-2xl font-bold font-mono tabular-nums text-white mt-1">
-                  {profile.monthlyFee.toFixed(2)} €
-                  <span className="text-xs text-slate-400">/mes</span>
-                </p>
-                <p className="text-xs text-slate-500 line-through font-mono tabular-nums">
-                  Tarifa general {profile.standardFee.toFixed(2)} €/mes
+                <p className="text-xs text-slate-400">Tu cuota</p>
+                <p className="text-2xl font-bold font-mono text-white mt-1">
+                  {profile.monthlyFee.toFixed(2)} €<span className="text-xs text-slate-400">/mes</span>
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-400">Ahorro anual directo</p>
-                <p className="text-2xl font-bold font-mono tabular-nums text-[#33C1FF] mt-1">
-                  {((profile.standardFee - profile.monthlyFee) * 12).toFixed(0)} €/año
+                <p className="text-xs text-slate-400">Día de cobro</p>
+                <p className="text-2xl font-bold font-mono text-[#33C1FF] mt-1">
+                  Día {profile.billingDay}
                 </p>
-                <p className="text-xs text-slate-400">Sin subidas futuras</p>
               </div>
             </div>
 
-            <ul className="space-y-3 text-sm text-slate-200">
+            <ul className="space-y-2.5 text-sm text-slate-200">
               <li className="flex items-center gap-2.5">
                 <Check className="w-4 h-4 text-[#00A8FF] shrink-0" />
-                <span>
-                  <strong className="text-white">
-                    -{profile.founderDiscountCafePct}% permanente
-                  </strong>{' '}
-                  en toda la carta Fit Café & Protein Bar
-                </span>
+                <span>-{profile.founderDiscountCafePct}% en Fit Café &amp; Protein Bar</span>
               </li>
               <li className="flex items-center gap-2.5">
                 <Check className="w-4 h-4 text-[#00A8FF] shrink-0" />
-                <span>
-                  <strong className="text-white">
-                    -{profile.founderDiscountMerchPct}% exclusivo
-                  </strong>{' '}
-                  en ropa FitnessDreams y suplementación
-                </span>
+                <span>-{profile.founderDiscountMerchPct}% en ropa FitnessDreams y suplementación</span>
               </li>
               <li className="flex items-center gap-2.5">
                 <Check className="w-4 h-4 text-[#00A8FF] shrink-0" />
-                <span>
-                  <strong className="text-white">Prioridad 48h</strong> en reservas de Jiu-Jitsu,
-                  Boxeo y Jumping Fitness
-                </span>
-              </li>
-              <li className="flex items-center gap-2.5">
-                <Check className="w-4 h-4 text-[#00A8FF] shrink-0" />
-                <span>
-                  <strong className="text-white">2 pases de invitado gratis cada mes</strong> para
-                  entrenar con quien quieras
-                </span>
+                <span>2 pases de invitado gratis cada mes</span>
               </li>
             </ul>
           </div>
 
-          {/* Interactive Guest Pass Generator */}
           <div className="lg:col-span-6 rounded-2xl bg-[#0D121B] border border-white/10 p-6 space-y-5">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-2xl font-bold text-white tracking-[0.01em]">
-                  Pases de Invitado Mensuales
-                </h3>
+                <h3 className="text-2xl font-bold text-white">Invitaciones Mensuales</h3>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Te quedan{' '}
-                  <strong className="text-[#33C1FF] font-mono tabular-nums">
-                    {remainingGuestPasses} de 2
-                  </strong>{' '}
-                  invitaciones disponibles este mes.
+                  <strong className="text-[#33C1FF] font-mono">{remainingGuestPasses} de 2</strong>{' '}
+                  invitaciones este mes.
                 </p>
               </div>
               <Gift className="w-5 h-5 text-[#00A8FF]" />
             </div>
 
             <form onSubmit={handleCreateGuest} className="space-y-3">
-              <div>
-                <label htmlFor="guest-name-input" className="block text-xs text-slate-400 mb-1.5">
-                  Nombre de tu invitado
-                </label>
-                <div className="flex flex-col sm:flex-row gap-2.5">
-                  <input
-                    id="guest-name-input"
-                    type="text"
-                    placeholder="Ej. María López"
-                    value={guestName}
-                    onChange={(e) => setGuestName(e.target.value)}
-                    className="flex-1 min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={remainingGuestPasses <= 0}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-40 text-[#04070D] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    Generar pase
-                  </button>
-                </div>
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="text"
+                  placeholder="Nombre de tu invitado (ej. María López)"
+                  aria-label="Nombre de tu invitado"
+                  value={guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  className="flex-1 min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
+                />
+                <button
+                  type="submit"
+                  disabled={remainingGuestPasses <= 0}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-40 text-[#04070D] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  Generar pase
+                </button>
               </div>
               {guestError && (
                 <p role="alert" className="text-xs text-rose-400">
@@ -1074,10 +1169,10 @@ export const ClubView: React.FC<ClubViewProps> = ({
                   <div>
                     <p className="text-sm font-medium text-white">{pass.guestName}</p>
                     <p className="text-xs text-slate-400">
-                      Creado {pass.createdAt} · Estado: {pass.status}
+                      Creado {pass.createdAt} · {pass.status}
                     </p>
                   </div>
-                  <span className="text-xs font-mono tabular-nums text-[#33C1FF] flex items-center gap-1.5">
+                  <span className="text-xs font-mono text-[#33C1FF] flex items-center gap-1.5">
                     <Ticket className="w-3.5 h-3.5" />
                     {pass.code}
                   </span>
@@ -1088,147 +1183,158 @@ export const ClubView: React.FC<ClubViewProps> = ({
         </div>
       )}
 
-      {/* SUBTAB 3: FIT CAFÉ — ESTÉTICA DOSIER DISCO OLÍMPICO 20 KG + QR MACROS */}
+      {/* ===================================================================== */}
+      {/* SUBTAB 4: FIT CAFÉ — CARTA DIGITAL CON PASO DE PÁGINAS                */}
+      {/* ===================================================================== */}
       {subtab === 'cafeteria' && (
         <div className="space-y-6">
-          {/* Top Dosier Showcase: Disco 20 kg + QR Calculadora de Calorías y Macros */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-            {/* Left 8 cols: Disco Olímpico 20 kg Interactive Showcase */}
-            <div className="lg:col-span-8 rounded-2xl bg-[#0D121B] border border-white/10 overflow-hidden flex flex-col justify-between">
-              <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/8">
-                <div>
-                  <p className="text-xs font-semibold text-[#33C1FF]">
-                    Dosier Fit Café · Carta Física Disco Olímpico 20 kg
-                  </p>
-                  <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-[0.01em] mt-0.5 flex items-center gap-2">
-                    <Coffee className="w-5 h-5 text-[#00A8FF]" />
-                    Carta Fit Café FitnessDreams
-                  </h2>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Sin humos · Plancha 3 min, Vitrina Fría y Barra Líquida · Descuento automático{' '}
-                    <strong className="text-[#33C1FF]">-{profile.founderDiscountCafePct}%</strong>{' '}
-                    Socio Fundador.
-                  </p>
-                </div>
-
-                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#06080D] border border-white/10 self-start shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setCafeViewMode('abierta')}
-                    className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                      cafeViewMode === 'abierta'
-                        ? 'bg-[#00A8FF] text-[#04070D]'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Carta abierta
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCafeViewMode('cerrado')}
-                    className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                      cafeViewMode === 'cerrado'
-                        ? 'bg-[#00A8FF] text-[#04070D]'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Disco 20 kg
-                  </button>
-                </div>
+          {/* Interactive Page-Flip Digital Carta */}
+          <div className="rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 overflow-hidden">
+            <div className="p-5 border-b border-white/8 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-[#33C1FF]">
+                  Carta Digital Interactiva · Pasa las páginas
+                </p>
+                <h2 className="text-xl sm:text-2xl font-bold text-white flex items-center gap-2 mt-0.5">
+                  <Coffee className="w-5 h-5 text-[#00A8FF]" />
+                  {activeCartaPage.title}
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">{activeCartaPage.subtitle}</p>
               </div>
 
-              <div className="bg-[#06080D] p-4 flex items-center justify-center">
-                <img
-                  src={
-                    cafeViewMode === 'abierta' ? CAFE_CARTA_ABIERTA_IMG : CAFE_DISCO_CERRADO_IMG
-                  }
-                  alt={
-                    cafeViewMode === 'abierta'
-                      ? 'Carta abierta doble disco olímpico Fit Café FitnessDreams'
-                      : 'Portada física Disco Olímpico 20 kg Fit Café FitnessDreams'
-                  }
-                  className="w-full max-h-[320px] object-contain rounded-xl"
-                />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={cartaPageIdx === 0}
+                  onClick={() => setCartaPageIdx((p) => Math.max(0, p - 1))}
+                  aria-label="Página anterior de la carta"
+                  className="min-h-[40px] px-3 rounded-xl bg-[#06080D] border border-white/12 disabled:opacity-35 text-xs font-bold text-white flex items-center gap-1 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  Anterior
+                </button>
+                <span className="text-xs font-mono text-[#33C1FF] px-2">
+                  {cartaPageIdx + 1} / {CARTA_PAGES.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={cartaPageIdx === CARTA_PAGES.length - 1}
+                  onClick={() => setCartaPageIdx((p) => Math.min(CARTA_PAGES.length - 1, p + 1))}
+                  aria-label="Página siguiente de la carta"
+                  className="min-h-[40px] px-3 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-35 text-[#04070D] text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  Siguiente
+                  <ChevronRight className="w-4 h-4" />
+                </button>
               </div>
+            </div>
 
-              <div className="px-5 py-3.5 border-t border-white/8 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
-                <span>Horario barra 07:30 – 22:00 · Pide desde sala y recoge sin esperar</span>
+            {/* Flip Page Body */}
+            <div className="p-5 bg-[#06080D]">
+              {activeCartaPage.type === 'cover' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+                  <img
+                    src={CAFE_DISCO_CERRADO_IMG}
+                    alt="Portada Disco Olímpico 20 kg Fit Café"
+                    referrerPolicy="no-referrer"
+                    className="w-full max-h-[280px] object-contain rounded-xl"
+                  />
+                  <img
+                    src={CAFE_CARTA_ABIERTA_IMG}
+                    alt="Carta abierta Fit Café"
+                    referrerPolicy="no-referrer"
+                    className="w-full max-h-[280px] object-contain rounded-xl"
+                  />
+                </div>
+              )}
+
+              {activeCartaPage.type === 'food' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {CAFE_MENU.filter(
+                    (i) =>
+                      i.category === 'Plancha & Sandwichera Fit' ||
+                      i.category === 'Vitrina Fría & Bowls'
+                  ).map((item) => {
+                    const pricing = calculateFounderPrice(
+                      item.standardPrice,
+                      profile.founderDiscountCafePct
+                    );
+                    return (
+                      <div
+                        key={`p1-${item.id}`}
+                        className="rounded-xl bg-[#0D121B] border border-white/10 p-4 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-white">{item.name}</p>
+                          <p className="text-xs text-slate-400">{item.description}</p>
+                          <p className="text-[11px] font-mono text-[#33C1FF] mt-1">{item.macros}</p>
+                        </div>
+                        <span className="font-mono font-bold text-white shrink-0">
+                          {pricing.finalPrice.toFixed(2)} €
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {activeCartaPage.type === 'drinks' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {CAFE_MENU.filter(
+                    (i) =>
+                      i.category === 'Café, Matcha & Batidos' ||
+                      i.category === 'Dulces Fit de Vitrina'
+                  ).map((item) => {
+                    const pricing = calculateFounderPrice(
+                      item.standardPrice,
+                      profile.founderDiscountCafePct
+                    );
+                    return (
+                      <div
+                        key={`p2-${item.id}`}
+                        className="rounded-xl bg-[#0D121B] border border-white/10 p-4 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-white">{item.name}</p>
+                          <p className="text-xs text-slate-400">{item.description}</p>
+                          <p className="text-[11px] font-mono text-[#33C1FF] mt-1">{item.macros}</p>
+                        </div>
+                        <span className="font-mono font-bold text-white shrink-0">
+                          {pricing.finalPrice.toFixed(2)} €
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-white/8 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+              <span>Presenta tu QR en Fit Café para sumar puntos en cada compra</span>
+              <div className="flex items-center gap-4">
+                <a
+                  href="https://fitnesdreamcalculator.lovable.app"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[#33C1FF] font-semibold hover:underline"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  Calculadora Macros
+                </a>
                 <a
                   href={CAFE_DOSIER_PDF_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-[#33C1FF] font-semibold hover:underline"
+                  className="inline-flex items-center gap-1 text-[#33C1FF] font-semibold hover:underline"
                 >
                   <FileText className="w-3.5 h-3.5" />
-                  Abrir Dosier PDF completo
+                  PDF Carta
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               </div>
             </div>
-
-            {/* Right 4 cols: QR Calculadora de Calorías y Macros (from Page 1 of Dosier) */}
-            <div className="lg:col-span-4 rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-6 flex flex-col justify-between gap-5">
-              <div className="space-y-2">
-                <p className="text-xs font-semibold text-[#33C1FF] flex items-center gap-1.5">
-                  <QrCode className="w-4 h-4" />
-                  Exclusivo Socios · Gratis en la Carta
-                </p>
-                <h3 className="text-2xl font-bold text-white tracking-[0.01em] leading-tight">
-                  «¿Sabes lo que comes?»
-                </h3>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Tu nutrición, bajo control. Escanea el código QR impreso en nuestra carta Disco
-                  20 kg para abrir la <strong className="text-white">Calculadora de Calorías y Macros</strong>{' '}
-                  y cuadrar cada batido o panini en tu objetivo.
-                </p>
-              </div>
-
-              {/* Crisp SVG QR Card */}
-              <div className="rounded-2xl bg-[#06080D] border border-white/10 p-4 flex flex-col items-center gap-3">
-                <div className="bg-white p-3 rounded-xl">
-                  <svg
-                    viewBox="0 0 110 110"
-                    className="w-32 h-32 block"
-                    role="img"
-                    aria-label="Código QR Calculadora de Calorías y Macros FitnessDreams"
-                  >
-                    <rect width="110" height="110" fill="#FFFFFF" />
-                    {CALCULATOR_QR_CELLS.map((filled, idx) => {
-                      if (!filled) return null;
-                      const row = Math.floor(idx / 11);
-                      const col = idx % 11;
-                      return (
-                        <rect
-                          key={idx}
-                          x={col * 10 + 1}
-                          y={row * 10 + 1}
-                          width="8.4"
-                          height="8.4"
-                          rx="1"
-                          fill="#06080D"
-                        />
-                      );
-                    })}
-                  </svg>
-                </div>
-                <p className="text-[11px] font-mono text-[#33C1FF] text-center break-all">
-                  fitnesdreamcalculator.lovable.app
-                </p>
-              </div>
-
-              <a
-                href="https://fitnesdreamcalculator.lovable.app"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full min-h-[44px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center justify-center gap-2 transition-colors"
-              >
-                Abrir Calculadora de Macros
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            </div>
           </div>
 
-          {/* Active Order Ticket Notice */}
           {cafeTicket && (
             <div
               role="status"
@@ -1236,45 +1342,37 @@ export const ClubView: React.FC<ClubViewProps> = ({
             >
               <div>
                 <p className="text-sm font-semibold text-white">
-                  Pedido enviado a barra Fit Café: {cafeTicket.itemName}
+                  Pedido en barra Fit Café: {cafeTicket.itemName}
                 </p>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  Total Socio Fundador:{' '}
-                  <strong className="font-mono tabular-nums">
-                    {cafeTicket.price.toFixed(2)} €
-                  </strong>{' '}
-                  · Enseña este código en Cafetería
+                <p className="text-xs text-slate-300">
+                  Total: <strong className="font-mono">{cafeTicket.price.toFixed(2)} €</strong> ·
+                  Enseña tu QR para sumar puntos
                 </p>
               </div>
-              <span className="text-base font-bold font-mono tabular-nums text-[#33C1FF]">
+              <span className="text-base font-bold font-mono text-[#33C1FF]">
                 {cafeTicket.code}
               </span>
             </div>
           )}
 
-          {/* Category Filter Tabs matching Dosier Sections */}
+          {/* Category Filter + Full Orderable Grid */}
           <div className="flex flex-wrap items-center gap-2">
-            {CAFE_CATEGORIES.map((category) => {
-              const isActive = cafeCategory === category;
-              return (
-                <button
-                  key={category}
-                  type="button"
-                  onClick={() => setCafeCategory(category)}
-                  aria-pressed={isActive}
-                  className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                    isActive
-                      ? 'bg-[#00A8FF] text-[#04070D]'
-                      : 'bg-[#0D121B] text-slate-300 border border-white/10 hover:text-white'
-                  }`}
-                >
-                  {category}
-                </button>
-              );
-            })}
+            {CAFE_CATEGORIES.map((category) => (
+              <button
+                key={category}
+                type="button"
+                onClick={() => setCafeCategory(category)}
+                className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold cursor-pointer ${
+                  cafeCategory === category
+                    ? 'bg-[#00A8FF] text-[#04070D] font-bold'
+                    : 'bg-[#0D121B] text-slate-300 border border-white/10 hover:text-white'
+                }`}
+              >
+                {category}
+              </button>
+            ))}
           </div>
 
-          {/* Full Dosier Menu Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredCafeItems.map((item) => {
               const pricing = calculateFounderPrice(
@@ -1286,29 +1384,23 @@ export const ClubView: React.FC<ClubViewProps> = ({
                   key={item.id}
                   className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 flex flex-col justify-between gap-4"
                 >
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="text-slate-400 truncate">{item.category}</span>
                       <span className="font-mono text-[#33C1FF] shrink-0">{item.prepTag}</span>
                     </div>
-                    <h3 className="text-lg font-bold text-white leading-snug">{item.name}</h3>
-                    <p className="text-xs text-slate-400 leading-relaxed">{item.description}</p>
-                    <p className="text-xs text-[#33C1FF] font-mono pt-1">{item.macros}</p>
+                    <h3 className="text-lg font-bold text-white">{item.name}</h3>
+                    <p className="text-xs text-slate-400">{item.description}</p>
+                    <p className="text-xs font-mono text-[#33C1FF] pt-1">{item.macros}</p>
                   </div>
-
-                  <div className="pt-3 border-t border-white/8 flex items-center justify-between gap-3">
-                    <div>
-                      <span className="text-lg font-bold font-mono tabular-nums text-white">
-                        {pricing.finalPrice.toFixed(2)} €
-                      </span>
-                      <span className="text-xs text-slate-500 line-through font-mono tabular-nums ml-2">
-                        {item.standardPrice.toFixed(2)} €
-                      </span>
-                    </div>
+                  <div className="pt-3 border-t border-white/8 flex items-center justify-between">
+                    <span className="text-lg font-bold font-mono text-white">
+                      {pricing.finalPrice.toFixed(2)} €
+                    </span>
                     <button
                       type="button"
                       onClick={() => handleOrderCafe(item.name, item.standardPrice)}
-                      className="min-h-[42px] px-3.5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                      className="min-h-[40px] px-3.5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold cursor-pointer"
                     >
                       Pedir ahora
                     </button>
@@ -1316,6 +1408,195 @@ export const ClubView: React.FC<ClubViewProps> = ({
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SUBTAB 5: TABLÓN DIGITAL (DJs, Horarios, Avisos) + BUZÓN SUGERENCIAS  */}
+      {/* ===================================================================== */}
+      {subtab === 'tablon' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left 7 Cols: Digital Noticeboard */}
+          <div className="lg:col-span-7 space-y-4">
+            <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-[#33C1FF]">
+                    Comunicados en directo del club
+                  </p>
+                  <h2 className="text-2xl font-bold text-white flex items-center gap-2 mt-0.5">
+                    <Megaphone className="w-5 h-5 text-[#00A8FF]" />
+                    Tablón Digital FitnessDreams
+                  </h2>
+                </div>
+
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#06080D] border border-white/10">
+                  {(
+                    [
+                      { id: 'todos', label: 'Todo' },
+                      { id: 'dj', label: 'DJs Finde' },
+                      { id: 'horario', label: 'Horarios' },
+                      { id: 'aviso', label: 'Sala' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setBoardFilter(f.id)}
+                      className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        boardFilter === f.id
+                          ? 'bg-[#00A8FF] text-[#04070D]'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredAnnouncements.length === 0 ? (
+                <p className="text-xs text-slate-400 py-6 text-center">
+                  No hay comunicados publicados en esta categoría todavía.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {filteredAnnouncements.map((item) => {
+                    const isDj = item.category === 'dj';
+                    const isHorario = item.category === 'horario';
+                    return (
+                      <article
+                        key={item.id}
+                        className={`rounded-2xl p-4 border space-y-2 ${
+                          isDj
+                            ? 'bg-violet-950/20 border-violet-500/40'
+                            : isHorario
+                              ? 'bg-amber-950/15 border-amber-500/35'
+                              : 'bg-[#06080D] border-white/10'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span
+                            className={`font-bold flex items-center gap-1.5 ${
+                              isDj
+                                ? 'text-violet-300'
+                                : isHorario
+                                  ? 'text-amber-300'
+                                  : 'text-[#33C1FF]'
+                            }`}
+                          >
+                            {isDj ? (
+                              <Disc3 className="w-4 h-4" />
+                            ) : isHorario ? (
+                              <Clock className="w-4 h-4" />
+                            ) : (
+                              <Megaphone className="w-4 h-4" />
+                            )}
+                            {isDj
+                              ? `Sesión DJ · ${item.djStyle || 'Live Set'}`
+                              : isHorario
+                                ? 'Horario Especial'
+                                : 'Aviso de Sala'}
+                          </span>
+                          <span className="font-mono text-slate-400">{item.scheduleLabel}</span>
+                        </div>
+
+                        <h3 className="text-lg font-bold text-white">{item.title}</h3>
+                        {isDj && item.djName && (
+                          <p className="text-xs font-semibold text-violet-200">
+                            Cabina: {item.djName} {item.djStyle ? `· Estilo ${item.djStyle}` : ''}
+                          </p>
+                        )}
+                        <p className="text-sm text-slate-300 leading-relaxed">{item.body}</p>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right 5 Cols: Member Suggestions Box */}
+          <div className="lg:col-span-5 space-y-4">
+            <form
+              onSubmit={(e) => void handleSendSuggestion(e)}
+              className="rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-5 sm:p-6 space-y-4"
+            >
+              <div>
+                <p className="text-xs font-semibold text-[#33C1FF]">
+                  Te escuchamos · Mejora tu gimnasio
+                </p>
+                <h2 className="text-xl font-bold text-white flex items-center gap-2 mt-0.5">
+                  <MessageSquarePlus className="w-5 h-5 text-[#00A8FF]" />
+                  Buzón de Sugerencias
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Propón música para los DJs, nuevas clases, detalles de sala o productos para el Fit Café.
+                </p>
+              </div>
+
+              {suggestionNotice && (
+                <div
+                  role="status"
+                  className="rounded-xl bg-emerald-950/50 border border-emerald-500/45 px-3.5 py-2.5 text-xs font-semibold text-emerald-100"
+                >
+                  {suggestionNotice}
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="sugg-category" className="block text-xs text-slate-400 mb-1.5">
+                  Área
+                </label>
+                <select
+                  id="sugg-category"
+                  value={suggestionCategory}
+                  onChange={(e) =>
+                    setSuggestionCategory(e.target.value as MemberSuggestionCategory)
+                  }
+                  className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm text-white"
+                >
+                  {SUGGESTION_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="sugg-message" className="block text-xs text-slate-400 mb-1.5">
+                  Tu sugerencia
+                </label>
+                <textarea
+                  id="sugg-message"
+                  rows={4}
+                  value={suggestionText}
+                  onChange={(e) => setSuggestionText(e.target.value)}
+                  placeholder="Cuéntanos qué te gustaría ver en FitnessDreams..."
+                  className="w-full rounded-xl bg-[#06080D] border border-white/12 p-3 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={suggestionAnonymous}
+                  onChange={(e) => setSuggestionAnonymous(e.target.checked)}
+                  className="w-4 h-4 accent-[#00A8FF]"
+                />
+                Enviar de forma anónima (si no, se envía como @{myAlias})
+              </label>
+
+              <button
+                type="submit"
+                className="w-full min-h-[46px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Send className="w-4 h-4" />
+                Enviar sugerencia al club
+              </button>
+            </form>
           </div>
         </div>
       )}

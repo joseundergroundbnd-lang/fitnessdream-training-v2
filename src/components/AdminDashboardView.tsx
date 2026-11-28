@@ -26,12 +26,15 @@ import {
 } from '../data/seedData';
 import type {
   ChallengeAttempt,
+  ClubAnnouncement,
+  ClubAnnouncementCategory,
   ClubMemberRecord,
   CoachProfile,
   CoachRoutine,
   DirectMessage,
   GymClassSession,
   MemberProfile,
+  MemberSuggestion,
   MonthlyChallengeCategory,
   MonthlyClubChallenge,
   StrengthLiftAttempt,
@@ -102,6 +105,14 @@ interface AdminDashboardViewProps {
   localDemoMembers: LiveGymMember[];
   liveAccessLogs: LiveAccessLog[];
   onToggleLiveMemberFee: (memberId: string, nextStatus: FeeStatus) => Promise<void>;
+  onUpdateMemberReceptionSettings?: (
+    memberId: string,
+    updates: {
+      tier?: 'Socio Fundador' | 'Socio Club';
+      billingDay?: number;
+      loyaltyPoints?: number;
+    }
+  ) => Promise<void>;
   onCreateWalkInMember: (input: {
     name: string;
     phone: string;
@@ -113,6 +124,16 @@ interface AdminDashboardViewProps {
   onRefreshLiveMembers?: () => Promise<{ count: number; error?: string }>;
   isRefreshingMembers?: boolean;
   onOpenTurnstileScanner: () => void;
+  clubAnnouncements?: ClubAnnouncement[];
+  memberSuggestions?: MemberSuggestion[];
+  onPublishAnnouncement?: (input: {
+    category: ClubAnnouncementCategory;
+    title: string;
+    body: string;
+    scheduleLabel: string;
+    djName?: string;
+    djStyle?: string;
+  }) => Promise<void> | void;
 }
 
 const CHALLENGE_CATEGORIES: MonthlyChallengeCategory[] = [
@@ -165,15 +186,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   localDemoMembers,
   liveAccessLogs,
   onToggleLiveMemberFee,
+  onUpdateMemberReceptionSettings,
   onCreateWalkInMember,
   onRefreshLiveMembers,
   isRefreshingMembers = false,
   onOpenTurnstileScanner,
+  clubAnnouncements = [],
+  memberSuggestions = [],
+  onPublishAnnouncement,
 }) => {
   const [subtab, setSubtab] = useState<
-    'recepcion' | 'retencion' | 'analitica' | 'retos' | 'rutinas' | 'mensajes'
+    'recepcion' | 'retencion' | 'analitica' | 'retos' | 'rutinas' | 'mensajes' | 'tablon'
   >('recepcion');
   const [chatMemberId, setChatMemberId] = useState<string>('');
+  const [annCategory, setAnnCategory] = useState<ClubAnnouncementCategory>('dj');
+  const [annTitle, setAnnTitle] = useState('');
+  const [annBody, setAnnBody] = useState('');
+  const [annSchedule, setAnnSchedule] = useState('Sábado · 18:00 – 21:00');
+  const [annDjName, setAnnDjName] = useState('');
+  const [annDjStyle, setAnnDjStyle] = useState('');
+  const [annNotice, setAnnNotice] = useState<string | null>(null);
   const activeCoachFirstName = activeCoach.name.split(' ')[0];
 
   const coachThreadCount = useMemo(
@@ -364,8 +396,40 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     window.setTimeout(() => setChallengeSuccess(null), 5000);
   };
 
+  const handlePublishNotice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onPublishAnnouncement || !annTitle.trim() || !annBody.trim()) return;
+    await onPublishAnnouncement({
+      category: annCategory,
+      title: annTitle.trim(),
+      body: annBody.trim(),
+      scheduleLabel: annSchedule.trim() || 'Esta semana',
+      djName: annCategory === 'dj' ? annDjName.trim() || undefined : undefined,
+      djStyle: annCategory === 'dj' ? annDjStyle.trim() || undefined : undefined,
+    });
+    setAnnNotice(`Anuncio «${annTitle.trim()}» publicado en el Tablón Digital de todos los socios.`);
+    setAnnTitle('');
+    setAnnBody('');
+    setAnnDjName('');
+    setAnnDjStyle('');
+    window.setTimeout(() => setAnnNotice(null), 4500);
+  };
+
   return (
     <div className="space-y-6">
+      {/* UNMISTAKABLE APP IDENTITY BANNER: RECEPCIÓN Y DIRECCIÓN (EMERALD) */}
+      <div className="rounded-2xl bg-gradient-to-r from-emerald-500/20 via-emerald-500/10 to-[#0D121B] border-2 border-emerald-500/55 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <span className="w-3 h-3 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.8)] shrink-0" />
+          <p className="text-xs sm:text-sm font-black uppercase tracking-wider text-emerald-200">
+            RECEPCIÓN Y DIRECCIÓN · CONTROL DEL CLUB
+          </p>
+        </div>
+        <p className="text-xs font-medium text-emerald-100/80">
+          Altas, cuotas, torno QR, puntos tienda, tablón digital y buzón de socios
+        </p>
+      </div>
+
       {/* Executive Header with Full-Access Coach Selector (Javi Busta & Joel) */}
       <div className="flex flex-col gap-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -374,21 +438,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               src={activeCoach.avatarUrl}
               alt={`${activeCoach.name} — ${activeCoach.role}`}
               referrerPolicy="no-referrer"
-              className="w-14 h-16 rounded-xl object-cover object-top border border-[#00A8FF]/60 shrink-0 mt-0.5"
+              className="w-14 h-16 rounded-xl object-cover object-top border-2 border-emerald-400 shrink-0 mt-0.5"
             />
             <div>
-              <p className="text-xs font-medium text-[#33C1FF]">
+              <p className="text-xs font-semibold text-emerald-300">
                 {activeCoach.name} · {activeCoach.accessLevel}
               </p>
               <h1 className="text-3xl sm:text-4xl font-bold tracking-[0.01em] text-white mt-0.5">
-                Panel de Dirección y Entrenadores
+                Panel de Recepción y Dirección
               </h1>
             </div>
           </div>
 
           {/* Active Coach Session Switcher (Both Javi and Joel have full access) */}
           <div
-            className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-[#0D121B] border border-white/10 self-start lg:self-auto"
+            className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-[#0D121B] border border-emerald-500/30 self-start lg:self-auto"
             role="group"
             aria-label="Cambiar entrenador activo con acceso total"
           >
@@ -409,7 +473,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   aria-pressed={isCurrent}
                   className={`min-h-[40px] pl-1.5 pr-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
                     isCurrent
-                      ? 'bg-[#00A8FF] text-[#04070D]'
+                      ? 'bg-emerald-400 text-[#04070D]'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -428,7 +492,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div
-            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#0D121B] border border-white/10"
+            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#0D121B] border border-emerald-500/25"
             role="tablist"
             aria-label="Secciones del panel de dirección"
           >
@@ -439,7 +503,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               onClick={() => setSubtab('recepcion')}
               className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                 subtab === 'recepcion'
-                  ? 'bg-[#00A8FF] text-[#04070D]'
+                  ? 'bg-emerald-400 text-[#04070D]'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
@@ -448,11 +512,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <button
               type="button"
               role="tab"
+              aria-selected={subtab === 'tablon'}
+              onClick={() => setSubtab('tablon')}
+              className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                subtab === 'tablon'
+                  ? 'bg-emerald-400 text-[#04070D]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Tablón &amp; Buzón ({memberSuggestions.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={subtab === 'retencion'}
               onClick={() => setSubtab('retencion')}
               className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                 subtab === 'retencion'
-                  ? 'bg-[#00A8FF] text-[#04070D]'
+                  ? 'bg-emerald-400 text-[#04070D]'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
@@ -465,7 +542,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               onClick={() => setSubtab('analitica')}
               className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                 subtab === 'analitica'
-                  ? 'bg-[#00A8FF] text-[#04070D]'
+                  ? 'bg-emerald-400 text-[#04070D]'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
@@ -478,7 +555,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               onClick={() => setSubtab('retos')}
               className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                 subtab === 'retos'
-                  ? 'bg-[#00A8FF] text-[#04070D]'
+                  ? 'bg-emerald-400 text-[#04070D]'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
@@ -491,7 +568,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               onClick={() => setSubtab('rutinas')}
               className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                 subtab === 'rutinas'
-                  ? 'bg-[#00A8FF] text-[#04070D]'
+                  ? 'bg-emerald-400 text-[#04070D]'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
@@ -504,7 +581,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               onClick={() => setSubtab('mensajes')}
               className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                 subtab === 'mensajes'
-                  ? 'bg-[#00A8FF] text-[#04070D]'
+                  ? 'bg-emerald-400 text-[#04070D]'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
@@ -610,12 +687,188 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           localDemoMembers={localDemoMembers}
           liveAccessLogs={liveAccessLogs}
           onToggleMemberFee={onToggleLiveMemberFee}
+          onUpdateMemberReceptionSettings={onUpdateMemberReceptionSettings}
           onCreateWalkInMember={onCreateWalkInMember}
           onRefreshLiveMembers={onRefreshLiveMembers}
           isRefreshingMembers={isRefreshingMembers}
           onOpenTurnstileScanner={onOpenTurnstileScanner}
           onOpenPresentationKit={onOpenPresentationKit}
         />
+      )}
+
+      {/* SUBTAB: TABLÓN DIGITAL (DJs, HORARIOS, AVISOS) & BUZÓN DE SUGERENCIAS */}
+      {subtab === 'tablon' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left 7 cols: Publish to Digital Noticeboard */}
+          <div className="lg:col-span-7 rounded-2xl bg-[#0D121B] border border-emerald-500/30 p-5 sm:p-6 space-y-5">
+            <div>
+              <p className="text-xs font-semibold text-emerald-300">
+                Tablón Digital del Club · Visible en la pestaña Club de los socios
+              </p>
+              <h2 className="text-2xl font-bold text-white mt-0.5">
+                Publicar Sesión DJ, Horario Especial o Aviso
+              </h2>
+            </div>
+
+            {annNotice && (
+              <div
+                role="status"
+                className="rounded-xl bg-emerald-950/50 border border-emerald-500/45 px-4 py-3 text-xs font-semibold text-emerald-200"
+              >
+                {annNotice}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handlePublishNotice(e)} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-300">Tipo de anuncio</span>
+                  <select
+                    value={annCategory}
+                    onChange={(e) => setAnnCategory(e.target.value as ClubAnnouncementCategory)}
+                    className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-xs text-white focus:outline-none focus:border-emerald-400"
+                  >
+                    <option value="dj">Sesión DJ Fin de Semana</option>
+                    <option value="horario">Horario Especial / Festivo</option>
+                    <option value="aviso">Aviso General de Sala</option>
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-300">Horario / Fecha</span>
+                  <input
+                    type="text"
+                    value={annSchedule}
+                    onChange={(e) => setAnnSchedule(e.target.value)}
+                    placeholder="Ej. Sábado · 18:00 – 21:00"
+                    className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-xs text-white focus:outline-none focus:border-emerald-400"
+                  />
+                </label>
+              </div>
+
+              {annCategory === 'dj' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-slate-300">Nombre del DJ</span>
+                    <input
+                      type="text"
+                      value={annDjName}
+                      onChange={(e) => setAnnDjName(e.target.value)}
+                      placeholder="Ej. DJ Kike Benidorm"
+                      className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-xs text-white focus:outline-none focus:border-emerald-400"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-slate-300">Estilo musical</span>
+                    <input
+                      type="text"
+                      value={annDjStyle}
+                      onChange={(e) => setAnnDjStyle(e.target.value)}
+                      placeholder="Ej. Tech House / Melodic Techno"
+                      className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-xs text-white focus:outline-none focus:border-emerald-400"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-300">Titular del anuncio</span>
+                <input
+                  type="text"
+                  required
+                  value={annTitle}
+                  onChange={(e) => setAnnTitle(e.target.value)}
+                  placeholder="Ej. Sunset Live Session en Sala de Musculación"
+                  className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-xs text-white focus:outline-none focus:border-emerald-400"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-300">Detalle completo</span>
+                <textarea
+                  rows={3}
+                  required
+                  value={annBody}
+                  onChange={(e) => setAnnBody(e.target.value)}
+                  placeholder="Describe el horario especial, estilo de la sesión DJ o aviso para los socios..."
+                  className="w-full rounded-xl bg-[#06080D] border border-white/12 p-3 text-xs text-white focus:outline-none focus:border-emerald-400"
+                />
+              </label>
+
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#04070D] text-xs font-bold flex items-center gap-2 cursor-pointer"
+              >
+                <Send className="w-4 h-4" />
+                Publicar en el Tablón Digital
+              </button>
+            </form>
+
+            <div className="pt-4 border-t border-white/10 space-y-2.5">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                Anuncios activos ({clubAnnouncements.length})
+              </p>
+              {clubAnnouncements.slice(0, 6).map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-xl bg-[#06080D] border border-white/10 p-3 flex items-start justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-white">{item.title}</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {item.scheduleLabel}
+                      {item.djName ? ` · ${item.djName} (${item.djStyle || 'Live Set'})` : ''}
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-semibold uppercase text-emerald-300 shrink-0">
+                    {item.category}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Right 5 cols: Member Suggestions Inbox */}
+          <div className="lg:col-span-5 rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-4">
+            <div>
+              <p className="text-xs font-semibold text-emerald-300">Escucha activa del club</p>
+              <h2 className="text-xl font-bold text-white mt-0.5">
+                Buzón de Sugerencias de Socios
+              </h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Ideas y peticiones enviadas directamente desde la app de los socios.
+              </p>
+            </div>
+
+            {memberSuggestions.length === 0 ? (
+              <p className="text-xs text-slate-400 py-6 text-center border-t border-white/8">
+                Aún no hay sugerencias recibidas.
+              </p>
+            ) : (
+              <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+                {memberSuggestions.map((sug) => (
+                  <div
+                    key={sug.id}
+                    className="rounded-xl bg-[#06080D] border border-white/10 p-3.5 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-white">
+                        {sug.anonymous ? 'Socio anónimo' : `@${sug.authorAlias}`}
+                      </span>
+                      <span className="text-[11px] font-semibold text-emerald-300">
+                        {sug.category}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed">{sug.message}</p>
+                    <p className="text-[11px] font-mono text-slate-500">
+                      {sug.createdAtLabel}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* SUBTAB 1: RETENCIÓN Y RIESGO DE ABANDONO (+10 DÍAS) */}

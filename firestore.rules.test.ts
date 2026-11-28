@@ -28,10 +28,10 @@ test('Dirty Dozen #1 & #11: Validation blueprints enforce hasAll, hasOnly, and s
   assert.equal(blueprint.entities.GymMember.properties.name.maxLength, 100);
 });
 
-test('Dirty Dozen #2: Regular members cannot modify feeStatus, monthlyFee, or outreachStatus on update', () => {
+test('Dirty Dozen #2: Regular members cannot modify tier, feeStatus, monthlyFee, billingDay, loyaltyPoints, or outreachStatus on update', () => {
   assert.match(
     rulesText,
-    /affectedKeys\(\)\.hasOnly\(\[\s*'name',\s*'goal',\s*'tier',\s*'updatedAt'\s*\]\)/
+    /affectedKeys\(\)\.hasOnly\(\[\s*'name',\s*'alias',\s*'goal',\s*'updatedAt'\s*\]\)/
   );
 });
 
@@ -78,6 +78,8 @@ test('Every collection in firebase-blueprint.json has an explicit match block in
     'accessLogs',
     'coachRoutines',
     'directMessages',
+    'clubAnnouncements',
+    'memberSuggestions',
   ];
   for (const col of expectedMatches) {
     assert.ok(rulesText.includes(`match /${col}/`), `Missing match block for collection /${col}/`);
@@ -90,4 +92,11 @@ test('Push subscriptions enforce HTTPS endpoints, owner/admin write isolation, a
   assert.match(rulesText, /data\.endpoint\.matches\('\^https:\/\/\.\*\$'\)/);
   assert.match(rulesText, /match \/pushSubscriptions\/\{subId\}/);
   assert.match(rulesText, /match \/staffPushSubscriptions\/\{subId\}/);
+});
+
+test('Club announcements & member suggestions enforce validation, non-blanket list rules, and role isolation', () => {
+  assert.match(rulesText, /function isValidClubAnnouncement\(data\)/);
+  assert.match(rulesText, /function isValidMemberSuggestion\(data\)/);
+  assert.match(rulesText, /existing\(\)\.active == true/);
+  assert.match(rulesText, /incoming\(\)\.status == 'nueva'/);
 });

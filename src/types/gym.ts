@@ -189,11 +189,13 @@ export interface HabitItem {
 export interface ChallengeAttempt {
   id: string;
   memberName: string;
+  memberAlias?: string;
   memberTag: string;
   avatarUrl?: string;
   weightKg: number;
   durationSec: number;
   dateLabel: string;
+  verifiedByCoach?: string;
   isCurrentUser?: boolean;
 }
 
@@ -201,11 +203,13 @@ export interface StrengthLiftAttempt {
   id: string;
   exercise: 'press-banca' | 'sentadilla';
   memberName: string;
+  memberAlias?: string;
   memberTag: string;
   avatarUrl?: string;
   weightKg: number;
   reps: number;
   dateLabel: string;
+  verifiedByCoach?: string;
   isCurrentUser?: boolean;
 }
 
@@ -244,10 +248,55 @@ export interface CompletedWorkout {
 
 export type FeeStatus = 'al-dia' | 'pendiente';
 
+export type ConstancyPeriod = 'semanal' | 'mensual' | 'anual';
+
+export interface ActivityPack {
+  discipline: ClassDiscipline;
+  packName: string;
+  totalClasses: number;
+  usedClasses: number;
+  avatarUrl: string;
+}
+
+export interface LoyaltyPointEvent {
+  id: string;
+  label: string;
+  category: 'Suplementación' | 'Fit Café' | 'Merchandising' | 'Canje';
+  pointsDelta: number;
+  dateLabel: string;
+}
+
+export interface LoyaltyReward {
+  id: string;
+  title: string;
+  category: 'Fit Café' | 'Suplementación' | 'Merchandising';
+  pointsCost: number;
+  detail: string;
+}
+
+export interface RedeemedRewardVoucher {
+  id: string;
+  code: string;
+  title: string;
+  pointsSpent: number;
+  createdAt: string;
+}
+
+export interface ClassCancellationRecord {
+  id: string;
+  classId: string;
+  classTitle: string;
+  discipline: ClassDiscipline;
+  dayTime: string;
+  reason: string;
+  cancelledAt: string;
+}
+
 export interface MemberProfile {
   memberId?: string;
   isRegistered: boolean;
   name: string;
+  alias: string;
   email: string;
   phone: string;
   goal: string;
@@ -255,6 +304,7 @@ export interface MemberProfile {
   founderNumber: string;
   tier: 'Socio Fundador' | 'Socio Club';
   feeStatus: FeeStatus;
+  billingDay: number;
   monthlyFee: number;
   standardFee: number;
   founderDiscountCafePct: number;
@@ -262,9 +312,17 @@ export interface MemberProfile {
   streakDays: number;
   weeklyGoalSessions: number;
   weeklyCompletedSessions: number;
+  monthlyGoalSessions: number;
+  monthlyCompletedSessions: number;
+  annualGoalSessions: number;
+  annualCompletedSessions: number;
   checkedInToday: boolean;
   lastCheckInTime: string | null;
   weeklyDaysDone: boolean[]; // L M X J V S D
+  activityPacks: ActivityPack[];
+  loyaltyPoints: number;
+  pointsHistory: LoyaltyPointEvent[];
+  redeemedVouchers: RedeemedRewardVoucher[];
 }
 
 export type MainTab = 'inicio' | 'entreno' | 'clases' | 'mapa' | 'club';
@@ -347,7 +405,9 @@ export type FriendshipStatus =
 export interface ClubFriendProfile {
   id: string;
   name: string;
+  alias: string;
   memberTag: string;
+  qrCode: string;
   specialty: string;
   streakDays: number;
   avatarUrl?: string;
@@ -356,23 +416,50 @@ export interface ClubFriendProfile {
 
 export type PeerChallengeStatus = 'pendiente' | 'aceptado' | 'completado' | 'rechazado';
 
+export type PeerChallengeMode = 'fuerza' | 'tiempo';
+
 export interface PeerWorkoutChallenge {
   id: string;
   challengerName: string;
+  challengerAlias?: string;
   opponentId: string;
   opponentName: string;
+  opponentAlias?: string;
   direction: 'enviado' | 'recibido';
+  exerciseName: string;
+  challengeMode: PeerChallengeMode;
+  weightKg?: number;
+  sets?: number;
+  reps?: number;
+  durationSec?: number;
+  scheduledForToday?: boolean;
   workoutTitle: string;
   targetGoal: string;
   stakeNote: string;
   status: PeerChallengeStatus;
+  winnerAlias?: string;
+  pointsAwarded?: number;
   createdAt: string;
+}
+
+export interface GymBroMessage {
+  id: string;
+  friendId: string;
+  challengeId?: string;
+  senderRole: 'self' | 'bro';
+  senderAlias: string;
+  kind: 'text' | 'audio';
+  text?: string;
+  audioUrl?: string;
+  audioDurationSec?: number;
+  timestampLabel: string;
 }
 
 export interface SharedWorkoutPost {
   id: string;
   authorId: string;
   authorName: string;
+  authorAlias?: string;
   authorTag: string;
   authorAvatar?: string;
   workoutTitle: string;
@@ -382,6 +469,37 @@ export interface SharedWorkoutPost {
   sharedAt: string;
   cheersCount: number;
   cheeredByUser: boolean;
+}
+
+export type ClubAnnouncementCategory = 'dj' | 'horario' | 'aviso';
+
+export interface ClubAnnouncement {
+  id: string;
+  category: ClubAnnouncementCategory;
+  title: string;
+  body: string;
+  djName?: string;
+  djStyle?: string;
+  scheduleLabel: string;
+  active: boolean;
+  createdAtLabel: string;
+}
+
+export type MemberSuggestionCategory =
+  | 'Sala y Máquinas'
+  | 'Clases'
+  | 'Música / DJs'
+  | 'Fit Café'
+  | 'General';
+
+export interface MemberSuggestion {
+  id: string;
+  category: MemberSuggestionCategory;
+  message: string;
+  authorAlias: string;
+  anonymous: boolean;
+  status: 'nueva' | 'revisada';
+  createdAtLabel: string;
 }
 
 

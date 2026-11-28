@@ -49,6 +49,10 @@
           "minLength": 1,
           "maxLength": 100
         },
+        "alias": {
+          "type": "string",
+          "maxLength": 40
+        },
         "tier": {
           "type": "string",
           "enum": ["Socio Fundador", "Socio Club"]
@@ -63,6 +67,12 @@
           "enum": ["al-dia", "pendiente"]
         },
         "monthlyFee": {
+          "type": "number"
+        },
+        "billingDay": {
+          "type": "number"
+        },
+        "loyaltyPoints": {
           "type": "number"
         },
         "streakDays": {
@@ -513,6 +523,123 @@
         }
       },
       "required": ["subId", "uid", "role", "endpoint", "p256dh", "auth", "platform", "createdAt", "updatedAt"]
+    },
+    "ClubAnnouncement": {
+      "title": "ClubAnnouncement",
+      "description": "Digital club bulletin board entry for special hours, weekend DJ sessions with music style, and general club notices.",
+      "type": "object",
+      "properties": {
+        "announcementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["dj", "horario", "aviso"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 800
+        },
+        "djName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "djStyle": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "scheduleLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "announcementId",
+        "category",
+        "title",
+        "body",
+        "scheduleLabel",
+        "active",
+        "createdByUid",
+        "createdAt"
+      ]
+    },
+    "MemberSuggestion": {
+      "title": "MemberSuggestion",
+      "description": "Member suggestion submitted to the club digital suggestion box.",
+      "type": "object",
+      "properties": {
+        "suggestionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Sala y Máquinas", "Clases", "Música / DJs", "Fit Café", "General"]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 800
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorAlias": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "anonymous": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["nueva", "revisada"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "suggestionId",
+        "category",
+        "message",
+        "authorUid",
+        "authorAlias",
+        "anonymous",
+        "status",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -526,7 +653,7 @@
     },
     "/members/{memberId}": {
       "schema": { "$ref": "#/entities/GymMember" },
-      "description": "Operational member records (fee status, memberCode, check-in stats) without PII."
+      "description": "Operational member records (fee status, memberCode, alias, billingDay, loyaltyPoints, check-in stats) without PII."
     },
     "/members/{memberId}/private/{docId}": {
       "schema": { "$ref": "#/entities/MemberPrivateContact" },
@@ -551,6 +678,14 @@
     "/directMessages/{messageId}": {
       "schema": { "$ref": "#/entities/LiveDirectMessage" },
       "description": "Live messages and short voice notes between members and coaches."
+    },
+    "/clubAnnouncements/{announcementId}": {
+      "schema": { "$ref": "#/entities/ClubAnnouncement" },
+      "description": "Digital club bulletin board for weekend DJs, special schedules, and gym announcements."
+    },
+    "/memberSuggestions/{suggestionId}": {
+      "schema": { "$ref": "#/entities/MemberSuggestion" },
+      "description": "Member feedback and suggestions sent to reception/management."
     }
   }
 }

@@ -1,0 +1,32 @@
+{
+  "id": "/?mode=coach-javi",
+  "name": "Coach Javi · FitnessDreams",
+  "short_name": "Coach Javi",
+  "description": "App oficial de Coach Javi Busta en FitnessDreams Benidorm: gestión de socios, creación de rutinas y chat directo.",
+  "theme_color": "#06080D",
+  "background_color": "#06080D",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "start_url": "/?mode=coach-javi",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/icon-coach-javi-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-coach-javi-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-coach-javi-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Download,
@@ -11,7 +12,18 @@ import {
   X,
 } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
-import { resolveDirectPublicUrl } from '../utils/pwaUtils';
+import {
+  buildStandaloneInstallUrl,
+  getStandaloneAppConfig,
+  resolveStandaloneAppId,
+  type StandaloneAppId,
+} from '../utils/appIdentity';
+
+function getActiveAppId(explicitAppId?: StandaloneAppId): StandaloneAppId {
+  if (explicitAppId) return explicitAppId;
+  if (typeof window === 'undefined') return 'socio';
+  return resolveStandaloneAppId(window.location.search);
+}
 
 interface PWAInstallModalProps {
   isOpen: boolean;
@@ -20,6 +32,7 @@ interface PWAInstallModalProps {
   initialOsTab: 'android' | 'ios';
   isInAppBrowser: boolean;
   onTriggerNativeInstall: () => Promise<boolean>;
+  appId?: StandaloneAppId;
 }
 
 export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
@@ -29,6 +42,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
   initialOsTab,
   isInAppBrowser,
   onTriggerNativeInstall,
+  appId,
 }) => {
   const [osTab, setOsTab] = useState<'android' | 'ios'>(initialOsTab);
   const [installing, setInstalling] = useState(false);
@@ -40,8 +54,22 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
 
   if (!isOpen) return null;
 
+  const resolvedAppId = getActiveAppId(appId);
+  const appConfig = getStandaloneAppConfig(resolvedAppId);
+  const isAmberOrGold = appConfig.accentColor === 'amber' || appConfig.accentColor === 'gold';
+  const accentBorder = isAmberOrGold ? 'border-amber-400/60' : 'border-[#00A8FF]/50';
+  const accentText = isAmberOrGold ? 'text-amber-300' : 'text-[#33C1FF]';
+  const accentBtn = isAmberOrGold
+    ? 'bg-amber-400 hover:bg-amber-300 text-[#04070D]'
+    : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D]';
+  const accentBadge = isAmberOrGold
+    ? 'bg-amber-400/18 text-amber-300'
+    : 'bg-[#00A8FF]/18 text-[#33C1FF]';
+
   const directUrl =
-    typeof window !== 'undefined' ? resolveDirectPublicUrl(window.location.origin) : '';
+    typeof window !== 'undefined'
+      ? buildStandaloneInstallUrl(resolvedAppId, window.location.origin)
+      : buildStandaloneInstallUrl(resolvedAppId);
 
   const handleNativeInstallClick = async () => {
     setInstalling(true);
@@ -49,47 +77,51 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
     const accepted = await onTriggerNativeInstall();
     setInstalling(false);
     if (accepted) {
-      setInstallFeedback('¡App «Training» instalada! Ya verás el icono del pedestal en tu pantalla de inicio.');
+      setInstallFeedback(
+        `¡App «${appConfig.shortName}» instalada! Ya verás ${appConfig.installIconLabel} en tu pantalla de inicio.`
+      );
     } else {
       setInstallFeedback('Puedes instalarla en cualquier momento pulsando el menú del navegador.');
     }
   };
 
-  return (
+  const modalContent = (
     <div
       className="fixed inset-0 z-50 bg-black/82 backdrop-blur-sm flex items-center justify-center p-3.5 sm:p-5"
       role="dialog"
       aria-modal="true"
-      aria-label="Instalar App FitnessDreams Training en pantalla de inicio"
+      aria-label={`Instalar App ${appConfig.displayName} en pantalla de inicio`}
     >
-      <div className="w-full max-w-md rounded-2xl bg-[#0D121B] border border-[#00A8FF]/50 p-5 sm:p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
-        {/* Header + Pedestal "Training" Home Screen Icon Preview */}
+      <div
+        className={`w-full max-w-md rounded-2xl bg-[#0D121B] border ${accentBorder} p-5 sm:p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto`}
+      >
+        {/* Header + Exact Home Screen Icon Preview for this Standalone App */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3.5">
             <div className="flex flex-col items-center shrink-0">
-              <div className="w-16 h-16 rounded-2xl overflow-hidden border-2 border-[#00A8FF]/70 shadow-lg bg-[#06080D]">
+              <div
+                className={`w-16 h-16 rounded-2xl overflow-hidden border-2 ${accentBorder} shadow-lg bg-[#06080D]`}
+              >
                 <img
-                  src="/pwa-192x192.png"
-                  alt="Icono de pantalla de inicio Training con el pedestal FitnessDreams"
+                  src={appConfig.icon192Href}
+                  alt={`Icono de pantalla de inicio ${appConfig.shortName}`}
                   referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-cover object-top"
                 />
               </div>
               <span className="mt-1 text-[11px] font-semibold text-white tracking-tight">
-                Training
+                {appConfig.shortName}
               </span>
             </div>
 
             <div className="space-y-1">
-              <p className="text-xs font-semibold text-[#33C1FF]">
-                FitnessDreams Benidorm · Acceso Directo
-              </p>
+              <p className={`text-xs font-semibold ${accentText}`}>{appConfig.installSubtitle}</p>
               <h2 className="text-2xl font-bold text-white leading-tight">
-                Instala la App en tu móvil
+                Instala «{appConfig.shortName}»
               </h2>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Añade el icono del pedestal <strong className="text-white">«Training»</strong> a tu
-                pantalla de inicio para entrar en 1 toque sin barra del navegador.
+                Añade <strong className="text-white">{appConfig.installIconLabel}</strong> a tu
+                pantalla de inicio para abrir esta app directa en 1 toque.
               </p>
             </div>
           </div>
@@ -130,9 +162,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
             aria-selected={osTab === 'android'}
             onClick={() => setOsTab('android')}
             className={`min-h-[40px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              osTab === 'android'
-                ? 'bg-[#00A8FF] text-[#04070D]'
-                : 'text-slate-300 hover:text-white'
+              osTab === 'android' ? accentBtn : 'text-slate-300 hover:text-white'
             }`}
           >
             <Smartphone className="w-4 h-4 shrink-0" />
@@ -144,9 +174,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
             aria-selected={osTab === 'ios'}
             onClick={() => setOsTab('ios')}
             className={`min-h-[40px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              osTab === 'ios'
-                ? 'bg-[#00A8FF] text-[#04070D]'
-                : 'text-slate-300 hover:text-white'
+              osTab === 'ios' ? accentBtn : 'text-slate-300 hover:text-white'
             }`}
           >
             <Smartphone className="w-4 h-4 shrink-0" />
@@ -163,14 +191,15 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
                   type="button"
                   onClick={() => void handleNativeInstallClick()}
                   disabled={installing}
-                  className="w-full min-h-[48px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-60 text-[#04070D] text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  className={`w-full min-h-[48px] px-4 rounded-xl disabled:opacity-60 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${accentBtn}`}
                 >
                   <Download className="w-4 h-4" />
-                  {installing ? 'Abriendo instalador...' : 'Instalar App «Training» ahora'}
+                  {installing ? 'Abriendo instalador...' : `Instalar App «${appConfig.shortName}» ahora`}
                 </button>
                 <p className="text-[11px] text-slate-400 text-center">
-                  Se creará automáticamente el icono del pedestal con el nombre{' '}
-                  <strong className="text-white">Training</strong> en tu escritorio.
+                  Se creará automáticamente {appConfig.installIconLabel} con el nombre{' '}
+                  <strong className="text-white">{appConfig.shortName}</strong> en tu pantalla de
+                  inicio.
                 </p>
               </div>
             ) : (
@@ -180,24 +209,28 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
                 </p>
                 <ol className="space-y-2.5">
                   <li className="flex items-start gap-2.5">
-                    <span className="w-5 h-5 rounded-md bg-[#00A8FF]/18 text-[#33C1FF] font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                    <span
+                      className={`w-5 h-5 rounded-md font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5 ${accentBadge}`}
+                    >
                       1
                     </span>
                     <span className="leading-relaxed">
                       En Google Chrome, pulsa el menú de 3 puntos{' '}
-                      <MoreVertical className="w-3.5 h-3.5 inline text-[#33C1FF] -mt-0.5" /> arriba
+                      <MoreVertical className={`w-3.5 h-3.5 inline -mt-0.5 ${accentText}`} /> arriba
                       a la derecha.
                     </span>
                   </li>
                   <li className="flex items-start gap-2.5">
-                    <span className="w-5 h-5 rounded-md bg-[#00A8FF]/18 text-[#33C1FF] font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                    <span
+                      className={`w-5 h-5 rounded-md font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5 ${accentBadge}`}
+                    >
                       2
                     </span>
                     <span className="leading-relaxed">
                       Pulsa <strong className="text-white">«Instalar aplicación»</strong> o{' '}
                       <strong className="text-white">«Añadir a pantalla de inicio»</strong> y
-                      confirma. Aparecerá el icono del pedestal llamado{' '}
-                      <strong className="text-[#33C1FF]">Training</strong>.
+                      confirma. Aparecerá {appConfig.installIconLabel} llamado{' '}
+                      <strong className={accentText}>{appConfig.shortName}</strong>.
                     </span>
                   </li>
                 </ol>
@@ -211,34 +244,41 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
             </p>
             <ol className="space-y-2.5">
               <li className="flex items-start gap-2.5">
-                <span className="w-5 h-5 rounded-md bg-[#00A8FF]/18 text-[#33C1FF] font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                <span
+                  className={`w-5 h-5 rounded-md font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5 ${accentBadge}`}
+                >
                   1
                 </span>
                 <span className="leading-relaxed">
-                  Abre esta dirección en <strong className="text-white">Safari</strong> (en iPhone
-                  solo Safari permite crear el icono nativo).
+                  Abre esta dirección exacta en <strong className="text-white">Safari</strong> (en
+                  iPhone solo Safari crea el icono directo).
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
-                <span className="w-5 h-5 rounded-md bg-[#00A8FF]/18 text-[#33C1FF] font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                <span
+                  className={`w-5 h-5 rounded-md font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5 ${accentBadge}`}
+                >
                   2
                 </span>
                 <span className="leading-relaxed">
                   Pulsa el botón <strong className="text-white">Compartir</strong>{' '}
-                  <Share className="w-3.5 h-3.5 inline text-[#33C1FF] -mt-0.5" /> en la barra
+                  <Share className={`w-3.5 h-3.5 inline -mt-0.5 ${accentText}`} /> en la barra
                   inferior de Safari.
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
-                <span className="w-5 h-5 rounded-md bg-[#00A8FF]/18 text-[#33C1FF] font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                <span
+                  className={`w-5 h-5 rounded-md font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5 ${accentBadge}`}
+                >
                   3
                 </span>
                 <span className="leading-relaxed">
                   Desliza hacia abajo, pulsa{' '}
-                  <PlusSquare className="w-3.5 h-3.5 inline text-[#33C1FF] -mt-0.5" />{' '}
+                  <PlusSquare className={`w-3.5 h-3.5 inline -mt-0.5 ${accentText}`} />{' '}
                   <strong className="text-white">«Añadir a pantalla de inicio»</strong> y pulsa{' '}
-                  <strong className="text-white">«Añadir»</strong>. Verás el icono del pedestal{' '}
-                  <strong className="text-[#33C1FF]">Training</strong>.
+                  <strong className="text-white">«Añadir»</strong>. Verás{' '}
+                  {appConfig.installIconLabel}{' '}
+                  <strong className={accentText}>{appConfig.shortName}</strong>.
                 </span>
               </li>
             </ol>
@@ -269,28 +309,39 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
               href={directUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-[11px] text-[#33C1FF] hover:underline flex items-center gap-1"
+              className={`text-[11px] hover:underline flex items-center gap-1 ${accentText}`}
             >
               <ExternalLink className="w-3 h-3" />
-              Abrir enlace directo limpio
+              Abrir enlace directo ({appConfig.shortName})
             </a>
           )}
         </div>
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
 
 interface PWAInstallButtonProps {
   compact?: boolean;
   onClick?: () => void;
+  appId?: StandaloneAppId;
 }
 
-export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = false, onClick }) => {
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
+  compact = false,
+  onClick,
+  appId,
+}) => {
   const { isInstalled, isInstallable, isIOS, isInAppBrowser, install } = usePWAInstall();
   const [modalOpen, setModalOpen] = useState(false);
 
   if (isInstalled) return null;
+
+  const resolvedAppId = getActiveAppId(appId);
+  const appConfig = getStandaloneAppConfig(resolvedAppId);
+  const isAmberOrGold = appConfig.accentColor === 'amber' || appConfig.accentColor === 'gold';
 
   const handleClick = () => {
     if (onClick) {
@@ -309,12 +360,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
       <button
         type="button"
         onClick={handleClick}
-        className={`min-h-[38px] px-3 py-1.5 rounded-lg bg-[#00A8FF]/18 hover:bg-[#00A8FF]/28 border border-[#00A8FF]/55 text-xs font-bold text-[#33C1FF] hover:text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
-          compact ? '' : 'px-3.5'
-        }`}
+        className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+          isAmberOrGold
+            ? 'bg-amber-500/18 hover:bg-amber-500/28 border-amber-400/55 text-amber-200 hover:text-white'
+            : 'bg-[#00A8FF]/18 hover:bg-[#00A8FF]/28 border-[#00A8FF]/55 text-[#33C1FF] hover:text-white'
+        } ${compact ? '' : 'px-3.5'}`}
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span>Instalar App</span>
+        <span>Instalar {appConfig.shortName}</span>
       </button>
 
       <PWAInstallModal
@@ -324,6 +377,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
         initialOsTab={isIOS ? 'ios' : 'android'}
         isInAppBrowser={isInAppBrowser}
         onTriggerNativeInstall={install}
+        appId={resolvedAppId}
       />
     </>
   );
@@ -333,10 +387,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
  * Automatic entry install prompt + offline connectivity indicator.
  * Suppresses itself when already running in standalone mode or once dismissed in this session.
  */
-export const PWAEntryManager: React.FC<{ forceOpen?: boolean; onForceClose?: () => void }> = ({
-  forceOpen = false,
-  onForceClose,
-}) => {
+export const PWAEntryManager: React.FC<{
+  forceOpen?: boolean;
+  onForceClose?: () => void;
+  appId?: StandaloneAppId;
+}> = ({ forceOpen = false, onForceClose, appId }) => {
   const {
     isInstallable,
     isInstalled,
@@ -365,6 +420,7 @@ export const PWAEntryManager: React.FC<{ forceOpen?: boolean; onForceClose?: () 
           initialOsTab={isIOS ? 'ios' : 'android'}
           isInAppBrowser={isInAppBrowser}
           onTriggerNativeInstall={install}
+          appId={appId}
         />
       )}
 

@@ -109,10 +109,13 @@ service cloud.firestore {
           'uid',
           'memberCode',
           'name',
+          'alias',
           'tier',
           'goal',
           'feeStatus',
           'monthlyFee',
+          'billingDay',
+          'loyaltyPoints',
           'streakDays',
           'totalCheckIns',
           'lastCheckInLabel',
@@ -128,10 +131,13 @@ service cloud.firestore {
         && data.memberCode is string && data.memberCode.size() >= 3 && data.memberCode.size() <= 32
         && data.memberCode.matches('^[A-Z0-9\\-]+$')
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('alias' in data) || (data.alias is string && data.alias.size() <= 40))
         && data.tier in ['Socio Fundador', 'Socio Club']
         && data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 120
         && data.feeStatus in ['al-dia', 'pendiente']
         && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 500
+        && (!('billingDay' in data) || (data.billingDay is number && data.billingDay >= 1 && data.billingDay <= 28))
+        && (!('loyaltyPoints' in data) || (data.loyaltyPoints is number && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000))
         && data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 10000
         && data.totalCheckIns is number && data.totalCheckIns >= 0 && data.totalCheckIns <= 100000
         && data.lastCheckInLabel is string && data.lastCheckInLabel.size() <= 64
@@ -381,6 +387,72 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidClubAnnouncement(data) {
+      return data.keys().hasAll([
+          'announcementId',
+          'category',
+          'title',
+          'body',
+          'scheduleLabel',
+          'active',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'announcementId',
+          'category',
+          'title',
+          'body',
+          'djName',
+          'djStyle',
+          'scheduleLabel',
+          'active',
+          'createdByUid',
+          'createdAt'
+        ])
+        && isValidId(data.announcementId)
+        && data.category in ['dj', 'horario', 'aviso']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 800
+        && (!('djName' in data) || (data.djName is string && data.djName.size() <= 80))
+        && (!('djStyle' in data) || (data.djStyle is string && data.djStyle.size() <= 80))
+        && data.scheduleLabel is string && data.scheduleLabel.size() >= 1 && data.scheduleLabel.size() <= 80
+        && data.active is bool
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMemberSuggestion(data) {
+      return data.keys().hasAll([
+          'suggestionId',
+          'category',
+          'message',
+          'authorUid',
+          'authorAlias',
+          'anonymous',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'suggestionId',
+          'category',
+          'message',
+          'authorUid',
+          'authorAlias',
+          'anonymous',
+          'status',
+          'createdAt'
+        ])
+        && isValidId(data.suggestionId)
+        && data.category in ['Sala y Máquinas', 'Clases', 'Música / DJs', 'Fit Café', 'General']
+        && data.message is string && data.message.size() >= 3 && data.message.size() <= 800
+        && isValidId(data.authorUid)
+        && data.authorAlias is string && data.authorAlias.size() >= 1 && data.authorAlias.size() <= 60
+        && data.anonymous is bool
+        && data.status in ['nueva', 'revisada']
+        && data.createdAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // 1. Authorized Staff & Scanner Operators (/admins/{adminUid})
     // ---------------------------------------------------------
@@ -460,13 +532,16 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Reception PC / Coaches / Scanner can manage fee status, check-ins, retention
+          // Tier 1: Reception PC / Coaches / Scanner can manage fee status, tier, billing day, loyalty points, check-ins, retention
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'name',
+            'alias',
             'tier',
             'goal',
             'feeStatus',
             'monthlyFee',
+            'billingDay',
+            'loyaltyPoints',
             'streakDays',
             'totalCheckIns',
             'lastCheckInLabel',
@@ -477,11 +552,11 @@ service cloud.firestore {
             'updatedAt'
           ]))
           ||
-          // Tier 2: Member can ONLY edit their own profile fields (cannot self-modify feeStatus!)
+          // Tier 2: Member can ONLY edit their own name, alias, and goal (Reception assigns tier, feeStatus, billingDay & loyaltyPoints)
           (isOwner(memberId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'name',
+            'alias',
             'goal',
-            'tier',
             'updatedAt'
           ]))
         );
@@ -642,6 +717,62 @@ service cloud.firestore {
           )
         );
       allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 6. Club Digital Bulletin Board (/clubAnnouncements/{announcementId})
+    // ---------------------------------------------------------
+    match /clubAnnouncements/{announcementId} {
+      allow get: if isValidId(announcementId) && (isAdmin() || (isSignedIn() && existing().active == true));
+      allow list: if isAdmin() || (isSignedIn() && existing().active == true);
+      allow create: if isValidId(announcementId)
+        && isVerified()
+        && isValidClubAnnouncement(incoming())
+        && incoming().announcementId == announcementId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidId(announcementId)
+        && isVerified()
+        && isValidClubAnnouncement(incoming())
+        && incoming().announcementId == existing().announcementId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'category',
+          'title',
+          'body',
+          'djName',
+          'djStyle',
+          'scheduleLabel',
+          'active'
+        ])
+        && isAdmin();
+      allow delete: if isValidId(announcementId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // 7. Member Suggestions Box (/memberSuggestions/{suggestionId})
+    // ---------------------------------------------------------
+    match /memberSuggestions/{suggestionId} {
+      allow get: if isValidId(suggestionId) && (isAdmin() || (isSignedIn() && existing().authorUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().authorUid == request.auth.uid);
+      allow create: if isValidId(suggestionId)
+        && isVerified()
+        && isValidMemberSuggestion(incoming())
+        && incoming().suggestionId == suggestionId
+        && incoming().authorUid == request.auth.uid
+        && incoming().status == 'nueva'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(suggestionId)
+        && isVerified()
+        && isValidMemberSuggestion(incoming())
+        && incoming().suggestionId == existing().suggestionId
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && isAdmin();
+      allow delete: if isValidId(suggestionId) && isAdmin();
     }
   }
 }

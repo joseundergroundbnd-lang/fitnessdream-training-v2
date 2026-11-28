@@ -1,0 +1,32 @@
+{
+  "id": "/?mode=coach-joel",
+  "name": "Coach Joel · FitnessDreams",
+  "short_name": "Coach Joel",
+  "description": "App oficial de Coach Joel en FitnessDreams Benidorm: gestión de socios, creación de rutinas y chat directo.",
+  "theme_color": "#06080D",
+  "background_color": "#06080D",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "start_url": "/?mode=coach-joel",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/icon-coach-joel-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-coach-joel-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-coach-joel-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

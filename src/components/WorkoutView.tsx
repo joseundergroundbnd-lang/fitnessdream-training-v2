@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  Bell,
-  BellOff,
   Calculator,
   Check,
   Clock,
@@ -10,12 +8,11 @@ import {
   MessageSquare,
   Play,
   Plus,
-  Search,
   Send,
+  Sparkles,
   Timer,
   Trash2,
   UserCheck,
-  UserPlus,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
@@ -26,9 +23,9 @@ import type {
   CoachProfile,
   CoachRoutine,
   DirectMessage,
-  EquipmentCategory,
   MemberProfile,
   MuscleGroup,
+  RepSchemeMode,
   TeljuMachine,
 } from '../types/gym';
 import type { NotificationPermissionState } from '../utils/notifications';
@@ -39,7 +36,15 @@ import {
   calculateWorkoutStats,
   formatSecondsClock,
 } from '../utils/gymLogic';
-import { formatPyramidSummary, normalizeEquipmentCategory } from '../utils/routineBuilder';
+import {
+  COACH_EQUIPMENT_FILTERS,
+  REST_SECONDS_PRESETS,
+  STRENGTH_MUSCLE_GROUPS,
+  filterExercisesByMuscleAndEquipment,
+  formatPyramidSummary,
+  normalizeEquipmentCategory,
+} from '../utils/routineBuilder';
+import { getOnDutyCoachId } from '../utils/memberExperience';
 
 interface WorkoutViewProps {
   activeWorkoutTitle: string;
@@ -55,8 +60,6 @@ interface WorkoutViewProps {
   onSelectCoach: (coachId: string) => void;
   coachRoutines: CoachRoutine[];
   onLoadCoachRoutine: (routine: CoachRoutine) => void;
-  onOpenCoachPortal: () => void;
-  onAddMachine: (machine: TeljuMachine) => void;
   profile: MemberProfile;
   directMessages: DirectMessage[];
   onSendDirectMessage: (
@@ -71,26 +74,7 @@ interface WorkoutViewProps {
   onConsumeRequestedSubtab?: () => void;
 }
 
-const CATEGORY_FILTERS: ('Todos' | EquipmentCategory)[] = [
-  'Todos',
-  'Máquinas Telju',
-  'Mancuernas y Barra',
-  'Polea',
-  'Cardio',
-  'Funcional',
-];
-
-const MUSCLE_FILTERS: ('Todos' | MuscleGroup)[] = [
-  'Todos',
-  'Glúteo / Femoral',
-  'Cuádriceps',
-  'Pecho',
-  'Espalda',
-  'Hombro',
-  'Brazos',
-  'Core / Funcional',
-  'Cardio',
-];
+const SELF_MUSCLE_GROUPS: MuscleGroup[] = [...STRENGTH_MUSCLE_GROUPS, 'Cardio'];
 
 export const WorkoutView: React.FC<WorkoutViewProps> = ({
   activeWorkoutTitle,
@@ -101,8 +85,6 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
   onSelectCoach,
   coachRoutines,
   onLoadCoachRoutine,
-  onOpenCoachPortal,
-  onAddMachine,
   profile,
   directMessages,
   onSendDirectMessage,
@@ -114,34 +96,59 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
   requestedSubtab,
   onConsumeRequestedSubtab,
 }) => {
-  const [subtab, setSubtab] = useState<'activo' | 'coach' | 'mensajes' | 'catalogo'>(
-    requestedSubtab ?? 'activo'
+  const [mode, setMode] = useState<'libre' | 'coach'>(
+    requestedSubtab === 'coach' || requestedSubtab === 'mensajes' ? 'coach' : 'libre'
   );
+  const [coachWindowTab, setCoachWindowTab] = useState<'chat' | 'rutinas'>(
+    requestedSubtab === 'mensajes' ? 'chat' : 'rutinas'
+  );
+  const [selectedCoachWindowOpen, setSelectedCoachWindowOpen] = useState<boolean>(true);
 
   useEffect(() => {
     if (!requestedSubtab) return;
-    setSubtab(requestedSubtab);
+    if (requestedSubtab === 'coach') {
+      setMode('coach');
+      setCoachWindowTab('rutinas');
+      setSelectedCoachWindowOpen(true);
+    } else if (requestedSubtab === 'mensajes') {
+      setMode('coach');
+      setCoachWindowTab('chat');
+      setSelectedCoachWindowOpen(true);
+    } else {
+      setMode('libre');
+    }
     onConsumeRequestedSubtab?.();
   }, [requestedSubtab, onConsumeRequestedSubtab]);
 
-  const memberMessagesCount = useMemo(
-    () => directMessages.filter((m) => m.memberId === 'current-user').length,
-    [directMessages]
-  );
+  // On-duty coach helper
+  const onDutyInfo = useMemo(() => getOnDutyCoachId(), []);
+
+  // Quick routine request form inside Coach window
+  const [routineRequestFocus, setRoutineRequestFocus] = useState<string>('Tren Superior · Telju');
+  const [routineRequestArrival, setRoutineRequestArrival] = useState<string>('en 30 minutos');
+  const [routineRequestSent, setRoutineRequestSent] = useState<string | null>(null);
+  const [sendingRequest, setSendingRequest] = useState(false);
+
+  // Coach-style Self-Workout Builder State ("Por tu cuenta")
+  const [showBuilder, setShowBuilder] = useState<boolean>(true);
+  const [selectedMuscle, setSelectedMuscle] = useState<MuscleGroup>('Pecho');
+  const [selectedEquipment, setSelectedEquipment] = useState<
+    'todos' | 'Máquinas Telju' | 'Mancuernas y Barra' | 'Polea'
+  >('Máquinas Telju');
+  const [selectedMachineCode, setSelectedMachineCode] = useState<string>('');
+  const [builderSets, setBuilderSets] = useState<number>(4);
+  const [builderRepScheme, setBuilderRepScheme] = useState<RepSchemeMode>('fijas');
+  const [builderReps, setBuilderReps] = useState<number>(10);
+  const [builderWeightKg, setBuilderWeightKg] = useState<number>(40);
+  const [builderRestSec, setBuilderRestSec] = useState<number>(90);
+
+  // Active session tools
   const [restSecondsLeft, setRestSecondsLeft] = useState<number>(0);
   const [restTotal, setRestTotal] = useState<number>(90);
   const [showPlateCalc, setShowPlateCalc] = useState(false);
   const [plateTargetKg, setPlateTargetKg] = useState<number>(100);
   const [plateBarKg, setPlateBarKg] = useState<number>(20);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
-
-  // Catalog filters
-  const [searchQuery, setSearchQuery] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<'Todos' | EquipmentCategory>('Todos');
-  const [muscleFilter, setMuscleFilter] = useState<'Todos' | MuscleGroup>('Todos');
-
-  // Coach filter
-  const [coachFilterId, setCoachFilterId] = useState<'todos' | string>('todos');
 
   useEffect(() => {
     if (restSecondsLeft <= 0) return;
@@ -151,30 +158,93 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
     return () => window.clearInterval(id);
   }, [restSecondsLeft]);
 
+  const builderExercises: TeljuMachine[] = useMemo(() => {
+    if (selectedMuscle === 'Cardio') {
+      return TELJU_MACHINES.filter((m) => m.trackingMode === 'cardio');
+    }
+    const exact = filterExercisesByMuscleAndEquipment(
+      TELJU_MACHINES,
+      selectedMuscle,
+      selectedEquipment
+    );
+    if (exact.length > 0) return exact;
+    return TELJU_MACHINES.filter((m) => m.muscleGroup === selectedMuscle);
+  }, [selectedMuscle, selectedEquipment]);
+
+  useEffect(() => {
+    if (builderExercises.length === 0) return;
+    if (!builderExercises.some((m) => m.code === selectedMachineCode)) {
+      setSelectedMachineCode(builderExercises[0].code);
+      if (builderExercises[0].trackingMode === 'cardio') {
+        setBuilderSets(1);
+        setBuilderReps(20);
+        setBuilderWeightKg(8);
+        setBuilderRestSec(60);
+      }
+    }
+  }, [builderExercises, selectedMachineCode]);
+
+  const activeBuilderMachine = useMemo(
+    () => builderExercises.find((m) => m.code === selectedMachineCode) ?? builderExercises[0],
+    [builderExercises, selectedMachineCode]
+  );
+
   const stats = useMemo(() => calculateWorkoutStats(activeExercises), [activeExercises]);
   const plateBreakdown = useMemo(
     () => calculateBarbellPlates(plateTargetKg, plateBarKg),
     [plateTargetKg, plateBarKg]
   );
 
-  const filteredMachines = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return TELJU_MACHINES.filter((m) => {
-      const matchesCat = categoryFilter === 'Todos' || m.category === categoryFilter;
-      const matchesMuscle = muscleFilter === 'Todos' || m.muscleGroup === muscleFilter;
-      const matchesQuery =
-        !q ||
-        m.name.toLowerCase().includes(q) ||
-        m.code.toLowerCase().includes(q) ||
-        m.line.toLowerCase().includes(q) ||
-        m.category.toLowerCase().includes(q);
-      return matchesCat && matchesMuscle && matchesQuery;
-    });
-  }, [searchQuery, categoryFilter, muscleFilter]);
-
   const showToast = (msg: string) => {
     setFeedbackBanner(msg);
-    window.setTimeout(() => setFeedbackBanner(null), 3200);
+    window.setTimeout(() => setFeedbackBanner(null), 3500);
+  };
+
+  const handleAddConfiguredExercise = () => {
+    if (!activeBuilderMachine) return;
+    const isCardio = activeBuilderMachine.trackingMode === 'cardio';
+    const setsCount = isCardio ? Math.max(1, Math.min(5, builderSets)) : Math.max(1, Math.min(10, builderSets));
+
+    const sets = Array.from({ length: setsCount }, (_, idx) => {
+      const pyramidReps =
+        !isCardio && builderRepScheme === 'piramide'
+          ? Math.max(4, builderReps - idx * 2)
+          : builderReps;
+      const pyramidWeight =
+        !isCardio && builderRepScheme === 'piramide'
+          ? Math.round((builderWeightKg + idx * 5) * 2) / 2
+          : builderWeightKg;
+      return {
+        id: `self-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        weightKg: pyramidWeight,
+        reps: pyramidReps,
+        rir: 2,
+        completed: false,
+        previous: isCardio
+          ? `Nivel ${pyramidWeight} · ${pyramidReps} min`
+          : `${pyramidWeight} kg × ${pyramidReps}`,
+      };
+    });
+
+    const newExercise: ActiveExercise = {
+      id: `ex-${activeBuilderMachine.code}-${Date.now()}`,
+      machineCode: activeBuilderMachine.code,
+      machineName: activeBuilderMachine.name,
+      category: activeBuilderMachine.category,
+      trackingMode: activeBuilderMachine.trackingMode,
+      muscleGroup: activeBuilderMachine.muscleGroup,
+      restSeconds: builderRestSec,
+      repScheme: isCardio ? 'fijas' : builderRepScheme,
+      coachNote: activeBuilderMachine.tip,
+      sets,
+    };
+
+    onUpdateExercises([...activeExercises, newExercise]);
+    showToast(
+      `Añadido «${activeBuilderMachine.name}» (${setsCount} × ${
+        isCardio ? `${builderReps} min` : `${builderReps} reps · ${builderWeightKg} kg`
+      }).`
+    );
   };
 
   const handleToggleSet = (exId: string, setId: string, restSec: number) => {
@@ -249,7 +319,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
 
   const handleFinishSession = () => {
     if (stats.completedSets === 0) {
-      showToast('Marca al menos una serie o bloque completado antes de finalizar la sesión.');
+      showToast('Marca al menos una serie completada antes de guardar el entreno en tu Aro.');
       return;
     }
     onFinishWorkout({
@@ -260,102 +330,119 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
     });
     setRestSecondsLeft(0);
     showToast(
-      `Sesión guardada en tu perfil: ${stats.totalVolumeKg.toLocaleString('es-ES')} kg${
+      `Entreno guardado en tu Aro de Constancia: ${stats.totalVolumeKg.toLocaleString('es-ES')} kg${
         stats.totalCardioMin > 0 ? ` + ${stats.totalCardioMin} min cardio` : ''
-      }. ¡Aro actualizado!`
+      }.`
     );
   };
 
-  const supervisingCoachAvatar =
-    activeExercises.find((e) => e.coachAvatar)?.coachAvatar ?? activeCoach.avatarUrl;
-  const supervisingCoachName =
-    activeExercises.find((e) => e.coachName)?.coachName ?? activeCoach.name;
+  const handleSendRoutineRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSendingRequest(true);
+    try {
+      await onSendDirectMessage({
+        coachId: activeCoach.id,
+        memberId: 'current-user',
+        senderRole: 'member',
+        senderName: profile.name,
+        senderAvatar: profile.avatarUrl,
+        kind: 'text',
+        topicTag: 'Solicitud de rutina',
+        text: `Hola Coach ${activeCoach.name.split(' ')[0]}, llego ${routineRequestArrival}. ¿Me preparas una rutina de ${routineRequestFocus} para cuando entre en sala?`,
+      });
+      setRoutineRequestSent(
+        `Solicitud enviada a Coach ${activeCoach.name}. Cuando te la envíe aparecerá en tu Inicio y aquí abajo.`
+      );
+      setCoachWindowTab('chat');
+      window.setTimeout(() => setRoutineRequestSent(null), 4500);
+    } finally {
+      setSendingRequest(false);
+    }
+  };
 
-  const visibleCoachRoutines = useMemo(() => {
-    if (coachFilterId === 'todos') return coachRoutines;
-    return coachRoutines.filter((r) => r.coachId === coachFilterId);
-  }, [coachFilterId, coachRoutines]);
+  const selectedCoachRoutines = useMemo(
+    () => coachRoutines.filter((r) => r.coachId === activeCoach.id),
+    [coachRoutines, activeCoach.id]
+  );
 
   return (
     <div className="space-y-6">
-      {/* Header & Subtabs */}
+      {/* Top Header + Clear 2-Path Selector: Por tu cuenta vs Con Coach */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div className="flex items-center gap-4">
           <div>
-            <p className="text-xs font-medium text-[#33C1FF]">
-              Máquinas Telju Fitness · Mancuernas Iron Captain · Cardio Health
+            <p className="text-xs font-semibold text-[#33C1FF]">
+              Entrenamiento FitnessDreams · Máquinas Telju, Mancuernas, Polea y Cardio
             </p>
             <h1 className="text-3xl sm:text-4xl font-bold tracking-[0.01em] text-white mt-1">
-              Sala de Entrenamiento
+              ¿Cómo entrenas hoy?
             </h1>
           </div>
           <img
             src={TELJU_LOGO_URL}
             alt="Telju Fitness"
             referrerPolicy="no-referrer"
-            className="hidden sm:block h-12 w-auto rounded-lg object-contain border border-white/10"
+            className="hidden sm:block h-11 w-auto rounded-lg object-contain border border-white/10"
           />
         </div>
+      </div>
 
-        {/* Segmented Subtabs */}
-        <div
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#0D121B] border border-white/10 self-start"
-          role="tablist"
-          aria-label="Secciones de entrenamiento"
+      {/* 2 Big Intuitive Choice Cards */}
+      <div
+        className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+        role="tablist"
+        aria-label="Elegir modo de entrenamiento"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'libre'}
+          onClick={() => setMode('libre')}
+          className={`rounded-2xl p-5 border text-left transition-all cursor-pointer flex items-center justify-between gap-4 ${
+            mode === 'libre'
+              ? 'bg-[#00A8FF]/15 border-[#00A8FF] ring-1 ring-[#00A8FF]/30'
+              : 'bg-[#0D121B] border-white/10 hover:border-white/25'
+          }`}
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subtab === 'activo'}
-            onClick={() => setSubtab('activo')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              subtab === 'activo'
-                ? 'bg-[#00A8FF] text-[#04070D]'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Entreno activo
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subtab === 'coach'}
-            onClick={() => setSubtab('coach')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              subtab === 'coach'
-                ? 'bg-[#00A8FF] text-[#04070D]'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Coaches ({coachRoutines.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subtab === 'mensajes'}
-            onClick={() => setSubtab('mensajes')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              subtab === 'mensajes'
-                ? 'bg-[#00A8FF] text-[#04070D]'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Chat Coach ({memberMessagesCount})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subtab === 'catalogo'}
-            onClick={() => setSubtab('catalogo')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              subtab === 'catalogo'
-                ? 'bg-[#00A8FF] text-[#04070D]'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Ejercicios ({TELJU_MACHINES.length})
-          </button>
-        </div>
+          <div className="space-y-1">
+            <p className="text-xs font-bold text-[#33C1FF]">Opción 1 · Entreno libre</p>
+            <p className="text-xl font-bold text-white">Por tu cuenta</p>
+            <p className="text-xs text-slate-400">
+              Elige grupo muscular, máquina/mancuerna/polea, series, reps, peso y guarda en tu Aro.
+            </p>
+          </div>
+          <div className="w-12 h-12 rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 flex items-center justify-center shrink-0">
+            <Dumbbell className="w-6 h-6 text-[#33C1FF]" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'coach'}
+          onClick={() => {
+            setMode('coach');
+            setSelectedCoachWindowOpen(true);
+          }}
+          className={`rounded-2xl p-5 border text-left transition-all cursor-pointer flex items-center justify-between gap-4 ${
+            mode === 'coach'
+              ? 'bg-[#00A8FF]/15 border-[#00A8FF] ring-1 ring-[#00A8FF]/30'
+              : 'bg-[#0D121B] border-white/10 hover:border-white/25'
+          }`}
+        >
+          <div className="space-y-1">
+            <p className="text-xs font-bold text-[#33C1FF]">
+              Opción 2 · Rutina personal y dudas
+            </p>
+            <p className="text-xl font-bold text-white">Con Coach</p>
+            <p className="text-xs text-slate-400">
+              Pide tu rutina al coach de turno antes de llegar, habla por texto/audio y abre tus rutinas.
+            </p>
+          </div>
+          <div className="w-12 h-12 rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 flex items-center justify-center shrink-0">
+            <MessageSquare className="w-6 h-6 text-[#33C1FF]" />
+          </div>
+        </button>
       </div>
 
       {feedbackBanner && (
@@ -375,70 +462,262 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
         </div>
       )}
 
-      {/* SUBTAB 1: ACTIVE WORKOUT LOGGER */}
-      {subtab === 'activo' && (
+      {/* ===================================================================== */}
+      {/* PATH 1: POR TU CUENTA (Coach-style Exercise Builder + Active Session) */}
+      {/* ===================================================================== */}
+      {mode === 'libre' && (
         <div className="space-y-6">
-          {/* Session KPI Bar + Coach Javi Assigned Banner */}
-          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-            <div className="flex items-center gap-4">
-              <img
-                src={supervisingCoachAvatar}
-                alt={`Coach ${supervisingCoachName} uniformado de FitnessDreams`}
-                referrerPolicy="no-referrer"
-                className="w-14 h-16 rounded-xl object-cover object-top border border-[#00A8FF]/50 shrink-0"
-              />
-              <div className="space-y-1">
-                <p className="text-xs text-[#33C1FF]">
-                  Plan activo · Supervisado por Coach {supervisingCoachName}
+          {/* Coach-style Structured Exercise Picker */}
+          <div className="rounded-2xl bg-[#0D121B] border border-[#00A8FF]/30 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-[#33C1FF]">
+                  Constructor de entreno · Igual que tu Coach
                 </p>
-                <h2 className="text-2xl font-bold text-white tracking-[0.01em]">
-                  {activeWorkoutTitle}
+                <h2 className="text-xl font-bold text-white">
+                  Añadir ejercicios por grupo muscular y equipo
                 </h2>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
-                  <span>
-                    Bloques:{' '}
-                    <strong className="font-mono tabular-nums text-white">
-                      {stats.completedSets}/{stats.totalSets}
-                    </strong>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    Volumen:{' '}
-                    <strong className="font-mono tabular-nums text-[#33C1FF]">
-                      {stats.totalVolumeKg.toLocaleString('es-ES')} kg
-                    </strong>
-                  </span>
-                  {stats.totalCardioMin > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        Cardio:{' '}
-                        <strong className="font-mono tabular-nums text-[#33C1FF]">
-                          {stats.totalCardioMin} min
-                        </strong>
-                      </span>
-                    </>
-                  )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBuilder((v) => !v)}
+                className="min-h-[38px] px-3 rounded-lg bg-[#131B28] border border-white/10 text-xs font-semibold text-slate-200 cursor-pointer"
+              >
+                {showBuilder ? 'Ocultar selector' : 'Mostrar selector'}
+              </button>
+            </div>
+
+            {showBuilder && (
+              <div className="space-y-4 pt-2 border-t border-white/8">
+                {/* 1. Muscle Group Pills */}
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-slate-300">1. Grupo muscular</p>
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Elegir grupo muscular">
+                    {SELF_MUSCLE_GROUPS.map((group) => {
+                      const active = selectedMuscle === group;
+                      return (
+                        <button
+                          key={group}
+                          type="button"
+                          onClick={() => setSelectedMuscle(group)}
+                          aria-pressed={active}
+                          className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#00A8FF] text-[#04070D] font-bold'
+                              : 'bg-[#06080D] text-slate-300 border border-white/10 hover:text-white'
+                          }`}
+                        >
+                          {group}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+
+                {/* 2. Equipment Filter (Máquinas Telju / Mancuernas y Barra / Polea) */}
+                {selectedMuscle !== 'Cardio' && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-slate-300">2. Tipo de equipamiento</p>
+                    <div
+                      className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+                      role="group"
+                      aria-label="Elegir tipo de equipamiento"
+                    >
+                      {COACH_EQUIPMENT_FILTERS.map((eq) => {
+                        const active = selectedEquipment === eq;
+                        const label = eq === 'todos' ? 'Todo' : eq;
+                        return (
+                          <button
+                            key={eq}
+                            type="button"
+                            onClick={() => setSelectedEquipment(eq)}
+                            aria-pressed={active}
+                            className={`min-h-[42px] px-3 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
+                              active
+                                ? 'bg-[#00A8FF]/18 border-[#00A8FF] text-[#33C1FF]'
+                                : 'bg-[#06080D] border-white/10 text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. Exercise + Sets / Reps / Weight / Rest */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-end">
+                  <div className="lg:col-span-5">
+                    <label
+                      htmlFor="self-exercise-select"
+                      className="block text-xs text-slate-300 font-semibold mb-1.5"
+                    >
+                      3. Ejercicio disponible ({builderExercises.length})
+                    </label>
+                    <select
+                      id="self-exercise-select"
+                      value={activeBuilderMachine?.code ?? ''}
+                      onChange={(e) => setSelectedMachineCode(e.target.value)}
+                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-[#00A8FF]"
+                    >
+                      {builderExercises.map((m) => (
+                        <option key={m.code} value={m.code}>
+                          {m.name} ({m.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <label htmlFor="self-sets" className="block text-xs text-slate-400 mb-1.5">
+                      {activeBuilderMachine?.trackingMode === 'cardio' ? 'Bloques' : 'Series'}
+                    </label>
+                    <input
+                      id="self-sets"
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={builderSets}
+                      onChange={(e) => setBuilderSets(Number(e.target.value))}
+                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-sm font-mono text-white focus:outline-none focus:border-[#00A8FF]"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <label htmlFor="self-reps" className="block text-xs text-slate-400 mb-1.5">
+                      {activeBuilderMachine?.trackingMode === 'cardio' ? 'Minutos' : 'Reps'}
+                    </label>
+                    <input
+                      id="self-reps"
+                      type="number"
+                      min={1}
+                      max={120}
+                      value={builderReps}
+                      onChange={(e) => setBuilderReps(Number(e.target.value))}
+                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-sm font-mono text-white focus:outline-none focus:border-[#00A8FF]"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-3">
+                    <label htmlFor="self-weight" className="block text-xs text-slate-400 mb-1.5">
+                      {activeBuilderMachine?.trackingMode === 'cardio' ? 'Nivel / Incl.' : 'Peso (kg)'}
+                    </label>
+                    <input
+                      id="self-weight"
+                      type="number"
+                      min={0}
+                      step={activeBuilderMachine?.trackingMode === 'cardio' ? 1 : 2.5}
+                      value={builderWeightKg}
+                      onChange={(e) => setBuilderWeightKg(Number(e.target.value))}
+                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-sm font-mono text-white focus:outline-none focus:border-[#00A8FF]"
+                    />
+                  </div>
+                </div>
+
+                {/* Scheme & Rest Row */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {activeBuilderMachine?.trackingMode !== 'cardio' && (
+                      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#06080D] border border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => setBuilderRepScheme('fijas')}
+                          className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                            builderRepScheme === 'fijas'
+                              ? 'bg-[#00A8FF] text-[#04070D]'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Series fijas
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBuilderRepScheme('piramide')}
+                          className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                            builderRepScheme === 'piramide'
+                              ? 'bg-[#00A8FF] text-[#04070D]'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Pirámide
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-slate-400">Descanso:</span>
+                      {REST_SECONDS_PRESETS.slice(0, 4).map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => setBuilderRestSec(sec)}
+                          className={`min-h-[34px] px-2.5 rounded-lg text-xs font-mono cursor-pointer border ${
+                            builderRestSec === sec
+                              ? 'bg-[#00A8FF]/20 border-[#00A8FF] text-[#33C1FF] font-bold'
+                              : 'bg-[#06080D] border-white/10 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {sec}s
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleAddConfiguredExercise}
+                    className="min-h-[44px] px-5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Añadir a mi entreno
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Active Session Summary Bar */}
+          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-[#33C1FF]">Sesión en curso</p>
+              <h2 className="text-2xl font-bold text-white">{activeWorkoutTitle}</h2>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
+                <span>
+                  Series hechas:{' '}
+                  <strong className="font-mono tabular-nums text-white">
+                    {stats.completedSets}/{stats.totalSets}
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Volumen:{' '}
+                  <strong className="font-mono tabular-nums text-[#33C1FF]">
+                    {stats.totalVolumeKg.toLocaleString('es-ES')} kg
+                  </strong>
+                </span>
+                {stats.totalCardioMin > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      Cardio:{' '}
+                      <strong className="font-mono tabular-nums text-[#33C1FF]">
+                        {stats.totalCardioMin} min
+                      </strong>
+                    </span>
+                  </>
+                )}
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => setSubtab('mensajes')}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#131B28] hover:border-[#00A8FF] text-slate-200 border border-white/10 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <MessageSquare className="w-4 h-4 text-[#00A8FF]" />
-                Consultar al Coach
-              </button>
-              <button
-                type="button"
                 onClick={() => setShowPlateCalc((v) => !v)}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#131B28] hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[44px] px-4 rounded-xl bg-[#131B28] hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap"
               >
                 <Calculator className="w-4 h-4 text-[#00A8FF]" />
-                Calculadora discos
+                Discos
               </button>
               <button
                 type="button"
@@ -446,7 +725,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                   setRestTotal(90);
                   setRestSecondsLeft(90);
                 }}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#131B28] hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[44px] px-4 rounded-xl bg-[#131B28] hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap"
               >
                 <Timer className="w-4 h-4 text-[#00A8FF]" />
                 Descanso 90s
@@ -454,21 +733,21 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
               <button
                 type="button"
                 onClick={handleFinishSession}
-                className="min-h-[44px] px-5 py-2 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[44px] px-5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap"
               >
                 <Check className="w-4 h-4" />
-                Finalizar entreno
+                Finalizar y guardar en Aro
               </button>
             </div>
           </div>
 
-          {/* Active Rest Timer Strip */}
+          {/* Active Rest Timer */}
           {restSecondsLeft > 0 && (
             <div className="rounded-xl bg-[#0D121B] border border-[#00A8FF]/50 px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-3">
                 <Clock className="w-5 h-5 text-[#00A8FF]" />
                 <div>
-                  <p className="text-xs text-slate-400">Temporizador de descanso</p>
+                  <p className="text-xs text-slate-400">Descanso</p>
                   <p className="text-xl font-bold font-mono tabular-nums text-white">
                     {formatSecondsClock(restSecondsLeft)}
                   </p>
@@ -501,18 +780,11 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
             </div>
           )}
 
-          {/* Iron Captain Barbell Plate Calculator */}
+          {/* Plate Calculator */}
           {showPlateCalc && (
             <div className="rounded-2xl bg-[#0D121B] border border-[#00A8FF]/30 p-5 space-y-4">
               <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-lg font-bold text-white">
-                    Calculadora de Discos Iron Captain
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    Discos disponibles en FitnessDreams: 25 · 20 · 15 · 10 · 5 · 2,5 · 1,25 kg
-                  </p>
-                </div>
+                <h3 className="text-lg font-bold text-white">Calculadora de Discos Iron Captain</h3>
                 <button
                   type="button"
                   onClick={() => setShowPlateCalc(false)}
@@ -522,7 +794,6 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                   <X className="w-4 h-4" />
                 </button>
               </div>
-
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
                 <div>
                   <label htmlFor="plate-target" className="block text-xs text-slate-400 mb-1.5">
@@ -535,60 +806,43 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                     step={2.5}
                     value={plateTargetKg}
                     onChange={(e) => setPlateTargetKg(Number(e.target.value))}
-                    className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-[#00A8FF]"
+                    className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm font-mono text-white"
                   />
                 </div>
                 <div>
                   <label htmlFor="bar-weight" className="block text-xs text-slate-400 mb-1.5">
-                    Peso barra / carro (kg)
+                    Barra / carro
                   </label>
                   <select
                     id="bar-weight"
                     value={plateBarKg}
                     onChange={(e) => setPlateBarKg(Number(e.target.value))}
-                    className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm font-mono text-white focus:outline-none focus:border-[#00A8FF]"
+                    className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm font-mono text-white"
                   >
                     <option value={20}>Barra Olímpica (20 kg)</option>
                     <option value={15}>Barra Técnica (15 kg)</option>
-                    <option value={0}>Máquina palanca (0 kg base)</option>
+                    <option value={0}>Máquina palanca (0 kg)</option>
                   </select>
                 </div>
                 <div className="rounded-xl bg-[#131B28] px-4 py-3 border border-white/8">
-                  <p className="text-xs text-slate-400">Carga por cada lado</p>
-                  <p className="text-sm font-mono tabular-nums font-semibold text-[#33C1FF] mt-0.5">
+                  <p className="text-xs text-slate-400">Por cada lado</p>
+                  <p className="text-sm font-mono font-semibold text-[#33C1FF] mt-0.5">
                     {plateBreakdown.perSide.length > 0
                       ? plateBreakdown.perSide.map((p) => `${p.count}× ${p.plateKg} kg`).join(' + ')
-                      : 'Solo barra / sin discos'}
+                      : 'Solo barra'}
                   </p>
                 </div>
               </div>
             </div>
           )}
 
-          {/* Exercise Cards (Strength: Telju & Dumbbells | Cardio: Minutes & Level) */}
+          {/* Active Exercises Cards */}
           {activeExercises.length === 0 ? (
-            <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-10 text-center space-y-3">
-              <p className="text-lg font-semibold text-white">No hay ejercicios cargados</p>
-              <p className="text-sm text-slate-400">
-                Carga una rutina de Javi o Joel, o añade máquinas Telju, mancuernas o cardio desde
-                el catálogo.
+            <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-8 text-center space-y-2">
+              <p className="text-base font-bold text-white">Añade tu primer ejercicio arriba</p>
+              <p className="text-xs text-slate-400">
+                O cambia a «Con Coach» para cargar una rutina personalizada de Javi o Joel.
               </p>
-              <div className="flex justify-center gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setSubtab('coach')}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#00A8FF] text-[#04070D] text-xs font-bold cursor-pointer"
-                >
-                  Ver rutinas de Coaches
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSubtab('catalogo')}
-                  className="min-h-[44px] px-4 rounded-xl bg-white/8 text-white text-xs font-semibold cursor-pointer"
-                >
-                  Añadir máquinas / mancuernas / cardio
-                </button>
-              </div>
             </div>
           ) : (
             <div className="space-y-4">
@@ -613,41 +867,37 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                         </p>
                         <h3 className="text-xl font-bold text-white mt-0.5">{ex.machineName}</h3>
                         {ex.coachNote && (
-                          <p className="text-xs text-slate-400 mt-1">Nota técnica: {ex.coachNote}</p>
+                          <p className="text-xs text-slate-400 mt-1">{ex.coachNote}</p>
                         )}
                       </div>
                       <div className="flex items-center gap-3">
                         <span className="text-xs text-slate-400 font-mono tabular-nums">
-                          {isCardio ? `Total ${bestSet} min` : `1RM est. ${bestSet} kg`}
+                          {isCardio ? `${bestSet} min` : `1RM est. ${bestSet} kg`}
                         </span>
                         <button
                           type="button"
                           onClick={() => handleRemoveExercise(ex.id)}
-                          aria-label={`Quitar ${ex.machineName} del entreno`}
-                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-500 hover:text-rose-400 hover:bg-white/5 transition-colors cursor-pointer"
+                          aria-label={`Quitar ${ex.machineName}`}
+                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-500 hover:text-rose-400 hover:bg-white/5 cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
 
-                    {/* Sets Table */}
                     <div className="overflow-x-auto">
-                      <table className="w-full text-left border-collapse min-w-[480px]">
+                      <table className="w-full text-left border-collapse min-w-[460px]">
                         <thead>
                           <tr className="border-b border-white/8 text-[11px] text-slate-400">
                             <th className="py-2 pr-2 font-medium w-12">
                               {isCardio ? 'Bloque' : 'Serie'}
                             </th>
-                            <th className="py-2 px-2 font-medium">Anterior</th>
+                            <th className="py-2 px-2 font-medium">Referencia</th>
                             <th className="py-2 px-2 font-medium w-28">
-                              {isCardio ? 'Nivel / Incl.' : 'Peso (kg)'}
+                              {isCardio ? 'Nivel' : 'Peso (kg)'}
                             </th>
                             <th className="py-2 px-2 font-medium w-24">
                               {isCardio ? 'Minutos' : 'Reps'}
-                            </th>
-                            <th className="py-2 px-2 font-medium w-20">
-                              {isCardio ? 'Zona' : 'RIR'}
                             </th>
                             <th className="py-2 pl-2 font-medium text-right w-24">Hecha</th>
                           </tr>
@@ -681,7 +931,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                                       Number(e.target.value)
                                     )
                                   }
-                                  className="w-24 min-h-[40px] rounded-lg bg-[#06080D] border border-white/10 px-2.5 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-[#00A8FF]"
+                                  className="w-24 min-h-[40px] rounded-lg bg-[#06080D] border border-white/10 px-2.5 text-sm font-mono text-white focus:outline-none focus:border-[#00A8FF]"
                                 />
                               </td>
                               <td className="py-2.5 px-2">
@@ -700,27 +950,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                                       Number(e.target.value)
                                     )
                                   }
-                                  className="w-20 min-h-[40px] rounded-lg bg-[#06080D] border border-white/10 px-2.5 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-[#00A8FF]"
-                                />
-                              </td>
-                              <td className="py-2.5 px-2">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={5}
-                                  aria-label={`${
-                                    isCardio ? 'Zona' : 'RIR'
-                                  } serie ${idx + 1} de ${ex.machineName}`}
-                                  value={s.rir}
-                                  onChange={(e) =>
-                                    handleUpdateSetField(
-                                      ex.id,
-                                      s.id,
-                                      'rir',
-                                      Number(e.target.value)
-                                    )
-                                  }
-                                  className="w-16 min-h-[40px] rounded-lg bg-[#06080D] border border-white/10 px-2.5 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-[#00A8FF]"
+                                  className="w-20 min-h-[40px] rounded-lg bg-[#06080D] border border-white/10 px-2.5 text-sm font-mono text-white focus:outline-none focus:border-[#00A8FF]"
                                 />
                               </td>
                               <td className="py-2.5 pl-2 text-right">
@@ -729,7 +959,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                                   onClick={() => handleToggleSet(ex.id, s.id, ex.restSeconds)}
                                   aria-label={`Completar serie ${idx + 1} de ${ex.machineName}`}
                                   aria-pressed={s.completed}
-                                  className={`min-h-[40px] min-w-[44px] inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                  className={`min-h-[40px] min-w-[44px] inline-flex items-center justify-center rounded-lg cursor-pointer ${
                                     s.completed
                                       ? 'bg-[#00A8FF] text-[#04070D]'
                                       : 'bg-[#131B28] text-slate-400 hover:text-white border border-white/10'
@@ -744,23 +974,14 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                       </table>
                     </div>
 
-                    <div className="pt-1 flex items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={() => handleAddSet(ex.id)}
-                        className="min-h-[40px] px-3.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5 text-[#00A8FF]" />
-                        {isCardio ? 'Añadir bloque cardio' : 'Añadir serie'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSubtab('catalogo')}
-                        className="text-xs text-slate-400 hover:text-[#33C1FF] cursor-pointer"
-                      >
-                        + Añadir máquina, mancuerna o cardio
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleAddSet(ex.id)}
+                      className="min-h-[40px] px-3.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#00A8FF]" />
+                      {isCardio ? 'Añadir bloque' : 'Añadir serie'}
+                    </button>
                   </div>
                 );
               })}
@@ -769,280 +990,42 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
         </div>
       )}
 
-      {/* SUBTAB 2: COACH TEAM (JAVI BUSTA & JOEL) + EXCLUSIVE ROUTINES INBOX */}
-      {subtab === 'coach' && (
+      {/* ===================================================================== */}
+      {/* PATH 2: CON COACH (On-Duty Selector -> Dedicated Coach Window)         */}
+      {/* ===================================================================== */}
+      {mode === 'coach' && (
         <div className="space-y-6">
-          {/* Featured Coaching Team Banner */}
-          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-6 space-y-5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          {/* Coach Selector Cards highlighting who is on duty right now */}
+          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-xs font-medium text-[#33C1FF]">
-                  Rutinas personalizadas en exclusiva · Máquinas Telju, Mancuernas, Barra y Polea
-                </p>
-                <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-[0.01em] mt-0.5">
-                  Coaches Javi Busta &amp; Joel
+                <p className="text-xs font-semibold text-[#33C1FF]">{onDutyInfo.shiftLabel}</p>
+                <h2 className="text-xl sm:text-2xl font-bold text-white mt-0.5">
+                  Elige tu Coach en sala
                 </h2>
               </div>
-
-              <button
-                type="button"
-                onClick={onOpenCoachPortal}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#131B28] hover:border-[#00A8FF] border border-[#00A8FF]/45 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap self-start lg:self-auto"
-              >
-                <Send className="w-4 h-4 text-[#00A8FF]" />
-                <span>¿Eres Coach? Abrir Portal Coaches</span>
-              </button>
+              <span className="text-xs text-slate-400">
+                Pulsa sobre un Coach para abrir su ventana directa
+              </span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {COACH_TEAM.map((coach) => {
                 const isSelected = activeCoach.id === coach.id;
-                return (
-                  <div
-                    key={coach.id}
-                    className={`rounded-2xl p-4 border flex items-center gap-4 transition-colors ${
-                      isSelected
-                        ? 'bg-[#00A8FF]/8 border-[#00A8FF]/50'
-                        : 'bg-[#06080D] border-white/10'
-                    }`}
-                  >
-                    <img
-                      src={coach.avatarUrl}
-                      alt={`Coach ${coach.name} con uniforme oficial FitnessDreams`}
-                      referrerPolicy="no-referrer"
-                      className="w-20 h-24 rounded-xl object-cover object-top border-2 border-[#00A8FF] shrink-0"
-                    />
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div>
-                        <p className="text-xs text-[#33C1FF] font-medium">{coach.role}</p>
-                        <h3 className="text-xl font-bold text-white leading-tight">{coach.name}</h3>
-                      </div>
-                      <p className="text-xs text-slate-300">{coach.specialty}</p>
-                      <p className="text-[11px] text-slate-400">{coach.accessLevel}</p>
-                      <div className="pt-1 flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectCoach(coach.id);
-                            setSubtab('mensajes');
-                          }}
-                          className="min-h-[34px] px-3 rounded-lg bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5" />
-                          Pedir rutina / Audio
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Filter Routines by Coach */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0D121B] border border-white/10">
-              <button
-                type="button"
-                onClick={() => setCoachFilterId('todos')}
-                aria-pressed={coachFilterId === 'todos'}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                  coachFilterId === 'todos'
-                    ? 'bg-[#00A8FF] text-[#04070D]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Todas ({coachRoutines.length})
-              </button>
-              {COACH_TEAM.map((coach) => {
+                const isOnDutyNow = onDutyInfo.coachId === coach.id;
                 const count = coachRoutines.filter((r) => r.coachId === coach.id).length;
+
                 return (
                   <button
                     key={coach.id}
-                    type="button"
-                    onClick={() => setCoachFilterId(coach.id)}
-                    aria-pressed={coachFilterId === coach.id}
-                    className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                      coachFilterId === coach.id
-                        ? 'bg-[#00A8FF] text-[#04070D]'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    {coach.name} ({count})
-                  </button>
-                );
-              })}
-            </div>
-            <span className="text-xs text-slate-400 flex items-center gap-1.5">
-              <UserPlus className="w-3.5 h-3.5 text-[#00A8FF]" />
-              Solo ves tus rutinas exclusivas y las del club
-            </span>
-          </div>
-
-          {/* Coach Inbox Cards featuring uniformed FitnessDreams portraits */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {visibleCoachRoutines.map((routine) => {
-              const isExclusive = Boolean(routine.targetMemberId && routine.targetMemberId !== 'all');
-              const cardioMachine = routine.cardioBlock
-                ? getMachineByCode(routine.cardioBlock.machineCode)
-                : undefined;
-
-              return (
-                <article
-                  key={routine.id}
-                  className={`rounded-2xl bg-[#0D121B] border p-5 sm:p-6 flex flex-col justify-between gap-5 ${
-                    isExclusive ? 'border-[#00A8FF]/55' : 'border-white/10'
-                  }`}
-                >
-                  <div className="space-y-4">
-                    <div className="flex items-start gap-3.5">
-                      <img
-                        src={routine.coachAvatar}
-                        alt={`Coach ${routine.coachName} uniformado FitnessDreams`}
-                        referrerPolicy="no-referrer"
-                        className="w-16 h-20 rounded-xl object-cover object-top border border-[#00A8FF]/50 shrink-0"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="text-[#33C1FF] font-semibold">
-                            Plan {routine.frequency} · {routine.dayLabel}
-                          </span>
-                          <span className="text-slate-400">{routine.sentAt}</span>
-                        </div>
-                        <h3 className="text-xl sm:text-2xl font-bold text-white tracking-[0.01em] leading-tight mt-1">
-                          {routine.title}
-                        </h3>
-                        <p className="text-xs text-slate-300 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="inline-flex items-center gap-1 text-slate-300">
-                            <UserCheck className="w-3.5 h-3.5 text-[#00A8FF]" />
-                            Coach {routine.coachName}
-                          </span>
-                          <span aria-hidden="true" className="text-slate-600">·</span>
-                          <span className={isExclusive ? 'text-emerald-300 font-semibold' : 'text-slate-400'}>
-                            {isExclusive
-                              ? `Exclusiva para ${routine.targetMemberName ?? profile.name}`
-                              : 'General del club'}
-                          </span>
-                        </p>
-                      </div>
-                    </div>
-
-                    <p className="text-sm text-slate-300 leading-relaxed">
-                      “{routine.coachMessage}”
-                    </p>
-
-                    <div className="divide-y divide-white/8 border-t border-white/8 pt-2">
-                      {routine.exercises.map((item, exIdx) => {
-                        const machine = getMachineByCode(item.machineCode);
-                        const equipLabel = normalizeEquipmentCategory(
-                          item.equipmentType ?? machine?.category ?? 'Máquinas Telju'
-                        );
-                        const isPyramid = item.repScheme === 'piramide';
-                        return (
-                          <div
-                            key={`${item.machineCode}-${exIdx}`}
-                            className="py-2.5 flex items-start justify-between gap-3 text-xs"
-                          >
-                            <div className="min-w-0 space-y-0.5">
-                              <p className="font-semibold text-white">
-                                {item.exerciseName ?? machine?.name ?? item.machineCode}
-                              </p>
-                              <p className="font-mono text-[11px] text-slate-400">
-                                {equipLabel} · {item.muscleGroup ?? machine?.muscleGroup ?? 'Sala'} ·{' '}
-                                {item.suggestedWeightKg > 0 ? `${item.suggestedWeightKg} kg · ` : ''}
-                                Desc. {item.restSeconds}s
-                              </p>
-                              {isPyramid && item.pyramidSets && item.pyramidSets.length > 0 && (
-                                <p className="font-mono text-[11px] text-[#33C1FF]">
-                                  Pirámide: {formatPyramidSummary(item.pyramidSets)}
-                                </p>
-                              )}
-                              {item.intensityLabel && (
-                                <p className="text-[11px] text-amber-300/90">
-                                  Intensidad: {item.intensityLabel}
-                                </p>
-                              )}
-                              {item.note && (
-                                <p className="text-[11px] text-slate-400">{item.note}</p>
-                              )}
-                            </div>
-                            <span className="font-mono tabular-nums text-white font-semibold shrink-0 text-right">
-                              {item.targetSets} × {item.targetReps}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {routine.cardioBlock && routine.cardioBlock.enabled && (
-                      <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/35 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
-                        <div className="min-w-0">
-                          <p className="font-semibold text-emerald-300 flex items-center gap-1.5">
-                            <Activity className="w-3.5 h-3.5 shrink-0" />
-                            Cardio incluido · {cardioMachine?.name ?? routine.cardioBlock.machineName}
-                          </p>
-                          <p className="text-[11px] text-slate-300 mt-0.5">
-                            {routine.cardioBlock.intensityLabel}
-                            {routine.cardioBlock.note ? ` · ${routine.cardioBlock.note}` : ''}
-                          </p>
-                        </div>
-                        <span className="font-mono tabular-nums font-bold text-emerald-300 shrink-0">
-                          {routine.cardioBlock.durationMin} min
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  <button
                     type="button"
                     onClick={() => {
-                      onLoadCoachRoutine(routine);
-                      setSubtab('activo');
-                      showToast(`Rutina "${routine.title}" cargada en tu Entreno Activo.`);
+                      onSelectCoach(coach.id);
+                      setSelectedCoachWindowOpen(true);
                     }}
-                    className="w-full min-h-[46px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <Play className="w-4 h-4 fill-current" />
-                    Cargar y entrenar ahora
-                  </button>
-                </article>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* SUBTAB 3: CHAT & AUDIO NOTES WITH COACHES (JAVI BUSTA & JOEL) */}
-      {subtab === 'mensajes' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left 4 cols: Choose Coach to message or send voice audio */}
-          <div className="lg:col-span-4 rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-4">
-            <div>
-              <p className="text-xs font-medium text-[#33C1FF]">
-                Contacto directo con entrenadores
-              </p>
-              <h2 className="text-xl font-bold text-white mt-0.5">Elige tu Coach</h2>
-              <p className="text-xs text-slate-400 mt-1">
-                Pide tu próxima rutina o consulta cualquier duda por mensaje escrito o nota de voz.
-              </p>
-            </div>
-
-            <div className="space-y-2.5">
-              {COACH_TEAM.map((coach) => {
-                const isSelected = activeCoach.id === coach.id;
-                const count = directMessages.filter(
-                  (m) => m.coachId === coach.id && m.memberId === 'current-user'
-                ).length;
-
-                return (
-                  <button
-                    key={coach.id}
-                    type="button"
-                    onClick={() => onSelectCoach(coach.id)}
-                    aria-pressed={isSelected}
-                    className={`w-full p-3 rounded-xl border text-left flex items-center gap-3 transition-colors cursor-pointer ${
+                    className={`rounded-2xl p-4 border text-left flex items-center gap-4 transition-all cursor-pointer ${
                       isSelected
-                        ? 'bg-[#00A8FF]/14 border-[#00A8FF]'
+                        ? 'bg-[#00A8FF]/14 border-[#00A8FF] ring-1 ring-[#00A8FF]/30'
                         : 'bg-[#06080D] border-white/10 hover:border-white/25'
                     }`}
                   >
@@ -1050,190 +1033,273 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                       src={coach.avatarUrl}
                       alt={`Coach ${coach.name}`}
                       referrerPolicy="no-referrer"
-                      className="w-12 h-14 rounded-lg object-cover object-top border border-[#00A8FF]/50 shrink-0"
+                      className="w-18 h-22 rounded-xl object-cover object-top border-2 border-[#00A8FF] shrink-0"
                     />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-bold text-white truncate">Coach {coach.name}</p>
-                      <p className="text-xs text-slate-400 truncate">{coach.specialty}</p>
-                      <p className="text-[11px] font-mono tabular-nums text-[#33C1FF] mt-0.5">
-                        {count} {count === 1 ? 'mensaje' : 'mensajes'}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-lg font-bold text-white leading-tight">{coach.name}</h3>
+                        {isOnDutyNow && (
+                          <span className="text-[11px] font-bold text-emerald-400">
+                            · En horario ahora
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#33C1FF] font-medium">{coach.role}</p>
+                      <p className="text-xs text-slate-400">{coach.specialty}</p>
+                      <p className="text-[11px] font-mono text-slate-300 pt-1">
+                        {count} {count === 1 ? 'rutina recibida' : 'rutinas recibidas'} · Pulsa para hablar
                       </p>
                     </div>
                   </button>
                 );
               })}
             </div>
-            {/* Member Notification Permission Card */}
-            {onRequestNotificationPermission && notificationPermission !== 'unsupported' && (
-              <div className="rounded-xl bg-[#06080D] border border-white/10 p-3.5 space-y-2.5">
-                <div className="flex items-center gap-2">
-                  {notificationPermission === 'granted' ? (
-                    <Bell className="w-4 h-4 text-emerald-400 shrink-0" />
-                  ) : notificationPermission === 'denied' ? (
-                    <BellOff className="w-4 h-4 text-rose-400 shrink-0" />
-                  ) : (
-                    <Bell className="w-4 h-4 text-[#00A8FF] shrink-0" />
-                  )}
-                  <p className="text-xs font-bold text-white">
-                    {notificationPermission === 'granted'
-                      ? 'Notificaciones activadas'
-                      : notificationPermission === 'denied'
-                        ? 'Notificaciones bloqueadas'
-                        : 'Recibe avisos de tu Coach'}
-                  </p>
-                </div>
-                <p className="text-[11px] text-slate-400 leading-relaxed">
-                  {notificationPermission === 'granted'
-                    ? 'Te avisaremos al instante cuando Javi o Joel te respondan o te suban una nueva rutina.'
-                    : notificationPermission === 'denied'
-                      ? 'Activa el permiso de notificaciones en los ajustes de Chrome/Safari para recibir avisos en tu móvil.'
-                      : 'Activa los permisos para que te salte una notificación en cuanto tu Coach te envíe un texto, audio o rutina.'}
-                </p>
-                {notificationPermission === 'granted' ? (
-                  onTestNotification && (
-                    <button
-                      type="button"
-                      onClick={() => void onTestNotification()}
-                      className="w-full min-h-[36px] px-3 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-500/40 text-xs font-semibold text-emerald-200 cursor-pointer"
-                    >
-                      Probar notificación ahora
-                    </button>
-                  )
-                ) : notificationPermission !== 'denied' ? (
-                  <button
-                    type="button"
-                    onClick={() => void onRequestNotificationPermission()}
-                    className="w-full min-h-[38px] px-3 rounded-lg bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold cursor-pointer"
-                  >
-                    Dar permiso de notificaciones
-                  </button>
-                ) : null}
-              </div>
-            )}
           </div>
 
-          {/* Right 8 cols: Bidirectional Text + Voice Audio Thread */}
-          <div className="lg:col-span-8">
-            <CoachMessageThread
-              viewerRole="member"
-              coach={activeCoach}
-              memberId="current-user"
-              memberName={profile.name}
-              memberAvatar={profile.avatarUrl}
-              messages={directMessages}
-              onSendMessage={onSendDirectMessage}
-              isCloudConnected={Boolean(authUser)}
-              cloudStatusHint={
-                authUser
-                  ? `Conectado como ${authUser.email} · Tus textos y audios llegan al instante a Coach ${activeCoach.name}.`
-                  : 'Conecta tu cuenta de Google para que Coach Javi y Joel reciban tus mensajes y audios en directo.'
-              }
-              onConnectGoogle={onSignInGoogle}
-              notificationPermission={notificationPermission}
-              onRequestNotificationPermission={onRequestNotificationPermission}
-              onTestNotification={onTestNotification}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* SUBTAB 4: COMPLETE CATALOG (MÁQUINAS TELJU + MANCUERNAS + CARDIO + FUNCIONAL) */}
-      {subtab === 'catalogo' && (
-        <div className="space-y-5">
-          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-4">
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar por tipo de entrenamiento">
-              {CATEGORY_FILTERS.map((cat) => {
-                const active = categoryFilter === cat;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setCategoryFilter(cat)}
-                    className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'bg-[#00A8FF] text-[#04070D]'
-                        : 'bg-[#131B28] text-slate-300 hover:text-white border border-white/8'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="search"
-                aria-label="Buscar ejercicio, máquina Telju, mancuerna o cardio"
-                placeholder="Buscar máquina Telju, mancuernas o cardio (ej. Glute-Up, Mancuernas, Cinta, 4SHP...)"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 pl-10 pr-4 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
-              />
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              {MUSCLE_FILTERS.map((group) => {
-                const active = muscleFilter === group;
-                return (
-                  <button
-                    key={group}
-                    type="button"
-                    onClick={() => setMuscleFilter(group)}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'bg-white text-[#06080D] font-bold'
-                        : 'bg-[#06080D] text-slate-400 hover:text-white border border-white/8'
-                    }`}
-                  >
-                    {group}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredMachines.map((machine) => (
-              <div
-                key={machine.code}
-                className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 flex flex-col justify-between gap-4"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs text-slate-400 font-mono">
-                    <span className="text-[#33C1FF]">
-                      {machine.category} · {machine.code}
-                    </span>
-                    <span>{machine.muscleGroup}</span>
+          {/* Dedicated Window Once a Coach is Selected */}
+          {selectedCoachWindowOpen && (
+            <div className="rounded-2xl bg-[#0D121B] border border-[#00A8FF]/40 overflow-hidden">
+              {/* Coach Window Header */}
+              <div className="p-5 bg-[#06080D] border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                  <img
+                    src={activeCoach.avatarUrl}
+                    alt={`Coach ${activeCoach.name}`}
+                    referrerPolicy="no-referrer"
+                    className="w-12 h-14 rounded-xl object-cover object-top border border-[#00A8FF]"
+                  />
+                  <div>
+                    <p className="text-xs font-semibold text-[#33C1FF]">
+                      Ventana directa con tu Coach
+                    </p>
+                    <h3 className="text-xl font-bold text-white">Coach {activeCoach.name}</h3>
                   </div>
-                  <h3 className="text-lg font-bold text-white leading-snug">{machine.name}</h3>
-                  <p className="text-xs text-slate-400">
-                    {machine.line}
-                    {machine.maxLoad ? ` · ${machine.maxLoad}` : ''}
-                  </p>
-                  <p className="text-xs text-slate-300 leading-relaxed pt-1">{machine.tip}</p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onAddMachine(machine);
-                    setSubtab('activo');
-                    showToast(`${machine.name} añadida a tu sesión.`);
-                  }}
-                  className="w-full min-h-[42px] rounded-xl bg-[#131B28] hover:bg-[#00A8FF] hover:text-[#04070D] text-slate-200 border border-white/10 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                <div
+                  className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0D121B] border border-white/10 self-start"
+                  role="tablist"
+                  aria-label="Opciones con el Coach seleccionado"
                 >
-                  {machine.trackingMode === 'cardio' ? (
-                    <Activity className="w-3.5 h-3.5" />
-                  ) : (
-                    <Dumbbell className="w-3.5 h-3.5" />
-                  )}
-                  Añadir al entreno
-                </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={coachWindowTab === 'rutinas'}
+                    onClick={() => setCoachWindowTab('rutinas')}
+                    className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      coachWindowTab === 'rutinas'
+                        ? 'bg-[#00A8FF] text-[#04070D]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Todas las rutinas ({coachRoutines.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={coachWindowTab === 'chat'}
+                    onClick={() => setCoachWindowTab('chat')}
+                    className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      coachWindowTab === 'chat'
+                        ? 'bg-[#00A8FF] text-[#04070D]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Chat texto / audio
+                  </button>
+                </div>
               </div>
-            ))}
-          </div>
+
+              <div className="p-5 space-y-5">
+                {/* Quick Request Routine Before Arriving */}
+                <form
+                  onSubmit={(e) => void handleSendRoutineRequest(e)}
+                  className="rounded-xl bg-[#06080D] border border-[#00A8FF]/30 p-4 space-y-3"
+                >
+                  <p className="text-xs font-bold text-[#33C1FF] flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4" />
+                    Pedir rutina personal a {activeCoach.name.split(' ')[0]} para cuando llegues
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                    <select
+                      aria-label="Grupo o enfoque de rutina"
+                      value={routineRequestFocus}
+                      onChange={(e) => setRoutineRequestFocus(e.target.value)}
+                      className="sm:col-span-5 min-h-[42px] rounded-xl bg-[#0D121B] border border-white/12 px-3 text-xs text-white focus:outline-none focus:border-[#00A8FF]"
+                    >
+                      <option value="Tren Superior · Telju">Tren Superior · Máquinas Telju</option>
+                      <option value="Glúteo y Pierna · Telju">Glúteo y Pierna · Telju</option>
+                      <option value="Full Body 45 min">Full Body 45 min</option>
+                      <option value="Pecho, Hombro y Tríceps">Pecho, Hombro y Tríceps</option>
+                      <option value="Espalda y Bíceps">Espalda y Bíceps</option>
+                      <option value="Cardio + Core">Cardio + Core</option>
+                    </select>
+                    <select
+                      aria-label="Cuándo llegas al gimnasio"
+                      value={routineRequestArrival}
+                      onChange={(e) => setRoutineRequestArrival(e.target.value)}
+                      className="sm:col-span-4 min-h-[42px] rounded-xl bg-[#0D121B] border border-white/12 px-3 text-xs text-white focus:outline-none focus:border-[#00A8FF]"
+                    >
+                      <option value="en 15 minutos">Llego en 15 min</option>
+                      <option value="en 30 minutos">Llego en 30 min</option>
+                      <option value="en 1 hora">Llego en 1 hora</option>
+                      <option value="esta tarde">Voy esta tarde</option>
+                      <option value="mañana por la mañana">Voy mañana</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={sendingRequest}
+                      className="sm:col-span-3 min-h-[42px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-50 text-[#04070D] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Pedir rutina
+                    </button>
+                  </div>
+                  {routineRequestSent && (
+                    <p role="status" className="text-xs font-semibold text-emerald-300">
+                      {routineRequestSent}
+                    </p>
+                  )}
+                </form>
+
+                {/* Tab A: Direct Chat & Voice Audio with Selected Coach */}
+                {coachWindowTab === 'chat' && (
+                  <CoachMessageThread
+                    viewerRole="member"
+                    coach={activeCoach}
+                    memberId="current-user"
+                    memberName={profile.name}
+                    memberAvatar={profile.avatarUrl}
+                    messages={directMessages}
+                    onSendMessage={onSendDirectMessage}
+                    isCloudConnected={Boolean(authUser)}
+                    onConnectGoogle={onSignInGoogle}
+                    notificationPermission={notificationPermission}
+                    onRequestNotificationPermission={onRequestNotificationPermission}
+                    onTestNotification={onTestNotification}
+                  />
+                )}
+
+                {/* Tab B: All Routines Received */}
+                {coachWindowTab === 'rutinas' && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-slate-400">
+                        Mostrando tus rutinas ({selectedCoachRoutines.length} de {activeCoach.name} ·{' '}
+                        {coachRoutines.length} totales)
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {coachRoutines.map((routine) => {
+                        const isExclusive = Boolean(
+                          routine.targetMemberId && routine.targetMemberId !== 'all'
+                        );
+                        const cardioMachine = routine.cardioBlock
+                          ? getMachineByCode(routine.cardioBlock.machineCode)
+                          : undefined;
+
+                        return (
+                          <article
+                            key={routine.id}
+                            className={`rounded-2xl bg-[#06080D] border p-5 flex flex-col justify-between gap-4 ${
+                              isExclusive ? 'border-[#00A8FF]/55' : 'border-white/10'
+                            }`}
+                          >
+                            <div className="space-y-3">
+                              <div className="flex items-start gap-3">
+                                <img
+                                  src={routine.coachAvatar}
+                                  alt={`Coach ${routine.coachName}`}
+                                  referrerPolicy="no-referrer"
+                                  className="w-12 h-14 rounded-xl object-cover object-top border border-[#00A8FF]/45 shrink-0"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs text-[#33C1FF] font-semibold">
+                                    {routine.frequency} · {routine.sentAt}
+                                  </p>
+                                  <h4 className="text-lg font-bold text-white leading-tight mt-0.5">
+                                    {routine.title}
+                                  </h4>
+                                  <p className="text-xs text-slate-400 mt-0.5 flex items-center gap-1.5">
+                                    <UserCheck className="w-3.5 h-3.5 text-[#00A8FF]" />
+                                    Coach {routine.coachName}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <p className="text-xs text-slate-300 leading-relaxed">
+                                “{routine.coachMessage}”
+                              </p>
+
+                              <div className="divide-y divide-white/8 border-t border-white/8 pt-2">
+                                {routine.exercises.map((item, exIdx) => {
+                                  const machine = getMachineByCode(item.machineCode);
+                                  const equipLabel = normalizeEquipmentCategory(
+                                    item.equipmentType ?? machine?.category ?? 'Máquinas Telju'
+                                  );
+                                  const isPyramid = item.repScheme === 'piramide';
+                                  return (
+                                    <div
+                                      key={`${item.machineCode}-${exIdx}`}
+                                      className="py-2 flex items-start justify-between gap-3 text-xs"
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="font-semibold text-white">
+                                          {item.exerciseName ?? machine?.name ?? item.machineCode}
+                                        </p>
+                                        <p className="font-mono text-[11px] text-slate-400">
+                                          {equipLabel} · {item.suggestedWeightKg > 0 ? `${item.suggestedWeightKg} kg · ` : ''}
+                                          Desc. {item.restSeconds}s
+                                        </p>
+                                        {isPyramid && item.pyramidSets && item.pyramidSets.length > 0 && (
+                                          <p className="font-mono text-[11px] text-[#33C1FF]">
+                                            Pirámide: {formatPyramidSummary(item.pyramidSets)}
+                                          </p>
+                                        )}
+                                      </div>
+                                      <span className="font-mono tabular-nums text-white font-semibold shrink-0">
+                                        {item.targetSets} × {item.targetReps}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              {routine.cardioBlock && routine.cardioBlock.enabled && (
+                                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/35 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                                  <span className="font-semibold text-emerald-300 flex items-center gap-1.5">
+                                    <Activity className="w-3.5 h-3.5 shrink-0" />
+                                    {cardioMachine?.name ?? routine.cardioBlock.machineName}
+                                  </span>
+                                  <span className="font-mono text-emerald-200 font-bold">
+                                    {routine.cardioBlock.durationMin} min
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onLoadCoachRoutine(routine);
+                                setMode('libre');
+                                showToast(`Rutina «${routine.title}» cargada en tu sesión.`);
+                              }}
+                              className="w-full min-h-[44px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                            >
+                              <Play className="w-4 h-4 fill-current" />
+                              Cargar rutina y entrenar
+                            </button>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

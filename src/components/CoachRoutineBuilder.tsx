@@ -99,9 +99,10 @@ interface CoachRoutineBuilderProps {
   }) => Promise<{ savedToCloud: boolean; member: LiveGymMember }>;
   onRefreshLiveMembers?: () => Promise<{ count: number; error?: string }>;
   isRefreshingMembers?: boolean;
-  onPreviewRoutinesInMemberView: () => void;
+  onPreviewRoutinesInMemberView?: () => void;
   onOpenPresentationKit: (tab: PresentationKitTab) => void;
   isStandaloneCoachPortal?: boolean;
+  lockedCoachId?: 'coach-javi' | 'coach-joel' | null;
 }
 
 const CARDIO_MACHINES = TELJU_MACHINES.filter((m) => m.trackingMode === 'cardio');
@@ -147,6 +148,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
   onPreviewRoutinesInMemberView,
   onOpenPresentationKit,
   isStandaloneCoachPortal = false,
+  lockedCoachId = null,
 }) => {
   const [portalSection, setPortalSection] = useState<'rutinas' | 'chat'>('rutinas');
 
@@ -338,7 +340,9 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
   // Feedback, links panel & history filter
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
-  const [showLinksDrawer, setShowLinksDrawer] = useState<boolean>(isStandaloneCoachPortal);
+  const [showLinksDrawer, setShowLinksDrawer] = useState<boolean>(
+    isStandaloneCoachPortal && !lockedCoachId
+  );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [historyFilter, setHistoryFilter] = useState<'todos' | 'seleccionado'>('todos');
 
@@ -617,19 +621,38 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* UNMISTAKABLE APP IDENTITY BANNER: DEDICATED COACH APP (AMBER / GOLD) */}
+      <div className="rounded-2xl bg-gradient-to-r from-amber-500/20 via-amber-500/10 to-[#0D121B] border-2 border-amber-500/55 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <span className="w-3 h-3 rounded-full bg-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.8)] shrink-0" />
+          <p className="text-xs sm:text-sm font-black uppercase tracking-wider text-amber-200">
+            {lockedCoachId
+              ? `APP COACH ${activeCoach.name.toUpperCase()} · FITNESSDREAMS`
+              : 'PORTAL COACHES · JAVI BUSTA & JOEL'}
+          </p>
+        </div>
+        <p className="text-xs font-medium text-amber-100/80">
+          {lockedCoachId
+            ? `App personal de ${activeCoach.name} · Rutinas, chat con socios y avisos en directo`
+            : 'Entorno exclusivo de entrenadores · Rutinas, chat y verificación de marcas'}
+        </p>
+      </div>
+
       {/* TOP BAR: COACH IDENTITY, DEDICATED COACH LINKS, CLOUD SYNC & TUTORIAL GUIDES */}
-      <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-4 sm:p-6 space-y-4">
+      <div className="rounded-2xl bg-[#0D121B] border border-amber-500/35 p-4 sm:p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5">
             <img
               src={activeCoach.avatarUrl}
               alt={`Coach ${activeCoach.name}`}
               referrerPolicy="no-referrer"
-              className="w-14 h-16 rounded-xl object-cover object-top border-2 border-[#00A8FF] shrink-0"
+              className="w-14 h-16 rounded-xl object-cover object-top border-2 border-amber-400 shrink-0"
             />
             <div className="min-w-0">
-              <p className="text-xs font-semibold text-[#33C1FF]">
-                Portal Exclusivo de Entrenadores · Acceso total para todos los coaches
+              <p className="text-xs font-semibold text-amber-300">
+                {lockedCoachId
+                  ? `App Independiente · Coach ${activeCoach.name}`
+                  : 'Portal Exclusivo de Entrenadores · Acceso total para todos los coaches'}
               </p>
               <h2 className="text-2xl sm:text-3xl font-bold text-white leading-tight mt-0.5">
                 Constructor de Rutinas · Coach {activeCoach.name}
@@ -641,48 +664,50 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
             </div>
           </div>
 
-          {/* Coach Switcher (ALL Coaches have full access) */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#06080D] border border-white/10"
-              role="group"
-              aria-label="Seleccionar coach activo"
-            >
-              {COACH_TEAM.map((coach) => {
-                const isSelected = activeCoach.id === coach.id;
-                return (
-                  <button
-                    key={coach.id}
-                    type="button"
-                    onClick={() => onSelectCoach(coach.id)}
-                    aria-pressed={isSelected}
-                    className={`min-h-[40px] pl-1.5 pr-3 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
-                      isSelected
-                        ? 'bg-[#00A8FF] text-[#04070D]'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <img
-                      src={coach.avatarUrl}
-                      alt={coach.name}
-                      referrerPolicy="no-referrer"
-                      className="w-6 h-6 rounded-md object-cover object-top shrink-0"
-                    />
-                    <span>{coach.name}</span>
-                  </button>
-                );
-              })}
-            </div>
+          {/* Coach Switcher ONLY when not locked to an individual coach app */}
+          {!lockedCoachId && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#06080D] border border-amber-500/30"
+                role="group"
+                aria-label="Seleccionar coach activo"
+              >
+                {COACH_TEAM.map((coach) => {
+                  const isSelected = activeCoach.id === coach.id;
+                  return (
+                    <button
+                      key={coach.id}
+                      type="button"
+                      onClick={() => onSelectCoach(coach.id)}
+                      aria-pressed={isSelected}
+                      className={`min-h-[40px] pl-1.5 pr-3 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+                        isSelected
+                          ? 'bg-amber-400 text-[#04070D]'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <img
+                        src={coach.avatarUrl}
+                        alt={coach.name}
+                        referrerPolicy="no-referrer"
+                        className="w-6 h-6 rounded-md object-cover object-top shrink-0"
+                      />
+                      <span>{coach.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
-            <button
-              type="button"
-              onClick={() => setShowLinksDrawer((v) => !v)}
-              className="min-h-[42px] px-3.5 rounded-xl bg-[#06080D] hover:border-[#00A8FF] border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Link2 className="w-4 h-4 text-[#00A8FF]" />
-              <span>{showLinksDrawer ? 'Ocultar Enlaces' : 'Enlaces Coaches'}</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setShowLinksDrawer((v) => !v)}
+                className="min-h-[42px] px-3.5 rounded-xl bg-[#06080D] hover:border-amber-400 border border-amber-500/35 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Link2 className="w-4 h-4 text-amber-400" />
+                <span>{showLinksDrawer ? 'Ocultar Enlaces' : 'Enlaces Coaches'}</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Cloud Sync Bar + Direct Tutorial PDF & Enceladus Mobile Video Triggers */}
@@ -802,7 +827,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
         </div>
 
         {/* Collapsible Dedicated Coach URLs Panel */}
-        {showLinksDrawer && (
+        {showLinksDrawer && !lockedCoachId && (
           <div className="rounded-xl bg-[#06080D] border border-[#00A8FF]/30 p-4 space-y-3">
             <div>
               <h3 className="text-sm font-bold text-white">
@@ -1740,14 +1765,16 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 className="rounded-xl bg-[#00A8FF]/16 border border-[#00A8FF]/50 px-3.5 py-3 text-xs text-white space-y-2"
               >
                 <p className="font-semibold">{formSuccess}</p>
-                <button
-                  type="button"
-                  onClick={onPreviewRoutinesInMemberView}
-                  className="inline-flex items-center gap-1.5 text-[#33C1FF] font-bold hover:underline cursor-pointer"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  Comprobar cómo la ve el socio en Entreno
-                </button>
+                {onPreviewRoutinesInMemberView && !lockedCoachId && (
+                  <button
+                    type="button"
+                    onClick={onPreviewRoutinesInMemberView}
+                    className="inline-flex items-center gap-1.5 text-[#33C1FF] font-bold hover:underline cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    Comprobar cómo la ve el socio en Entreno
+                  </button>
+                )}
               </div>
             )}
 

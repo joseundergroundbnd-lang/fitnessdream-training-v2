@@ -3,9 +3,6 @@ import {
   ArrowRight,
   Camera,
   Check,
-  FileText,
-  PlayCircle,
-  QrCode,
   ShieldCheck,
   Upload,
   UserCheck,
@@ -14,7 +11,6 @@ import {
 import { BULL_AVATAR_URL, CHALLENGE_PEDESTAL_IMG, TELJU_LOGO_URL } from '../data/seedData';
 import type { MemberProfile } from '../types/gym';
 import { BrandLogo } from './BrandLogo';
-import type { PresentationKitTab } from './PresentationKitModal';
 import { PWAInstallButton } from './PWAInstallPrompt';
 
 import type { User } from 'firebase/auth';
@@ -26,16 +22,13 @@ interface RegistrationViewProps {
   onSignOutGoogle?: () => Promise<void>;
   onCompleteRegistration: (data: {
     name: string;
+    alias: string;
     email: string;
     phone: string;
     goal: string;
-    tier: 'Socio Fundador' | 'Socio Club';
     avatarUrl: string;
   }) => void | Promise<void>;
   onQuickDemoEnter: () => void;
-  onEnterOwnerPanel?: () => void;
-  onOpenTurnstileScanner?: () => void;
-  onOpenPresentationKit?: (tab: PresentationKitTab) => void;
 }
 
 const GOALS = [
@@ -52,15 +45,12 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
   onSignOutGoogle,
   onCompleteRegistration,
   onQuickDemoEnter,
-  onEnterOwnerPanel,
-  onOpenTurnstileScanner,
-  onOpenPresentationKit,
 }) => {
   const [name, setName] = useState(initialProfile.isRegistered ? initialProfile.name : '');
+  const [alias, setAlias] = useState(initialProfile.isRegistered ? initialProfile.alias : '');
   const [email, setEmail] = useState(initialProfile.isRegistered ? initialProfile.email : '');
   const [phone, setPhone] = useState(initialProfile.isRegistered ? initialProfile.phone : '');
   const [goal, setGoal] = useState(GOALS[0]);
-  const [tier, setTier] = useState<'Socio Fundador' | 'Socio Club'>('Socio Fundador');
   const [avatarUrl, setAvatarUrl] = useState<string>(BULL_AVATAR_URL);
   const [formError, setFormError] = useState<string | null>(null);
   const [heroVideoVoice, setHeroVideoVoice] = useState<'Enceladus' | 'Erinome'>('Enceladus');
@@ -165,10 +155,10 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
     stopCamera();
     onCompleteRegistration({
       name: name.trim(),
+      alias: alias.trim() || name.trim().split(' ')[0] || 'Socio',
       email: email.trim(),
       phone: phone.trim() || '600 000 000',
       goal,
-      tier,
       avatarUrl,
     });
   };
@@ -194,7 +184,7 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                 <p className="text-xs font-medium text-[#33C1FF]">
                   FitnessDreams Benidorm · Acceso de Socios
                 </p>
-                <PWAInstallButton compact />
+                <PWAInstallButton compact appId="socio" />
               </div>
               <h1 className="text-3xl sm:text-5xl font-bold tracking-[0.01em] text-white leading-[1.06] text-balance">
                 Regístrate y guarda cada progreso de tu sueño
@@ -255,35 +245,6 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                   className="w-full max-h-[260px] object-contain bg-black"
                 />
               </div>
-
-              {onOpenPresentationKit && (
-                <div className="flex flex-wrap gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => onOpenPresentationKit('poster')}
-                    className="min-h-[38px] px-3 rounded-lg bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <QrCode className="w-3.5 h-3.5 shrink-0" />
-                    Cartel A3 QR
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenPresentationKit('setup-pdf')}
-                    className="min-h-[38px] px-3 rounded-lg bg-[#0D121B] hover:border-[#00A8FF] border border-[#00A8FF]/45 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-[#33C1FF] shrink-0" />
-                    Guía PC + Lector QR
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenPresentationKit('setup-video')}
-                    className="min-h-[38px] px-3 rounded-lg bg-[#0D121B] hover:border-[#00A8FF] border border-white/15 text-slate-200 hover:text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <PlayCircle className="w-3.5 h-3.5 text-[#00A8FF] shrink-0" />
-                    Vídeo Conexión PC
-                  </button>
-                </div>
-              )}
             </div>
           </div>
 
@@ -337,24 +298,6 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                 >
                   Entrar demo
                 </button>
-                {onEnterOwnerPanel && (
-                  <button
-                    type="button"
-                    onClick={onEnterOwnerPanel}
-                    className="min-h-[38px] px-3 rounded-lg bg-[#00A8FF]/15 hover:bg-[#00A8FF]/25 border border-[#00A8FF]/40 text-xs font-semibold text-[#33C1FF] transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    Panel Dirección
-                  </button>
-                )}
-                {onOpenTurnstileScanner && (
-                  <button
-                    type="button"
-                    onClick={onOpenTurnstileScanner}
-                    className="min-h-[38px] px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-300 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    Lector QR
-                  </button>
-                )}
               </div>
             </div>
 
@@ -512,7 +455,7 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="sm:col-span-2">
+              <div>
                 <label htmlFor="reg-name" className="block text-xs text-slate-400 mb-1.5">
                   Nombre y apellidos
                 </label>
@@ -523,6 +466,21 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="reg-alias" className="block text-xs text-[#33C1FF] font-semibold mb-1.5">
+                  Alias público (Rankings y Gym Bro)
+                </label>
+                <input
+                  id="reg-alias"
+                  type="text"
+                  maxLength={24}
+                  placeholder="Ej. LauraFit"
+                  value={alias}
+                  onChange={(e) => setAlias(e.target.value)}
+                  className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-[#00A8FF]/45 px-3.5 text-sm font-semibold text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
                 />
               </div>
 
@@ -573,41 +531,11 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
               </div>
             </div>
 
-            {/* Plan selector */}
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setTier('Socio Fundador')}
-                aria-pressed={tier === 'Socio Fundador'}
-                className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                  tier === 'Socio Fundador'
-                    ? 'bg-[#00A8FF]/15 border-[#00A8FF] text-white'
-                    : 'bg-[#06080D] border-white/10 text-slate-400 hover:text-white'
-                }`}
-              >
-                <p className="text-xs font-bold text-[#33C1FF]">Socio Fundador</p>
-                <p className="text-sm font-mono tabular-nums font-bold text-white mt-0.5">
-                  34,90 €/mes
-                </p>
-                <p className="text-[11px] text-slate-400 mt-0.5">-15% Fit Café · Blindada</p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTier('Socio Club')}
-                aria-pressed={tier === 'Socio Club'}
-                className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                  tier === 'Socio Club'
-                    ? 'bg-[#00A8FF]/15 border-[#00A8FF] text-white'
-                    : 'bg-[#06080D] border-white/10 text-slate-400 hover:text-white'
-                }`}
-              >
-                <p className="text-xs font-bold text-slate-200">Socio Club</p>
-                <p className="text-sm font-mono tabular-nums font-bold text-white mt-0.5">
-                  46,90 €/mes
-                </p>
-                <p className="text-[11px] text-slate-400 mt-0.5">Acceso total 06:00–23:00</p>
-              </button>
+            <div className="rounded-xl bg-[#06080D] border border-white/10 px-4 py-3 text-xs text-slate-300">
+              Tu tipo de membresía (<strong className="text-white">Socio Fundador</strong> o{' '}
+              <strong className="text-white">Socio Club</strong>) y tu día de pago se asignan
+              directamente en <strong className="text-[#33C1FF]">Recepción</strong> y aparecerán
+              en tu perfil.
             </div>
 
             <button

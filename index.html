@@ -23,6 +23,83 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icon-pedestal-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icon-pedestal-512.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/icon-pedestal-180.png" />
+    <script>
+      (function () {
+        try {
+          var params = new URLSearchParams(window.location.search || '');
+          var mode = (params.get('mode') || '').trim().toLowerCase();
+          var coach = (params.get('coach') || '').trim().toLowerCase();
+          var cfg = null;
+          if (mode === 'coach-javi' || (mode === 'coach' && coach !== 'joel' && coach !== 'coach-joel')) {
+            cfg = {
+              title: 'Coach Javi · FitnessDreams',
+              shortName: 'Coach Javi',
+              manifest: '/manifest-coach-javi.webmanifest',
+              apple: '/icon-coach-javi-180.png',
+              i192: '/icon-coach-javi-192.png',
+              i512: '/icon-coach-javi-512.png'
+            };
+          } else if (mode === 'coach-joel' || (mode === 'coach' && (coach === 'joel' || coach === 'coach-joel'))) {
+            cfg = {
+              title: 'Coach Joel · FitnessDreams',
+              shortName: 'Coach Joel',
+              manifest: '/manifest-coach-joel.webmanifest',
+              apple: '/icon-coach-joel-180.png',
+              i192: '/icon-coach-joel-192.png',
+              i512: '/icon-coach-joel-512.png'
+            };
+          } else if (mode === 'direccion' || mode === 'lector') {
+            cfg = {
+              title: mode === 'lector' ? 'Lector QR Torno · FitnessDreams' : 'Dirección · FitnessDreams',
+              shortName: 'Dirección',
+              manifest: '/manifest-direccion.webmanifest',
+              apple: '/icon-direccion-180.png',
+              i192: '/icon-direccion-192.png',
+              i512: '/icon-direccion-512.png'
+            };
+          }
+          if (!cfg) return;
+          document.title = cfg.title;
+          var titleMeta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+          if (titleMeta) titleMeta.setAttribute('content', cfg.shortName);
+          var appleIcon = document.querySelector('link[rel="apple-touch-icon"]');
+          if (appleIcon) appleIcon.setAttribute('href', cfg.apple);
+          var icon192 = document.querySelector('link[rel="icon"][sizes="192x192"]');
+          if (icon192) icon192.setAttribute('href', cfg.i192);
+          var icon512 = document.querySelector('link[rel="icon"][sizes="512x512"]');
+          if (icon512) icon512.setAttribute('href', cfg.i512);
+          var syncManifest = function () {
+            var links = document.querySelectorAll('link[rel="manifest"]');
+            if (links.length === 0) {
+              var m = document.createElement('link');
+              m.rel = 'manifest';
+              m.href = cfg.manifest;
+              document.head.appendChild(m);
+            } else {
+              for (var i = 0; i < links.length; i++) {
+                links[i].setAttribute('href', cfg.manifest);
+              }
+            }
+          };
+          syncManifest();
+          if (typeof MutationObserver !== 'undefined') {
+            var obs = new MutationObserver(function () {
+              var links = document.querySelectorAll('link[rel="manifest"]');
+              for (var i = 0; i < links.length; i++) {
+                if (links[i].getAttribute('href') !== cfg.manifest) {
+                  links[i].setAttribute('href', cfg.manifest);
+                }
+              }
+            });
+            obs.observe(document.head, { childList: true });
+            window.addEventListener('DOMContentLoaded', function () {
+              syncManifest();
+              obs.disconnect();
+            });
+          }
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />

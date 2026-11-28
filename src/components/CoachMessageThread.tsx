@@ -573,8 +573,10 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Notification Permission Controls for BOTH Member & Coach */}
-          {onRequestNotificationPermission && notificationPermission !== 'unsupported' && (
+          {/* Notification Permission Controls only for Coach view (members stay connected silently) */}
+          {viewerRole === 'coach' &&
+            onRequestNotificationPermission &&
+            notificationPermission !== 'unsupported' && (
             notificationPermission === 'granted' ? (
               <div className="inline-flex items-center gap-1.5">
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300">
