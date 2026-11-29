@@ -82,6 +82,8 @@ test('Every collection in firebase-blueprint.json has an explicit match block in
     'memberSuggestions',
     'classBookings',
     'workoutLogs',
+    'clubConfig',
+    'staffTimeLogs',
   ];
   for (const col of expectedMatches) {
     assert.ok(rulesText.includes(`match /${col}/`), `Missing match block for collection /${col}/`);
@@ -96,11 +98,13 @@ test('Push subscriptions enforce HTTPS endpoints, owner/admin write isolation, a
   assert.match(rulesText, /match \/staffPushSubscriptions\/\{subId\}/);
 });
 
-test('Club announcements & member suggestions enforce validation, non-blanket list rules, and role isolation', () => {
+test('Club announcements & member suggestions enforce validation, media limits, non-blanket list rules, and admin replies', () => {
   assert.match(rulesText, /function isValidClubAnnouncement\(data\)/);
   assert.match(rulesText, /function isValidMemberSuggestion\(data\)/);
   assert.match(rulesText, /existing\(\)\.active == true/);
   assert.match(rulesText, /incoming\(\)\.status == 'nueva'/);
+  assert.match(rulesText, /'adminReply'/);
+  assert.match(rulesText, /'mediaUrl'/);
 });
 
 test('Class bookings and workout logs enforce owner/admin isolation, array bounds, and immutability', () => {
@@ -110,3 +114,13 @@ test('Class bookings and workout logs enforce owner/admin isolation, array bound
   assert.match(rulesText, /match \/workoutLogs\/\{logId\}/);
   assert.match(rulesText, /data\.muscleGroups is list && data\.muscleGroups\.size\(\) >= 1 && data\.muscleGroups\.size\(\) <= 10/);
 });
+
+test('Club operations config & legal staff time logs enforce admin-only writes and immutable clock-in audit trail', () => {
+  assert.match(rulesText, /function isValidClubOperationsConfig\(data\)/);
+  assert.match(rulesText, /function isValidStaffTimeLog\(data\)/);
+  assert.match(rulesText, /match \/clubConfig\/\{configId\}/);
+  assert.match(rulesText, /match \/staffTimeLogs\/\{logId\}/);
+  assert.match(rulesText, /incoming\(\)\.clockInIso == existing\(\)\.clockInIso/);
+  assert.match(rulesText, /data\.tier in \['Normal', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club'\]/);
+});
+

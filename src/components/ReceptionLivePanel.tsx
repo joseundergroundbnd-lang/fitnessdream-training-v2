@@ -2,47 +2,76 @@ import React, { useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
+  ArrowRight,
   Camera,
   Check,
   CheckCircle2,
-  ClipboardCheck,
   Copy,
-  FileText,
   KeyRound,
   LogIn,
   LogOut,
   Mail,
-  PlayCircle,
   Plus,
   QrCode,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Ticket,
   Trash2,
+  UserCheck,
   UserPlus,
   Wifi,
   X,
 } from 'lucide-react';
 import { BOOTSTRAPPED_OWNER_EMAIL, OFFICIAL_GYM_EMAIL } from '../firebase';
-import type { CoachProfile, FeeStatus } from '../types/gym';
+import { COACH_TEAM } from '../data/seedData';
+import type {
+  ActivityPack,
+  ClassDiscipline,
+  ClubOperationsConfig,
+  FeeStatus,
+  GymClassSession,
+  MembershipTier,
+  OnDutyCoachId,
+} from '../types/gym';
 import { buildTurnstileScannerUrl, resolveDirectPublicUrl } from '../utils/pwaUtils';
 import { buildMemberQrPayload } from '../utils/qrPass';
+import {
+  buildClubOperationalAlerts,
+  buildToroActivityPack,
+  computeNextMemberNumber,
+  formatMembershipDisplay,
+  formatSequentialMemberCode,
+  getOnDutyCoachDisplayLabel,
+  MEMBERSHIP_PLAN_CATALOG,
+  TORO_PACK_CATALOG,
+} from '../utils/direccionLogic';
 import {
   getStaffRoleLabel,
   type AuthorizedStaffRecord,
   type AuthorizedStaffRole,
 } from '../utils/staffAuth';
 import type { LiveAccessLog, LiveGymMember } from '../services/liveGymService';
-import type { PresentationKitTab } from './PresentationKitModal';
 import { RealQrCode } from './RealQrCode';
 
+export interface WalkInMemberCreateInput {
+  name: string;
+  alias?: string;
+  phone: string;
+  email?: string;
+  tier: MembershipTier;
+  feeStatus: FeeStatus;
+  billingDay?: number;
+  assignedCoach: string;
+  activityPacks?: ActivityPack[];
+  memberNumber?: number;
+}
+
 interface ReceptionLivePanelProps {
-  activeCoach: CoachProfile;
   authUser: User | null;
   isLiveAdmin: boolean;
   isSigningIn: boolean;
-  primaryGymEmail: string;
   authorizedStaff: AuthorizedStaffRecord[];
   onAddAuthorizedStaff: (input: {
     email: string;
@@ -55,73 +84,23 @@ interface ReceptionLivePanelProps {
   liveMembers: LiveGymMember[];
   localDemoMembers: LiveGymMember[];
   liveAccessLogs: LiveAccessLog[];
-  onToggleMemberFee: (memberId: string, nextStatus: FeeStatus) => Promise<void>;
-  onUpdateMemberReceptionSettings?: (
-    memberId: string,
-    updates: {
-      tier?: 'Socio Fundador' | 'Socio Club';
-      billingDay?: number;
-      loyaltyPoints?: number;
-    }
-  ) => Promise<void>;
-  onCreateWalkInMember: (input: {
-    name: string;
-    phone: string;
-    email?: string;
-    tier: 'Socio Fundador' | 'Socio Club';
-    feeStatus: FeeStatus;
-    assignedCoach: string;
-  }) => Promise<{ savedToCloud: boolean; member: LiveGymMember }>;
+  classes: GymClassSession[];
+  atRiskMembersCount: number;
+  clubOperationsConfig: ClubOperationsConfig;
+  onSelectOnDutyCoach: (onDutyCoachId: OnDutyCoachId, shiftNote?: string) => Promise<void> | void;
+  onCreateWalkInMember: (
+    input: WalkInMemberCreateInput
+  ) => Promise<{ savedToCloud: boolean; member: LiveGymMember }>;
   onRefreshLiveMembers?: () => Promise<{ count: number; error?: string }>;
   isRefreshingMembers?: boolean;
   onOpenTurnstileScanner: () => void;
-  onOpenPresentationKit?: (tab: PresentationKitTab) => void;
+  onNavigateTab: (tab: 'usuarios' | 'estadisticas' | 'fichajes') => void;
 }
 
-const PILOT_STEPS = [
-  {
-    id: 'step-1',
-    title: '1. Inicia sesión con Google en el ordenador de recepción',
-    detail: `Puedes entrar con ${OFFICIAL_GYM_EMAIL} o con ${BOOTSTRAPPED_OWNER_EMAIL}: ambas comparten la misma base de datos real en la nube.`,
-  },
-  {
-    id: 'step-2',
-    title: '2. Convierte un móvil secundario en Lector QR del Torno',
-    detail:
-      'Escanea el QR de "Abrir Lector QR" de abajo con el móvil que dejarás en recepción, inicia sesión con la misma cuenta de Google y activa la cámara frontal.',
-  },
-  {
-    id: 'step-3',
-    title: '3. Pasa el enlace de la app a tus primeros clientes de prueba',
-    detail:
-      'Cada cliente entra con Google desde su móvil, rellena su perfil con foto y obtiene su Pase QR personal y real en 30 segundos.',
-  },
-  {
-    id: 'step-4',
-    title: '4. Prueba la luz VERDE (Cuota al día)',
-    detail:
-      'Acerca el Pase QR del móvil del cliente al móvil lector -> debe sonar el pitido verde, mostrar "ACCESO PERMITIDO" y aparecer la entrada aquí al instante.',
-  },
-  {
-    id: 'step-5',
-    title: '5. Prueba la alarma ROJA (Cuota pendiente)',
-    detail:
-      'Pulsa "Marcar pendiente" en ese cliente desde este ordenador -> vuelve a pasar su QR por el móvil lector -> debe saltar la alarma roja y bloquear el acceso.',
-  },
-  {
-    id: 'step-6',
-    title: '6. Valida rutinas, chat/audios y recoge feedback real',
-    detail:
-      'Envía una rutina desde "Enviar Rutina" y un mensaje/audio desde "Mensajes y Audios", y apunta qué les encanta o qué quieren mejorar antes de abrir.',
-  },
-];
-
 export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
-  activeCoach,
   authUser,
   isLiveAdmin,
   isSigningIn,
-  primaryGymEmail,
   authorizedStaff,
   onAddAuthorizedStaff,
   onRemoveAuthorizedStaff,
@@ -130,36 +109,67 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   liveMembers,
   localDemoMembers,
   liveAccessLogs,
-  onToggleMemberFee,
-  onUpdateMemberReceptionSettings,
+  classes,
+  atRiskMembersCount,
+  clubOperationsConfig,
+  onSelectOnDutyCoach,
   onCreateWalkInMember,
   onRefreshLiveMembers,
   isRefreshingMembers = false,
   onOpenTurnstileScanner,
-  onOpenPresentationKit,
+  onNavigateTab,
 }) => {
-  const [newName, setNewName] = useState('');
-  const [newPhone, setNewPhone] = useState('');
-  const [newEmail, setNewEmail] = useState('');
-  const [newTier, setNewTier] = useState<'Socio Fundador' | 'Socio Club'>('Socio Fundador');
-  const [newFeeStatus, setNewFeeStatus] = useState<FeeStatus>('al-dia');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [alias, setAlias] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [selectedTier, setSelectedTier] = useState<'Normal' | 'Premium' | 'Solo Bonos'>('Premium');
+  const [billingDay, setBillingDay] = useState<number>(5);
+  const [feeStatus, setFeeStatus] = useState<FeeStatus>('al-dia');
+  const [selectedPacks, setSelectedPacks] = useState<
+    Record<ClassDiscipline, { enabled: boolean; count: number }>
+  >({
+    'Jiu-Jitsu': { enabled: false, count: 8 },
+    Boxeo: { enabled: false, count: 8 },
+    'Jumping Fitness': { enabled: false, count: 8 },
+  });
+
   const [creating, setCreating] = useState(false);
-  const [formNotice, setFormNotice] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(
-    null
-  );
+  const [formNotice, setFormNotice] = useState<{
+    tone: 'ok' | 'warn' | 'err';
+    text: string;
+    createdMember?: LiveGymMember;
+  } | null>(null);
+
+  const [shiftNoteDraft, setShiftNoteDraft] = useState(clubOperationsConfig.shiftNote ?? '');
+  const [coachSwitchNotice, setCoachSwitchNotice] = useState<string | null>(null);
+
   const [copiedKey, setCopiedKey] = useState<'scanner' | 'client' | null>(null);
   const [previewQrMember, setPreviewQrMember] = useState<LiveGymMember | null>(null);
-  const [checkedSteps, setCheckedSteps] = useState<Record<string, boolean>>({});
-  const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
+  const [showStaffAccounts, setShowStaffAccounts] = useState(false);
 
-  // Authorized Gym & Coach Google Account Manager state
   const [staffEmailInput, setStaffEmailInput] = useState('');
   const [staffLabelInput, setStaffLabelInput] = useState('');
   const [staffRoleInput, setStaffRoleInput] = useState<AuthorizedStaffRole>('gym-main');
   const [savingStaff, setSavingStaff] = useState(false);
   const [staffNotice, setStaffNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
-  const displayedMembers = isLiveAdmin ? liveMembers : localDemoMembers;
+  const displayedMembers = isLiveAdmin && liveMembers.length > 0 ? liveMembers : localDemoMembers;
+
+  const nextMemberNumber = useMemo(
+    () =>
+      computeNextMemberNumber(
+        [...liveMembers, ...localDemoMembers],
+        clubOperationsConfig.nextMemberNumber
+      ),
+    [clubOperationsConfig.nextMemberNumber, liveMembers, localDemoMembers]
+  );
+
+  const nextMemberCode = useMemo(
+    () => formatSequentialMemberCode(nextMemberNumber),
+    [nextMemberNumber]
+  );
 
   const clientAppUrl = useMemo(() => {
     if (typeof window === 'undefined') return resolveDirectPublicUrl();
@@ -168,9 +178,20 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
 
   const scannerUrl = useMemo(() => buildTurnstileScannerUrl(clientAppUrl), [clientAppUrl]);
 
-  const paidCount = displayedMembers.filter((m) => m.feeStatus === 'al-dia').length;
-  const overdueCount = displayedMembers.filter((m) => m.feeStatus === 'pendiente').length;
-  const completedStepsCount = Object.values(checkedSteps).filter(Boolean).length;
+  const pendingFeesCount = useMemo(
+    () => displayedMembers.filter((m) => m.feeStatus === 'pendiente').length,
+    [displayedMembers]
+  );
+
+  const operationalAlerts = useMemo(
+    () =>
+      buildClubOperationalAlerts({
+        atRiskMembersCount,
+        pendingFeesCount,
+        classes,
+      }),
+    [atRiskMembersCount, classes, pendingFeesCount]
+  );
 
   const handleCopy = async (text: string, key: 'scanner' | 'client') => {
     try {
@@ -178,54 +199,84 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey(null), 2200);
     } catch {
-      // Fallback ignored
+      // Clipboard fallback ignored
     }
   };
 
-  const handleAddWalkIn = async (e: React.FormEvent) => {
+  const handleCoachDutyChange = async (coachId: OnDutyCoachId) => {
+    await onSelectOnDutyCoach(coachId, shiftNoteDraft.trim() || undefined);
+    setCoachSwitchNotice(
+      `Turno actualizado: ${getOnDutyCoachDisplayLabel(coachId)}. Los socios ya lo ven en su app.`
+    );
+    window.setTimeout(() => setCoachSwitchNotice(null), 3800);
+  };
+
+  const handleAddMemberSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) {
+    const fullName = `${firstName.trim()} ${lastName.trim()}`.trim();
+    if (!firstName.trim()) {
       setFormNotice({
         tone: 'err',
-        text: 'Escribe al menos el nombre del socio para darlo de alta.',
+        text: 'Introduce al menos el nombre del nuevo socio para registrar el alta.',
       });
       return;
     }
+
+    const activePacks: ActivityPack[] = (
+      Object.entries(selectedPacks) as Array<[ClassDiscipline, { enabled: boolean; count: number }]>
+    )
+      .filter(([, cfg]) => cfg.enabled)
+      .map(([discipline, cfg]) => buildToroActivityPack(discipline, cfg.count));
+
+    const assignedCoachName =
+      clubOperationsConfig.onDutyCoachId === 'coach-joel' ? 'Joel' : 'Javi Busta';
+
     setCreating(true);
     setFormNotice(null);
     try {
-      const createdName = newName.trim();
       const result = await onCreateWalkInMember({
-        name: createdName,
-        phone: newPhone.trim() || '600 000 000',
-        email: newEmail.trim(),
-        tier: newTier,
-        feeStatus: newFeeStatus,
-        assignedCoach: activeCoach.name,
+        name: fullName,
+        alias: alias.trim() || undefined,
+        phone: phone.trim() || '600 000 000',
+        email: email.trim() || undefined,
+        tier: selectedTier,
+        feeStatus,
+        billingDay,
+        assignedCoach: assignedCoachName,
+        activityPacks: activePacks,
+        memberNumber: nextMemberNumber,
       });
-      setFormNotice(
-        result.savedToCloud
-          ? {
-              tone: 'ok',
-              text: `Socio «${createdName}» (${result.member.memberCode}) guardado EN LA NUBE (${
-                newFeeStatus === 'al-dia' ? 'Al día' : 'Cuota pendiente'
-              }). Ya aparece automáticamente en la página de Coach Javi y en todos los dispositivos.`,
-            }
-          : {
-              tone: 'warn',
-              text: `Socio «${createdName}» guardado en este ordenador (Modo local). Conecta Google arriba y se subirá automáticamente a la nube para Coach Javi.`,
-            }
-      );
-      setNewName('');
-      setNewPhone('');
-      setNewEmail('');
+
+      setFormNotice({
+        tone: result.savedToCloud ? 'ok' : 'warn',
+        text: result.savedToCloud
+          ? `Alta completada: ${fullName} · Nº Socio ${result.member.memberCode} (${formatMembershipDisplay(
+              selectedTier,
+              0
+            ).planLabel}${
+              activePacks.length > 0 ? ` + ${activePacks.length} bono(s) Toro` : ''
+            }). Sincronizado en la nube con Coaches y Torno QR.`
+          : `Alta guardada localmente: ${fullName} · Nº Socio ${result.member.memberCode}. Conecta Google arriba para sincronizarlo en la nube.`,
+        createdMember: result.member,
+      });
+
+      setFirstName('');
+      setLastName('');
+      setAlias('');
+      setEmail('');
+      setPhone('');
+      setSelectedPacks({
+        'Jiu-Jitsu': { enabled: false, count: 8 },
+        Boxeo: { enabled: false, count: 8 },
+        'Jumping Fitness': { enabled: false, count: 8 },
+      });
     } catch (err) {
       setFormNotice({
         tone: 'err',
         text:
           err instanceof Error
             ? err.message
-            : 'No se pudo guardar el socio en la nube. Revisa tu conexión e inténtalo de nuevo.',
+            : 'No se pudo completar el alta. Revisa tu conexión e inténtalo de nuevo.',
       });
     } finally {
       setCreating(false);
@@ -238,7 +289,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
     if (!staffEmailInput.trim()) {
       setStaffNotice({
         tone: 'err',
-        text: 'Escribe el correo de Google que quieres autorizar (ej. fitnessdream@gmail.com).',
+        text: 'Escribe el correo de Google que quieres autorizar.',
       });
       return;
     }
@@ -246,20 +297,14 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
     try {
       const res = await onAddAuthorizedStaff({
         email: staffEmailInput.trim(),
-        label:
-          staffLabelInput.trim() ||
-          (staffRoleInput === 'gym-main'
-            ? 'Correo oficial Gimnasio FitnessDreams'
-            : staffRoleInput === 'coach'
-              ? 'Coach FitnessDreams'
-              : 'Cuenta autorizada'),
+        label: staffLabelInput.trim() || 'Cuenta autorizada club',
         role: staffRoleInput,
       });
       setStaffNotice({
         tone: 'ok',
         text: res.savedToCloud
-          ? `Cuenta «${res.record.email}» autorizada EN LA NUBE. Desde ahora puede iniciar sesión con Google en el PC de recepción y en el Portal Coaches con acceso total.`
-          : `Cuenta «${res.record.email}» preparada en modo local. Inicia sesión primero con ${BOOTSTRAPPED_OWNER_EMAIL} para activarla en la nube para todos los dispositivos.`,
+          ? `Cuenta «${res.record.email}» autorizada en la nube.`
+          : `Cuenta «${res.record.email}» guardada en modo local.`,
       });
       setStaffEmailInput('');
       setStaffLabelInput('');
@@ -273,93 +318,42 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
     }
   };
 
-  const handleToggleFee = async (member: LiveGymMember) => {
-    const next: FeeStatus = member.feeStatus === 'al-dia' ? 'pendiente' : 'al-dia';
-    setBusyMemberId(member.id);
-    try {
-      await onToggleMemberFee(member.id, next);
-    } finally {
-      setBusyMemberId(null);
-    }
-  };
-
-  const handleReceptionSettingChange = async (
-    member: LiveGymMember,
-    updates: {
-      tier?: 'Socio Fundador' | 'Socio Club';
-      billingDay?: number;
-      loyaltyPoints?: number;
-    }
-  ) => {
-    if (!onUpdateMemberReceptionSettings) return;
-    setBusyMemberId(member.id);
-    try {
-      await onUpdateMemberReceptionSettings(member.id, updates);
-    } finally {
-      setBusyMemberId(null);
-    }
-  };
-
   return (
     <div className="space-y-6">
-      {/* 1. Live Cloud Sync Status Bar (Gym PC <-> Spare Scanner Phone <-> Real Client Phones) */}
+      {/* 1. Live Cloud Sync Status Bar */}
       <div
-        className={`rounded-2xl p-5 border flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+        className={`rounded-2xl p-4 sm:p-5 border flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
           isLiveAdmin
-            ? 'bg-emerald-950/30 border-emerald-500/45'
-            : authUser
-              ? 'bg-amber-950/25 border-amber-500/45'
-              : 'bg-[#0D121B] border-[#00A8FF]/45'
+            ? 'bg-emerald-950/25 border-emerald-500/40'
+            : 'bg-[#0D121B] border-amber-400/45'
         }`}
       >
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <Wifi
-              className={`w-4 h-4 ${
-                isLiveAdmin
-                  ? 'text-emerald-400'
-                  : authUser
-                    ? 'text-amber-400'
-                    : 'text-[#33C1FF]'
-              }`}
+              className={`w-4 h-4 ${isLiveAdmin ? 'text-emerald-400' : 'text-amber-300'}`}
             />
             <span
               className={`text-xs font-bold uppercase tracking-wider ${
-                isLiveAdmin
-                  ? 'text-emerald-300'
-                  : authUser
-                    ? 'text-amber-300'
-                    : 'text-[#33C1FF]'
+                isLiveAdmin ? 'text-emerald-300' : 'text-amber-300'
               }`}
             >
               {isLiveAdmin
-                ? `CONECTADO EN LA NUBE · ${liveMembers.length} socios reales sincronizados`
-                : authUser
-                  ? 'CONECTADO COMO SOCIO (Sin permisos de dirección / coach)'
-                  : 'SIN CONECTAR A GOOGLE · Modo local en este ordenador'}
+                ? `RECEPCIÓN EN LA NUBE · ${liveMembers.length} socios reales sincronizados`
+                : 'MODO LOCAL · Conecta Google para sincronizar con Coaches y Móviles'}
             </span>
           </div>
-          <p className="text-sm text-slate-200 leading-relaxed">
+          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
             {isLiveAdmin ? (
               <>
-                Sesión activa con <strong className="text-white">{authUser?.email}</strong>. Todo
-                alta de cliente, rutina de Coach Javi o cambio de cuota se sincroniza al instante en
-                todos los dispositivos.
-              </>
-            ) : authUser ? (
-              <>
-                Estás conectado como <strong className="text-white">{authUser.email}</strong> (cuenta
-                de socio). Cambia a{' '}
-                <span className="font-mono text-[#33C1FF]">{OFFICIAL_GYM_EMAIL}</span> o{' '}
-                <span className="font-mono text-[#33C1FF]">{BOOTSTRAPPED_OWNER_EMAIL}</span>{' '}
-                (comparten exactamente los mismos socios en la nube).
+                Conectado como <strong className="text-white">{authUser?.email}</strong>. Altas,
+                coach de turno, cuotas, fichajes y puntos de tienda se sincronizan en tiempo real.
               </>
             ) : (
               <>
-                Elige cualquiera de las dos cuentas autorizadas del club (
-                <span className="font-mono text-[#33C1FF]">{OFFICIAL_GYM_EMAIL}</span> o{' '}
-                <span className="font-mono text-[#33C1FF]">{BOOTSTRAPPED_OWNER_EMAIL}</span>):
-                ambas comparten la misma base de datos en tiempo real entre el ordenador, Coach Javi y los móviles.
+                Entra con <span className="font-mono text-amber-300">{OFFICIAL_GYM_EMAIL}</span> o{' '}
+                <span className="font-mono text-amber-300">{BOOTSTRAPPED_OWNER_EMAIL}</span> para
+                compartir socios y turnos en vivo entre PC, Mac, iPhone y Android.
               </>
             )}
           </p>
@@ -367,484 +361,458 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {authUser && isLiveAdmin ? (
-            <button
-              type="button"
-              onClick={() => void onSignOutGoogle()}
-              className="min-h-[42px] px-3.5 rounded-xl bg-[#131B28] hover:bg-white/10 border border-white/15 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              Cambiar cuenta
-            </button>
+            <>
+              {onRefreshLiveMembers && (
+                <button
+                  type="button"
+                  disabled={isRefreshingMembers}
+                  onClick={() => void onRefreshLiveMembers()}
+                  className="min-h-[40px] px-3 rounded-xl bg-[#131B28] hover:border-amber-400 border border-white/15 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 text-amber-300 ${
+                      isRefreshingMembers ? 'animate-spin' : ''
+                    }`}
+                  />
+                  Sincronizar
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void onSignOutGoogle()}
+                className="min-h-[40px] px-3 rounded-xl bg-[#131B28] hover:bg-white/10 border border-white/15 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Cambiar cuenta
+              </button>
+            </>
           ) : (
             <>
               <button
                 type="button"
                 disabled={isSigningIn}
                 onClick={() => void onSignInGoogle(OFFICIAL_GYM_EMAIL)}
-                className="min-h-[42px] px-3.5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-60 text-[#04070D] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-[#04070D] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                <LogIn className="w-4 h-4 shrink-0" />
-                {isSigningIn ? 'Conectando...' : `Entrar: ${OFFICIAL_GYM_EMAIL}`}
+                <LogIn className="w-3.5 h-3.5 shrink-0" />
+                {isSigningIn ? 'Conectando...' : 'Conectar Google Club'}
               </button>
               <button
                 type="button"
                 disabled={isSigningIn}
                 onClick={() => void onSignInGoogle(BOOTSTRAPPED_OWNER_EMAIL)}
-                className="min-h-[42px] px-3.5 rounded-xl bg-[#131B28] hover:border-[#00A8FF] disabled:opacity-60 border border-[#00A8FF]/50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] px-3.5 rounded-xl bg-[#131B28] hover:border-amber-400 disabled:opacity-60 border border-amber-400/40 text-amber-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                <LogIn className="w-4 h-4 text-[#33C1FF] shrink-0" />
-                {isSigningIn ? 'Conectando...' : `Entrar: ${BOOTSTRAPPED_OWNER_EMAIL}`}
+                <LogIn className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                Entrar Propietario
               </button>
             </>
           )}
+
           <button
             type="button"
             onClick={onOpenTurnstileScanner}
-            className="min-h-[42px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#04070D] text-xs font-bold flex items-center gap-2 cursor-pointer"
+            className="min-h-[40px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#04070D] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
             <Camera className="w-4 h-4" />
-            Abrir Lector QR Torno
+            Abrir Lector QR
           </button>
         </div>
       </div>
 
-      {/* 1A. Authorized Gym & Coach Google Emails Manager (Switch from personal email to FitnessDreams gym email anytime) */}
-      <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-4">
+      {/* 2. COACH DE TURNO DISPONIBLE EN SALA (Visible al instante en la App de los Socios) */}
+      <section
+        aria-label="Seleccionar coach disponible en este horario"
+        className="rounded-2xl bg-gradient-to-r from-[#0F1724] via-[#0D121B] to-[#0D121B] border border-amber-400/35 p-5 space-y-4"
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="space-y-0.5">
-            <p className="text-xs font-bold text-[#33C1FF] flex items-center gap-1.5">
-              <KeyRound className="w-3.5 h-3.5" />
-              Cuentas Google del Gimnasio y Coaches Autorizados
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+              <UserCheck className="w-4 h-4" />
+              Coach Disponible en Este Horario · Sincronizado con App Socio
             </p>
-            <h3 className="text-base font-bold text-white">
-              Ambas cuentas del club están activas y comparten los mismos socios en directo
-            </h3>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Tanto <span className="font-mono text-[#33C1FF]">{OFFICIAL_GYM_EMAIL}</span> como{' '}
-              <span className="font-mono text-slate-200">{BOOTSTRAPPED_OWNER_EMAIL}</span> tienen
-              acceso total permanente a la misma base de datos. También puedes añadir aquí el Gmail
-              propio de Javi o Joel si prefieren entrar con su correo personal.
-            </p>
+            <h2 className="text-lg sm:text-xl font-bold text-white mt-0.5">
+              ¿Qué coach está disponible ahora para preparar rutinas?
+            </h2>
           </div>
-          <span className="text-xs font-mono text-emerald-300 shrink-0">
-            {authorizedStaff.length} {authorizedStaff.length === 1 ? 'cuenta activa' : 'cuentas activas'}
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs font-bold text-emerald-200 self-start sm:self-center">
+            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            {getOnDutyCoachDisplayLabel(clubOperationsConfig.onDutyCoachId)}
           </span>
         </div>
 
-        <form
-          onSubmit={(e) => void handleAddStaffAccount(e)}
-          className="rounded-xl bg-[#06080D] border border-white/10 p-3.5 space-y-3"
-        >
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-            <div className="md:col-span-5 relative">
-              <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="email"
-                value={staffEmailInput}
-                onChange={(e) => setStaffEmailInput(e.target.value)}
-                placeholder="Nuevo correo Google (ej. fitnessdream@gmail.com)"
-                aria-label="Correo Google oficial del gimnasio o coach"
-                className="w-full min-h-[40px] rounded-lg bg-[#0D121B] border border-white/12 pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
-              />
-            </div>
-            <input
-              type="text"
-              value={staffLabelInput}
-              onChange={(e) => setStaffLabelInput(e.target.value)}
-              placeholder="Etiqueta (ej. Gimnasio FitnessDreams o Coach Javi)"
-              aria-label="Nombre o etiqueta de la cuenta autorizada"
-              className="md:col-span-3 min-h-[40px] rounded-lg bg-[#0D121B] border border-white/12 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
-            />
-            <select
-              value={staffRoleInput}
-              onChange={(e) => setStaffRoleInput(e.target.value as AuthorizedStaffRole)}
-              aria-label="Rol de la cuenta autorizada"
-              className="md:col-span-2 min-h-[40px] rounded-lg bg-[#0D121B] border border-white/12 px-2.5 text-xs text-white focus:outline-none focus:border-[#00A8FF]"
-            >
-              <option value="gym-main">Correo oficial gimnasio</option>
-              <option value="coach">Coach / Entrenador</option>
-              <option value="owner">Dirección</option>
-              <option value="scanner">Lector QR Torno</option>
-            </select>
-            <button
-              type="submit"
-              disabled={savingStaff}
-              className="md:col-span-2 min-h-[40px] px-3 rounded-lg bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-50 text-[#04070D] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {savingStaff ? 'Guardando...' : 'Autorizar'}
-            </button>
-          </div>
-          {staffNotice && (
-            <p
-              role="status"
-              className={`text-xs font-medium ${
-                staffNotice.tone === 'ok' ? 'text-emerald-300' : 'text-red-300'
-              }`}
-            >
-              {staffNotice.text}
-            </p>
-          )}
-        </form>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {COACH_TEAM.map((coach) => {
+            const coachKey = coach.id as OnDutyCoachId;
+            const isSelected = clubOperationsConfig.onDutyCoachId === coachKey;
+            return (
+              <button
+                key={coach.id}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => void handleCoachDutyChange(coachKey)}
+                className={`p-3.5 rounded-xl border-2 text-left flex items-center gap-3 transition-all cursor-pointer ${
+                  isSelected
+                    ? 'bg-amber-400/15 border-amber-400 text-white shadow-[0_0_20px_rgba(251,191,36,0.16)]'
+                    : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/25'
+                }`}
+              >
+                <img
+                  src={coach.avatarUrl}
+                  alt={coach.name}
+                  referrerPolicy="no-referrer"
+                  className="w-11 h-11 rounded-xl object-cover object-top border border-white/20 shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-white truncate">{coach.name}</p>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    {isSelected ? 'Activo en App Socio' : 'Poner de turno'}
+                  </p>
+                </div>
+              </button>
+            );
+          })}
 
-        <div className="divide-y divide-white/8 border-t border-white/8">
-          {authorizedStaff.map((staff) => (
-            <div
-              key={staff.staffId}
-              className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-            >
-              <div className="min-w-0">
-                <p className="font-semibold text-white flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-[#33C1FF]">{staff.email}</span>
-                  <span className="text-[11px] text-slate-300">· {getStaffRoleLabel(staff.role)}</span>
-                  {staff.isCloudSynced ? (
-                    <span className="text-[11px] font-semibold text-emerald-400">· Activa en nube</span>
-                  ) : (
-                    <span className="text-[11px] font-semibold text-amber-300">
-                      · Pendiente de conectar Google
-                    </span>
-                  )}
-                </p>
-                <p className="text-[11px] text-slate-400">{staff.label}</p>
-              </div>
-              {!staff.isBootstrappedOwner ? (
-                <button
-                  type="button"
-                  onClick={() => void onRemoveAuthorizedStaff(staff.staffId)}
-                  aria-label={`Quitar permiso a ${staff.email}`}
-                  className="min-h-[34px] px-2.5 rounded-lg bg-red-600/15 hover:bg-red-600/30 border border-red-500/35 text-red-300 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Quitar
-                </button>
-              ) : (
-                <span className="text-[11px] text-slate-500 font-mono">Cuenta respaldo</span>
-              )}
-            </div>
-          ))}
+          <button
+            type="button"
+            aria-pressed={clubOperationsConfig.onDutyCoachId === 'ambos'}
+            onClick={() => void handleCoachDutyChange('ambos')}
+            className={`p-3.5 rounded-xl border-2 text-left flex flex-col justify-center transition-all cursor-pointer ${
+              clubOperationsConfig.onDutyCoachId === 'ambos'
+                ? 'bg-emerald-500/15 border-emerald-400 text-white'
+                : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/25'
+            }`}
+          >
+            <p className="text-sm font-bold text-white">Ambos en sala</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Javi Busta y Joel disponibles a la vez
+            </p>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={clubOperationsConfig.onDutyCoachId === 'ninguno'}
+            onClick={() => void handleCoachDutyChange('ninguno')}
+            className={`p-3.5 rounded-xl border-2 text-left flex flex-col justify-center transition-all cursor-pointer ${
+              clubOperationsConfig.onDutyCoachId === 'ninguno'
+                ? 'bg-slate-700/35 border-slate-400 text-white'
+                : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/25'
+            }`}
+          >
+            <p className="text-sm font-bold text-white">Sin coach presencial</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Los socios dejan su solicitud para el siguiente turno
+            </p>
+          </button>
         </div>
-      </div>
 
-      {/* 1B. Opening-Day Launch Kit Bar: A3 Pedestal Poster + Setup PDF + Narrated Setup Video */}
-      {onOpenPresentationKit && (
-        <div className="rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <p className="text-xs font-bold text-[#33C1FF]">
-              Kit de Apertura Hoy · Cartel A3 + Guía PC + Vídeo Tutorial con Audio
-            </p>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Imprime el Cartel A3 de la Mancuerna en el Pedestal con el QR limpio (sin pantalla previa
-              de AI Studio) y sigue la guía PDF o el vídeo narrado para conectar recepción y tu móvil lector.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => onOpenPresentationKit('poster')}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <QrCode className="w-4 h-4 shrink-0" />
-              Cartel A3 QR
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenPresentationKit('setup-pdf')}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[#131B28] hover:border-[#00A8FF] border border-white/15 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <FileText className="w-4 h-4 text-[#33C1FF] shrink-0" />
-              PDF Conexión PC
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenPresentationKit('setup-video')}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[#131B28] hover:border-[#00A8FF] border border-white/15 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <PlayCircle className="w-4 h-4 text-[#00A8FF] shrink-0" />
-              Vídeo Audio PC
-            </button>
-          </div>
+        <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
+          <input
+            type="text"
+            value={shiftNoteDraft}
+            onChange={(e) => setShiftNoteDraft(e.target.value)}
+            placeholder="Nota opcional de horario (ej. Turno tarde 16:00–21:30 · Consultas rápidas en sala Telju)"
+            aria-label="Nota opcional del turno del coach"
+            className="flex-1 min-h-[40px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+          />
+          <button
+            type="button"
+            onClick={() => void handleCoachDutyChange(clubOperationsConfig.onDutyCoachId)}
+            className="min-h-[40px] px-4 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-amber-200 text-xs font-bold cursor-pointer whitespace-nowrap"
+          >
+            Guardar nota de turno
+          </button>
         </div>
-      )}
 
-      {/* 2. Two-Column Setup: Spare Phone Turnstile Scanner Launch + Real-Time Member Control */}
+        {coachSwitchNotice && (
+          <p
+            role="status"
+            className="text-xs font-semibold text-emerald-300 bg-emerald-950/45 border border-emerald-500/40 rounded-xl px-3.5 py-2"
+          >
+            {coachSwitchNotice}
+          </p>
+        )}
+      </section>
+
+      {/* 3. PRIMARY TWO-COLUMN GRID: ALTA DE NUEVO SOCIO (7 cols) + LECTOR QR MÓVIL & TORNO (5 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left 7 cols: Real Members Directory + 1-Click Fee Blocker + Walk-In Quick Add */}
-        <div className="lg:col-span-7 space-y-5">
-          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+        {/* Left 7 cols: HIGH-VISIBILITY ALTA DE NUEVO SOCIO */}
+        <div className="lg:col-span-7 space-y-6">
+          <form
+            onSubmit={(e) => void handleAddMemberSubmit(e)}
+            className="rounded-2xl bg-[#0D121B] border-2 border-amber-400/55 p-5 sm:p-6 space-y-5 shadow-[0_0_30px_rgba(251,191,36,0.08)]"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-2xl font-bold text-white tracking-[0.01em]">
-                  Control de Cuotas y Socios en Vivo
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Cambia cualquier socio entre <strong className="text-emerald-400">Al día</strong> y{' '}
-                  <strong className="text-red-400">Cuota pendiente</strong> en 1 clic: el torno QR
-                  reacciona al instante.
+                <p className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <UserPlus className="w-4 h-4" />
+                  Alta Oficial de Nuevo Socio
                 </p>
+                <h2 className="text-2xl font-bold text-white tracking-[0.01em] mt-0.5">
+                  Registrar Socio, Membresía y Bonos Toro
+                </h2>
               </div>
-              <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono tabular-nums">
-                <span className="text-emerald-400 font-bold">{paidCount} al día</span>
-                <span className="text-slate-600">·</span>
-                <span className="text-red-400 font-bold">{overdueCount} pendientes</span>
-                {isLiveAdmin && onRefreshLiveMembers && (
-                  <button
-                    type="button"
-                    disabled={isRefreshingMembers}
-                    onClick={async () => {
-                      const res = await onRefreshLiveMembers();
-                      if (res.error) {
-                        setFormNotice({ tone: 'err', text: res.error });
-                      } else {
-                        setFormNotice({
-                          tone: 'ok',
-                          text: `Actualizado de la nube: ${res.count} ${
-                            res.count === 1 ? 'socio real sincronizado' : 'socios reales sincronizados'
-                          }.`,
-                        });
-                      }
-                    }}
-                    className="min-h-[34px] px-2.5 rounded-lg bg-[#131B28] hover:border-[#00A8FF] disabled:opacity-60 border border-white/15 text-slate-200 hover:text-white font-sans font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 text-[#33C1FF] ${
-                        isRefreshingMembers ? 'animate-spin' : ''
-                      }`}
-                    />
-                    <span>{isRefreshingMembers ? 'Actualizando...' : 'Actualizar de la nube'}</span>
-                  </button>
-                )}
+              <div className="px-3.5 py-2 rounded-xl bg-amber-400/15 border border-amber-400/50 text-right">
+                <p className="text-[10px] uppercase tracking-wider text-amber-200 font-bold">
+                  Nº Socio asignado
+                </p>
+                <p
+                  data-testid="next-member-number"
+                  className="text-lg font-black font-mono text-amber-300"
+                >
+                  {nextMemberCode}
+                </p>
               </div>
             </div>
 
-            {/* Quick Walk-In Test Client Form */}
-            <form
-              onSubmit={(e) => void handleAddWalkIn(e)}
-              className="rounded-xl bg-[#06080D] border border-white/10 p-4 space-y-3"
-            >
-              <p className="text-xs font-semibold text-[#33C1FF] flex items-center gap-1.5">
-                <UserPlus className="w-3.5 h-3.5" />
-                Alta rápida desde recepción (añadir cliente de prueba ahora)
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {/* Datos personales */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-300">Nombre *</span>
                 <input
                   type="text"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  placeholder="Nombre del cliente (ej. Ana Ruiz)"
-                  aria-label="Nombre del cliente de prueba"
-                  className="min-h-[40px] rounded-lg bg-[#0D121B] border border-white/12 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
+                  required
+                  value={firstName}
+                  onChange={(e) => setFirstName(e.target.value)}
+                  placeholder="Ej. Carlos"
+                  className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                 />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-300">Apellidos *</span>
+                <input
+                  type="text"
+                  required
+                  value={lastName}
+                  onChange={(e) => setLastName(e.target.value)}
+                  placeholder="Ej. Mendoza Ruiz"
+                  className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-300">
+                  Alias (visible en rankings del club)
+                </span>
+                <input
+                  type="text"
+                  value={alias}
+                  onChange={(e) => setAlias(e.target.value)}
+                  placeholder="Ej. ToroCarlos"
+                  className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-300">Teléfono *</span>
                 <input
                   type="tel"
-                  value={newPhone}
-                  onChange={(e) => setNewPhone(e.target.value)}
-                  placeholder="Teléfono (ej. 611 223 344)"
-                  aria-label="Teléfono del cliente"
-                  className="min-h-[40px] rounded-lg bg-[#0D121B] border border-white/12 px-3 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
+                  required
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="Ej. 611 223 344"
+                  className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                 />
+              </label>
+              <label className="block space-y-1 sm:col-span-2">
+                <span className="text-xs font-semibold text-slate-300">Correo electrónico</span>
                 <input
                   type="email"
-                  value={newEmail}
-                  onChange={(e) => setNewEmail(e.target.value)}
-                  placeholder="Email (opcional)"
-                  aria-label="Email del cliente"
-                  className="min-h-[40px] rounded-lg bg-[#0D121B] border border-white/12 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Ej. carlos.mendoza@gmail.com"
+                  className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                 />
+              </label>
+            </div>
+
+            {/* Membresía Selector (Normal / Premium / Solo Bonos) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  Tipo de Membresía
+                </span>
+                <span className="text-[11px] text-slate-400">Precios pendientes de definir</span>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={newTier}
-                    onChange={(e) =>
-                      setNewTier(e.target.value as 'Socio Fundador' | 'Socio Club')
-                    }
-                    aria-label="Tarifa del cliente"
-                    className="min-h-[38px] rounded-lg bg-[#0D121B] border border-white/12 px-2.5 text-xs text-white focus:outline-none focus:border-[#00A8FF]"
-                  >
-                    <option value="Socio Fundador">Socio Fundador (34,90 €)</option>
-                    <option value="Socio Club">Socio Club (46,90 €)</option>
-                  </select>
-
-                  <select
-                    value={newFeeStatus}
-                    onChange={(e) => setNewFeeStatus(e.target.value as FeeStatus)}
-                    aria-label="Estado inicial de cuota"
-                    className="min-h-[38px] rounded-lg bg-[#0D121B] border border-white/12 px-2.5 text-xs text-white focus:outline-none focus:border-[#00A8FF]"
-                  >
-                    <option value="al-dia">Cuota al día (Luz verde)</option>
-                    <option value="pendiente">Cuota pendiente (Alarma roja)</option>
-                  </select>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={creating}
-                  className="min-h-[38px] px-3.5 rounded-lg bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-50 text-[#04070D] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {creating ? 'Guardando...' : 'Dar de alta'}
-                </button>
-              </div>
-
-              {formNotice && (
-                <p
-                  role={formNotice.tone === 'err' ? 'alert' : 'status'}
-                  className={`text-xs font-semibold rounded-lg px-3 py-2.5 border leading-relaxed ${
-                    formNotice.tone === 'err'
-                      ? 'bg-rose-950/55 border-rose-500/50 text-rose-100'
-                      : formNotice.tone === 'ok'
-                        ? 'bg-emerald-950/50 border-emerald-500/45 text-emerald-100'
-                        : 'bg-amber-950/50 border-amber-500/45 text-amber-100'
-                  }`}
-                >
-                  {formNotice.text}
-                </p>
-              )}
-            </form>
-
-            {/* Member List with 1-Click Fee Toggle & Scannable QR Preview */}
-            {displayedMembers.length === 0 ? (
-              <div className="rounded-xl bg-[#06080D] border border-white/8 p-6 text-center space-y-2">
-                <p className="text-sm font-semibold text-white">
-                  Aún no hay socios reales registrados en la nube
-                </p>
-                <p className="text-xs text-slate-400">
-                  Usa el formulario de arriba para dar de alta tu primer cliente de prueba, o pasa
-                  el enlace de la app a un amigo para que entre con Google desde su móvil.
-                </p>
-              </div>
-            ) : (
-              <div className="divide-y divide-white/8 border-t border-white/8">
-                {displayedMembers.map((member) => {
-                  const isOverdue = member.feeStatus === 'pendiente';
-                  const currentPoints = member.loyaltyPoints ?? 0;
-                  const currentBillingDay = member.billingDay ?? 5;
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {MEMBERSHIP_PLAN_CATALOG.map((plan) => {
+                  const isSelected = selectedTier === plan.tier;
                   return (
-                    <div key={member.id} className="py-3.5 space-y-2.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="text-sm font-semibold text-white">{member.name}</p>
-                            {member.alias && (
-                              <span className="text-xs font-semibold text-emerald-300">
-                                @{member.alias}
-                              </span>
-                            )}
-                            <span className="text-xs font-mono text-[#33C1FF]">
-                              {member.memberCode}
-                            </span>
-                            <span
-                              className={`text-[11px] font-bold ${
-                                isOverdue ? 'text-red-400' : 'text-emerald-400'
+                    <button
+                      key={plan.tier}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedTier(plan.tier)}
+                      className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
+                        isSelected
+                          ? 'bg-amber-400/15 border-amber-400 text-white'
+                          : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-sm font-bold text-white">{plan.tier}</p>
+                        <p className="text-[11px] font-semibold text-amber-300 mt-0.5">
+                          {plan.priceLabel}
+                        </p>
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-snug">{plan.summary}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Bonos Toro (Jiu-Jitsu, Boxeo, Jumping) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <Ticket className="w-3.5 h-3.5" />
+                  Añadir Bonos Toro (Opcional · Precio por definir)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {TORO_PACK_CATALOG.map((item) => {
+                  const state = selectedPacks[item.discipline];
+                  return (
+                    <div
+                      key={item.id}
+                      className={`rounded-xl border p-3 space-y-2.5 transition-all ${
+                        state.enabled
+                          ? 'bg-amber-400/12 border-amber-400/60'
+                          : 'bg-[#06080D] border-white/10'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={state.enabled}
+                        onClick={() =>
+                          setSelectedPacks((prev) => ({
+                            ...prev,
+                            [item.discipline]: {
+                              ...prev[item.discipline],
+                              enabled: !prev[item.discipline].enabled,
+                            },
+                          }))
+                        }
+                        className="w-full flex items-center gap-2.5 text-left cursor-pointer"
+                      >
+                        <img
+                          src={item.avatarUrl}
+                          alt={item.packTitle}
+                          className={`w-10 h-10 rounded-lg object-cover border shrink-0 ${
+                            state.enabled
+                              ? 'border-amber-400 opacity-100'
+                              : 'border-white/15 opacity-70'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white truncate">{item.packTitle}</p>
+                          <p className="text-[10px] text-amber-300">{item.priceLabel}</p>
+                        </div>
+                      </button>
+
+                      {state.enabled && (
+                        <div className="flex items-center gap-1 pt-1 border-t border-white/10">
+                          {item.availableCounts.map((cnt) => (
+                            <button
+                              key={cnt}
+                              type="button"
+                              onClick={() =>
+                                setSelectedPacks((prev) => ({
+                                  ...prev,
+                                  [item.discipline]: { enabled: true, count: cnt },
+                                }))
+                              }
+                              className={`flex-1 min-h-[28px] rounded-lg text-[11px] font-mono font-bold cursor-pointer ${
+                                state.count === cnt
+                                  ? 'bg-amber-400 text-[#04070D]'
+                                  : 'bg-[#0D121B] text-slate-300 border border-white/10'
                               }`}
                             >
-                              · {isOverdue ? 'CUOTA PENDIENTE' : 'AL DÍA'}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-400">
-                            {member.tier} ({member.monthlyFee.toFixed(2)} €/mes · Día cobro{' '}
-                            <span className="font-mono text-slate-200">{currentBillingDay}</span>) ·
-                            Puntos QR:{' '}
-                            <span className="font-mono text-amber-300 font-semibold">
-                              {currentPoints} pts
-                            </span>{' '}
-                            · Entradas:{' '}
-                            <span className="font-mono text-slate-200">{member.totalCheckIns}</span>
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setPreviewQrMember(member)}
-                            className="min-h-[38px] px-3 rounded-lg bg-[#131B28] hover:border-emerald-400 border border-white/12 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <QrCode className="w-3.5 h-3.5 text-emerald-400" />
-                            Ver QR
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyMemberId === member.id}
-                            onClick={() => void handleToggleFee(member)}
-                            aria-label={`Cambiar estado de cuota de ${member.name}`}
-                            className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
-                              isOverdue
-                                ? 'bg-emerald-500 hover:bg-emerald-400 text-[#04070D]'
-                                : 'bg-red-600/20 hover:bg-red-600/35 border border-red-500/45 text-red-300'
-                            }`}
-                          >
-                            {isOverdue ? 'Marcar al día' : 'Marcar pendiente'}
-                          </button>
-                        </div>
-                      </div>
-
-                      {onUpdateMemberReceptionSettings && (
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <select
-                            aria-label={`Tipo de membresía de ${member.name}`}
-                            value={member.tier}
-                            disabled={busyMemberId === member.id}
-                            onChange={(e) =>
-                              void handleReceptionSettingChange(member, {
-                                tier: e.target.value as 'Socio Fundador' | 'Socio Club',
-                              })
-                            }
-                            className="min-h-[34px] rounded-lg bg-[#06080D] border border-white/12 px-2.5 text-[11px] font-semibold text-slate-200 focus:outline-none focus:border-emerald-400"
-                          >
-                            <option value="Socio Fundador">Socio Fundador (34,90 €)</option>
-                            <option value="Socio Club">Socio Club (46,90 €)</option>
-                          </select>
-
-                          <select
-                            aria-label={`Día de cobro de ${member.name}`}
-                            value={currentBillingDay}
-                            disabled={busyMemberId === member.id}
-                            onChange={(e) =>
-                              void handleReceptionSettingChange(member, {
-                                billingDay: Number(e.target.value),
-                              })
-                            }
-                            className="min-h-[34px] rounded-lg bg-[#06080D] border border-white/12 px-2.5 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-emerald-400"
-                          >
-                            {[1, 5, 10, 15, 20].map((d) => (
-                              <option key={d} value={d}>
-                                Cobro día {d}
-                              </option>
-                            ))}
-                          </select>
-
-                          <button
-                            type="button"
-                            disabled={busyMemberId === member.id}
-                            onClick={() =>
-                              void handleReceptionSettingChange(member, {
-                                loyaltyPoints: currentPoints + 50,
-                              })
-                            }
-                            className="min-h-[34px] px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11px] font-bold text-amber-200 cursor-pointer whitespace-nowrap"
-                          >
-                            +50 pts QR compra
-                          </button>
+                              {cnt} cl.
+                            </button>
+                          ))}
                         </div>
                       )}
                     </div>
                   );
                 })}
               </div>
+            </div>
+
+            {/* Cobro + Estado + Submit */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <select
+                  value={billingDay}
+                  onChange={(e) => setBillingDay(Number(e.target.value))}
+                  aria-label="Día de cobro mensual"
+                  className="min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
+                >
+                  {[1, 5, 10, 15, 20, 25].map((d) => (
+                    <option key={d} value={d}>
+                      Cobro día {d}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={feeStatus}
+                  onChange={(e) => setFeeStatus(e.target.value as FeeStatus)}
+                  aria-label="Estado inicial de cuota"
+                  className="min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+                >
+                  <option value="al-dia">Cuota al día (Acceso OK)</option>
+                  <option value="pendiente">Cuota pendiente (Bloqueado)</option>
+                </select>
+              </div>
+
+              <button
+                type="submit"
+                disabled={creating}
+                className="min-h-[46px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#04070D] text-sm font-black flex items-center gap-2 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                {creating ? 'Registrando alta...' : `Dar de Alta (${nextMemberCode})`}
+              </button>
+            </div>
+
+            {formNotice && (
+              <div
+                role={formNotice.tone === 'err' ? 'alert' : 'status'}
+                className={`rounded-xl px-4 py-3 border text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                  formNotice.tone === 'err'
+                    ? 'bg-rose-950/55 border-rose-500/50 text-rose-100'
+                    : formNotice.tone === 'ok'
+                      ? 'bg-emerald-950/50 border-emerald-500/45 text-emerald-100'
+                      : 'bg-amber-950/50 border-amber-500/45 text-amber-100'
+                }`}
+              >
+                <span>{formNotice.text}</span>
+                {formNotice.createdMember && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewQrMember(formNotice.createdMember!)}
+                    className="min-h-[34px] px-3 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    Probar QR ahora
+                  </button>
+                )}
+              </div>
             )}
-          </div>
+          </form>
 
           {/* Live Turnstile Access Log Feed */}
           <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                  <ShieldCheck className="w-5 h-5 text-[#00A8FF]" />
+                  <ShieldCheck className="w-5 h-5 text-emerald-400" />
                   Registro del Torno en Directo
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Cada escaneo desde el móvil lector aparece aquí al segundo
+                  Últimos accesos QR validados desde el torno o el móvil lector
                 </p>
               </div>
               <span className="text-xs font-mono text-slate-400">
@@ -854,13 +822,12 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
 
             {liveAccessLogs.length === 0 ? (
               <p className="text-xs text-slate-400 py-4 border-t border-white/8">
-                Esperando el primer escaneo QR. Pulsa{' '}
-                <strong className="text-white">Ver QR</strong> en un socio arriba y apúntale con el
-                móvil lector para ver la entrada en vivo aquí.
+                Aún no hay pasos registrados hoy. Cuando escanees un socio desde el Lector QR
+                aparecerá aquí en tiempo real.
               </p>
             ) : (
               <div className="divide-y divide-white/8 border-t border-white/8 max-h-72 overflow-y-auto">
-                {liveAccessLogs.map((log) => (
+                {liveAccessLogs.slice(0, 10).map((log) => (
                   <div
                     key={log.id}
                     className="py-3 flex items-center justify-between gap-3 text-xs"
@@ -898,35 +865,36 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
           </div>
         </div>
 
-        {/* Right 5 cols: Spare Phone QR Launcher + Step-by-Step PC Pilot Checklist */}
+        {/* Right 5 cols: Lector QR Móvil (Altas + Puntos Tienda/Bar + Fichaje) & Authorized Staff */}
         <div className="lg:col-span-5 space-y-5">
-          {/* Spare Mobile Phone as Turnstile QR Scanner Card */}
-          <div className="rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-5 space-y-4">
+          <div className="rounded-2xl bg-[#0D121B] border border-amber-400/35 p-5 space-y-4">
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 flex items-center justify-center shrink-0">
-                <Smartphone className="w-5 h-5 text-[#33C1FF]" />
+              <div className="w-10 h-10 rounded-xl bg-amber-400/15 border border-amber-400/45 flex items-center justify-center shrink-0">
+                <Smartphone className="w-5 h-5 text-amber-300" />
               </div>
               <div>
-                <p className="text-xs font-semibold text-[#33C1FF]">
-                  Sin lector físico todavía · Solución inmediata
+                <p className="text-xs font-bold text-amber-300">
+                  Lector Dual · Acceso + Puntos Tienda/Bar
                 </p>
-                <h3 className="text-lg font-bold text-white">
-                  Usar un móvil como Lector QR
-                </h3>
+                <h3 className="text-lg font-bold text-white">Usar un móvil como Lector QR</h3>
               </div>
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              Escanea este código QR con la cámara del móvil secundario que pondrás en la puerta:
-              abrirá directamente el <strong className="text-white">Modo Lector QR del Torno</strong>{' '}
-              con cámara frontal/trasera y pitidos verde/rojo.
+              Escanea este QR con el móvil de mostrador para{' '}
+              <strong className="text-white">probar el QR de cada alta nueva</strong>,{' '}
+              <strong className="text-white">fichar empleados</strong> o{' '}
+              <strong className="text-amber-200">
+                sumar puntos por compras en Tienda, Suplementación o Fit Café
+              </strong>
+              .
             </p>
 
             <div className="rounded-xl bg-white p-3.5 flex flex-col items-center">
               <RealQrCode
                 value={scannerUrl}
-                size={156}
-                label="Código QR para abrir el Modo Lector QR del Torno en un móvil secundario"
+                size={148}
+                label="Código QR para abrir el Lector QR Dual en el móvil de mostrador"
               />
               <p className="mt-2 text-[11px] font-mono text-slate-700 break-all text-center">
                 {scannerUrl}
@@ -936,165 +904,257 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
+                onClick={onOpenTurnstileScanner}
+                className="min-h-[42px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Camera className="w-4 h-4" />
+                Abrir Lector aquí
+              </button>
+              <button
+                type="button"
                 onClick={() => void handleCopy(scannerUrl, 'scanner')}
-                className="min-h-[40px] px-3 rounded-xl bg-[#131B28] hover:border-[#00A8FF] border border-white/12 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] px-3 rounded-xl bg-[#131B28] hover:border-amber-400 border border-white/12 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 {copiedKey === 'scanner' ? (
                   <>
                     <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    Enlace copiado
+                    Copiado
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5 text-[#33C1FF]" />
+                    <Copy className="w-3.5 h-3.5 text-amber-300" />
                     Copiar enlace Lector
                   </>
                 )}
               </button>
-              <button
-                type="button"
-                onClick={() => void handleCopy(clientAppUrl, 'client')}
-                className="min-h-[40px] px-3 rounded-xl bg-[#131B28] hover:border-[#00A8FF] border border-white/12 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                {copiedKey === 'client' ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    Enlace copiado
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5 text-[#33C1FF]" />
-                    Enlace para Socios
-                  </>
-                )}
-              </button>
             </div>
           </div>
 
-          {/* Interactive 6-Step Pilot Test Checklist for the Gym PC */}
-          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <ClipboardCheck className="w-5 h-5 text-[#00A8FF]" />
-                <h3 className="text-base font-bold text-white">
-                  Guía de Prueba Piloto en el PC
-                </h3>
-              </div>
-              <span className="text-xs font-mono text-[#33C1FF]">
-                {completedStepsCount}/{PILOT_STEPS.length}
+          {/* Collapsible Authorized Google Accounts Card */}
+          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-4 space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowStaffAccounts((v) => !v)}
+              aria-expanded={showStaffAccounts}
+              className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <span className="text-xs font-bold text-white flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-amber-300" />
+                Cuentas Google autorizadas ({authorizedStaff.length})
               </span>
-            </div>
+              <span className="text-[11px] text-amber-300 font-semibold">
+                {showStaffAccounts ? 'Ocultar' : 'Gestionar'}
+              </span>
+            </button>
 
-            <div className="space-y-2.5">
-              {PILOT_STEPS.map((step) => {
-                const done = Boolean(checkedSteps[step.id]);
-                return (
+            {showStaffAccounts && (
+              <div className="space-y-3 pt-2 border-t border-white/8">
+                <form onSubmit={(e) => void handleAddStaffAccount(e)} className="space-y-2">
+                  <div className="relative">
+                    <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="email"
+                      value={staffEmailInput}
+                      onChange={(e) => setStaffEmailInput(e.target.value)}
+                      placeholder="correo@gmail.com"
+                      aria-label="Nuevo correo Google autorizado"
+                      className="w-full min-h-[38px] rounded-lg bg-[#06080D] border border-white/12 pl-9 pr-3 text-xs text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={staffLabelInput}
+                      onChange={(e) => setStaffLabelInput(e.target.value)}
+                      placeholder="Etiqueta (ej. Recepción)"
+                      className="min-h-[38px] rounded-lg bg-[#06080D] border border-white/12 px-3 text-xs text-white"
+                    />
+                    <select
+                      value={staffRoleInput}
+                      onChange={(e) => setStaffRoleInput(e.target.value as AuthorizedStaffRole)}
+                      className="min-h-[38px] rounded-lg bg-[#06080D] border border-white/12 px-2 text-xs text-white"
+                    >
+                      <option value="gym-main">Recepción</option>
+                      <option value="coach">Coach</option>
+                      <option value="owner">Dirección</option>
+                      <option value="scanner">Lector QR</option>
+                    </select>
+                  </div>
                   <button
-                    key={step.id}
-                    type="button"
-                    onClick={() =>
-                      setCheckedSteps((prev) => ({ ...prev, [step.id]: !prev[step.id] }))
-                    }
-                    aria-pressed={done}
-                    className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer flex items-start gap-2.5 ${
-                      done
-                        ? 'bg-emerald-500/10 border-emerald-500/35'
-                        : 'bg-[#06080D] border-white/8 hover:border-white/20'
-                    }`}
+                    type="submit"
+                    disabled={savingStaff}
+                    className="w-full min-h-[36px] rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-bold cursor-pointer"
                   >
-                    <span
-                      className={`mt-0.5 w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
-                        done
-                          ? 'bg-emerald-500 border-emerald-500 text-[#04070D]'
-                          : 'border-slate-500'
+                    {savingStaff ? 'Guardando...' : 'Autorizar correo Google'}
+                  </button>
+                  {staffNotice && (
+                    <p
+                      className={`text-xs ${
+                        staffNotice.tone === 'ok' ? 'text-emerald-300' : 'text-red-300'
                       }`}
                     >
-                      {done && <Check className="w-3 h-3 stroke-[3]" />}
-                    </span>
-                    <div className="space-y-0.5 min-w-0">
-                      <p
-                        className={`text-xs font-semibold ${
-                          done ? 'text-emerald-200 line-through' : 'text-white'
-                        }`}
-                      >
-                        {step.title}
-                      </p>
-                      <p className="text-[11px] text-slate-400 leading-relaxed">{step.detail}</p>
+                      {staffNotice.text}
+                    </p>
+                  )}
+                </form>
+
+                <div className="divide-y divide-white/8">
+                  {authorizedStaff.map((staff) => (
+                    <div
+                      key={staff.staffId}
+                      className="py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono text-amber-200 truncate">{staff.email}</p>
+                        <p className="text-[11px] text-slate-400">
+                          {staff.label} · {getStaffRoleLabel(staff.role)}
+                        </p>
+                      </div>
+                      {!staff.isBootstrappedOwner && (
+                        <button
+                          type="button"
+                          onClick={() => void onRemoveAuthorizedStaff(staff.staffId)}
+                          className="p-1.5 rounded-lg bg-red-600/15 hover:bg-red-600/30 text-red-300 cursor-pointer"
+                          aria-label={`Quitar permiso a ${staff.email}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
-                  </button>
-                );
-              })}
-            </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Member Scannable QR Preview Modal (for instant testing from PC screen with spare phone!) */}
+      {/* 4. LOWER PANEL: AVISOS Y ALERTAS DEL CLUB (Socios en riesgo, Impagos, Clases llenas, <20%, Fichaje) */}
+      <section
+        aria-label="Panel de avisos y alertas del club"
+        data-testid="club-operational-alerts-panel"
+        className="rounded-2xl bg-[#0D121B] border border-white/12 p-5 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4" />
+              Panel de Avisos y Alertas del Club
+            </p>
+            <h2 className="text-xl font-bold text-white mt-0.5">
+              Impagos, socios en riesgo, clases llenas, baja demanda y fichajes
+            </h2>
+          </div>
+          <span className="text-xs font-mono text-slate-400">
+            {operationalAlerts.length}{' '}
+            {operationalAlerts.length === 1 ? 'aviso activo' : 'avisos activos'}
+          </span>
+        </div>
+
+        {operationalAlerts.length === 0 ? (
+          <div className="rounded-xl bg-emerald-950/30 border border-emerald-500/30 p-4 text-xs text-emerald-200 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>Todo bajo control: sin impagos, clases críticas ni incidencias pendientes.</span>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {operationalAlerts.map((alert) => {
+              const toneClass =
+                alert.severity === 'critical'
+                  ? 'bg-rose-950/35 border-rose-500/45'
+                  : alert.severity === 'warning'
+                    ? 'bg-amber-950/30 border-amber-400/45'
+                    : 'bg-[#081524] border-[#00A8FF]/40';
+              const badgeColor =
+                alert.severity === 'critical'
+                  ? 'text-rose-300'
+                  : alert.severity === 'warning'
+                    ? 'text-amber-300'
+                    : 'text-[#33C1FF]';
+
+              return (
+                <div
+                  key={alert.id}
+                  className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${toneClass}`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`text-[11px] font-bold uppercase tracking-wider ${badgeColor}`}>
+                        {alert.category === 'impagos'
+                          ? 'Impago'
+                          : alert.category === 'riesgo'
+                            ? 'Socios en riesgo'
+                            : alert.category === 'clases-llenas'
+                              ? 'Aforo alto'
+                              : alert.category === 'clases-baja-demanda'
+                                ? 'Baja demanda (<20%)'
+                                : 'Control horario legal'}
+                      </span>
+                      <span className="text-xs font-mono font-bold text-white/80">
+                        {alert.count}
+                      </span>
+                    </div>
+                    <p className="text-sm font-bold text-white">{alert.title}</p>
+                    <p className="text-xs text-slate-300 leading-relaxed">{alert.detail}</p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab(alert.actionTab)}
+                    className="self-start min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>{alert.actionLabel}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Scannable QR Preview Modal for New Registration Testing */}
       {previewQrMember && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label={`Pase QR de ${previewQrMember.name}`}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-sm rounded-2xl bg-[#0D121B] border border-white/15 p-5 space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="w-full max-w-sm rounded-3xl bg-[#0D121B] border border-amber-400/50 p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="text-xs font-semibold text-[#33C1FF]">
-                  Pase QR Real Escaneable
+                <p className="text-xs font-bold text-amber-300">Probar QR de alta nueva</p>
+                <h3 className="text-xl font-bold text-white">{previewQrMember.name}</h3>
+                <p className="text-xs font-mono text-slate-400">
+                  Nº {previewQrMember.memberCode} · {previewQrMember.tier}
                 </p>
-                <h3 className="text-lg font-bold text-white">{previewQrMember.name}</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setPreviewQrMember(null)}
-                aria-label="Cerrar código QR"
-                className="min-h-[40px] min-w-[40px] rounded-xl text-slate-400 hover:text-white hover:bg-white/8 flex items-center justify-center cursor-pointer"
+                aria-label="Cerrar ventana QR"
+                className="min-h-[36px] min-w-[36px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div
-              className={`rounded-2xl bg-white p-4 flex flex-col items-center border-4 ${
-                previewQrMember.feeStatus === 'pendiente'
-                  ? 'border-red-500'
-                  : 'border-emerald-400'
-              }`}
-            >
+            <div className="rounded-2xl bg-white p-4 flex flex-col items-center">
               <RealQrCode
                 value={buildMemberQrPayload(previewQrMember.id, previewQrMember.memberCode)}
                 size={200}
-                fgColor={previewQrMember.feeStatus === 'pendiente' ? '#991B1B' : '#06080D'}
-                label={`Código QR real de ${previewQrMember.name}`}
+                label={`Pase QR oficial de ${previewQrMember.name}`}
               />
-              <p className="mt-2 font-mono text-xs font-bold text-slate-800">
+              <p className="mt-2 text-xs font-mono font-bold text-slate-900">
                 {previewQrMember.memberCode}
               </p>
             </div>
 
-            <div
-              className={`rounded-xl p-3 text-xs flex items-center gap-2 ${
-                previewQrMember.feeStatus === 'pendiente'
-                  ? 'bg-red-500/15 border border-red-500/40 text-red-200'
-                  : 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-200'
-              }`}
-            >
-              {previewQrMember.feeStatus === 'pendiente' ? (
-                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              )}
-              <span>
-                Apunta el móvil en <strong>Modo Lector QR</strong> a esta pantalla para probar{' '}
-                <strong>
-                  {previewQrMember.feeStatus === 'pendiente'
-                    ? 'la alarma roja de bloqueo'
-                    : 'el acceso verde autorizado'}
-                </strong>
-                .
-              </span>
-            </div>
+            <p className="text-xs text-slate-300 text-center">
+              Apunta el móvil con el <strong className="text-white">Lector QR</strong> a este
+              código para comprobar que el alta funciona al instante.
+            </p>
           </div>
         </div>
       )}

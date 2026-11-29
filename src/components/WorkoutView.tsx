@@ -16,10 +16,11 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { COACH_TEAM, TELJU_LOGO_URL } from '../data/seedData';
+import { COACH_TEAM, RECEPTION_CHAT_PROFILE, TELJU_LOGO_URL } from '../data/seedData';
 import { getMachineByCode, TELJU_MACHINES } from '../data/teljuCatalog';
 import type {
   ActiveExercise,
+  ClubOperationsConfig,
   CoachProfile,
   CoachRoutine,
   DirectMessage,
@@ -45,6 +46,7 @@ import {
   normalizeEquipmentCategory,
 } from '../utils/routineBuilder';
 import { getOnDutyCoachId } from '../utils/memberExperience';
+import { getOnDutyCoachDisplayLabel } from '../utils/direccionLogic';
 
 interface WorkoutViewProps {
   activeWorkoutTitle: string;
@@ -72,6 +74,7 @@ interface WorkoutViewProps {
   onTestNotification?: () => Promise<void>;
   requestedSubtab?: 'activo' | 'coach' | 'mensajes' | 'catalogo' | null;
   onConsumeRequestedSubtab?: () => void;
+  clubOperationsConfig?: ClubOperationsConfig;
 }
 
 const SELF_MUSCLE_GROUPS: MuscleGroup[] = [...STRENGTH_MUSCLE_GROUPS, 'Cardio'];
@@ -95,11 +98,12 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
   onTestNotification,
   requestedSubtab,
   onConsumeRequestedSubtab,
+  clubOperationsConfig,
 }) => {
   const [mode, setMode] = useState<'libre' | 'coach'>(
     requestedSubtab === 'coach' || requestedSubtab === 'mensajes' ? 'coach' : 'libre'
   );
-  const [coachWindowTab, setCoachWindowTab] = useState<'chat' | 'rutinas'>(
+  const [coachWindowTab, setCoachWindowTab] = useState<'chat' | 'rutinas' | 'recepcion'>(
     requestedSubtab === 'mensajes' ? 'chat' : 'rutinas'
   );
   const [selectedCoachWindowOpen, setSelectedCoachWindowOpen] = useState<boolean>(true);
@@ -120,8 +124,22 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
     onConsumeRequestedSubtab?.();
   }, [requestedSubtab, onConsumeRequestedSubtab]);
 
-  // On-duty coach helper
-  const onDutyInfo = useMemo(() => getOnDutyCoachId(), []);
+  // On-duty coach helper (prefers live selection configured by Reception)
+  const fallbackDuty = useMemo(() => getOnDutyCoachId(), []);
+  const onDutyInfo = useMemo(() => {
+    if (!clubOperationsConfig) {
+      return {
+        onDutyCoachId: fallbackDuty.coachId,
+        shiftLabel: fallbackDuty.shiftLabel,
+        shiftNote: undefined as string | undefined,
+      };
+    }
+    return {
+      onDutyCoachId: clubOperationsConfig.onDutyCoachId,
+      shiftLabel: getOnDutyCoachDisplayLabel(clubOperationsConfig.onDutyCoachId),
+      shiftNote: clubOperationsConfig.shiftNote,
+    };
+  }, [clubOperationsConfig, fallbackDuty]);
 
   // Quick routine request form inside Coach window
   const [routineRequestFocus, setRoutineRequestFocus] = useState<string>('Tren Superior · Telju');
@@ -999,20 +1017,25 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
           <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-xs font-semibold text-[#33C1FF]">{onDutyInfo.shiftLabel}</p>
+                <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  {onDutyInfo.shiftLabel}
+                  {onDutyInfo.shiftNote ? ` · ${onDutyInfo.shiftNote}` : ''}
+                </p>
                 <h2 className="text-xl sm:text-2xl font-bold text-white mt-0.5">
                   Elige tu Coach en sala
                 </h2>
               </div>
               <span className="text-xs text-slate-400">
-                Pulsa sobre un Coach para abrir su ventana directa
+                Configurado en directo por Recepción
               </span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {COACH_TEAM.map((coach) => {
-                const isSelected = activeCoach.id === coach.id;
-                const isOnDutyNow = onDutyInfo.coachId === coach.id;
+                const isSelected = activeCoach.id === coach.id && coachWindowTab !== 'recepcion';
+                const isOnDutyNow =
+                  onDutyInfo.onDutyCoachId === coach.id || onDutyInfo.onDutyCoachId === 'ambos';
                 const count = coachRoutines.filter((r) => r.coachId === coach.id).length;
 
                 return (
@@ -1021,6 +1044,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                     type="button"
                     onClick={() => {
                       onSelectCoach(coach.id);
+                      if (coachWindowTab === 'recepcion') setCoachWindowTab('rutinas');
                       setSelectedCoachWindowOpen(true);
                     }}
                     className={`rounded-2xl p-4 border text-left flex items-center gap-4 transition-all cursor-pointer ${
@@ -1040,7 +1064,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                         <h3 className="text-lg font-bold text-white leading-tight">{coach.name}</h3>
                         {isOnDutyNow && (
                           <span className="text-[11px] font-bold text-emerald-400">
-                            · En horario ahora
+                            · Disponible ahora en sala
                           </span>
                         )}
                       </div>
@@ -1105,7 +1129,20 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                         : 'text-slate-300 hover:text-white'
                     }`}
                   >
-                    Chat texto / audio
+                    Chat Coach
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={coachWindowTab === 'recepcion'}
+                    onClick={() => setCoachWindowTab('recepcion')}
+                    className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      coachWindowTab === 'recepcion'
+                        ? 'bg-amber-400 text-[#04070D]'
+                        : 'text-amber-200/90 hover:text-white'
+                    }`}
+                  >
+                    Chat Recepción (dudas)
                   </button>
                 </div>
               </div>
@@ -1178,6 +1215,31 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                     onRequestNotificationPermission={onRequestNotificationPermission}
                     onTestNotification={onTestNotification}
                   />
+                )}
+
+                {/* Tab A2: General Reception Chat (Dudas, cuotas, bonos — NO rutinas) */}
+                {coachWindowTab === 'recepcion' && (
+                  <div className="space-y-3">
+                    <div className="rounded-xl bg-amber-950/30 border border-amber-400/35 px-4 py-3 text-xs text-amber-100">
+                      <strong className="text-amber-300">Recepción FitnessDreams:</strong> escríbenos
+                      aquí para dudas de cuotas, bonos Toro, horarios o reservas. Para rutinas usa la
+                      pestaña de tu Coach.
+                    </div>
+                    <CoachMessageThread
+                      viewerRole="member"
+                      coach={RECEPTION_CHAT_PROFILE}
+                      memberId="current-user"
+                      memberName={profile.name}
+                      memberAvatar={profile.avatarUrl}
+                      messages={directMessages}
+                      onSendMessage={onSendDirectMessage}
+                      isCloudConnected={Boolean(authUser)}
+                      onConnectGoogle={onSignInGoogle}
+                      notificationPermission={notificationPermission}
+                      onRequestNotificationPermission={onRequestNotificationPermission}
+                      onTestNotification={onTestNotification}
+                    />
+                  </div>
                 )}
 
                 {/* Tab B: All Routines Received */}

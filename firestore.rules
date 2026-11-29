@@ -108,6 +108,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid',
           'memberCode',
+          'memberNumber',
           'name',
           'alias',
           'avatarUrl',
@@ -117,6 +118,8 @@ service cloud.firestore {
           'monthlyFee',
           'billingDay',
           'loyaltyPoints',
+          'activityPacks',
+          'completedChallengesCount',
           'streakDays',
           'totalCheckIns',
           'lastCheckInLabel',
@@ -131,15 +134,33 @@ service cloud.firestore {
         && isValidId(data.uid)
         && data.memberCode is string && data.memberCode.size() >= 3 && data.memberCode.size() <= 32
         && data.memberCode.matches('^[A-Z0-9\\-]+$')
+        && (!('memberNumber' in data) || (data.memberNumber is number && data.memberNumber >= 1 && data.memberNumber <= 999999))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('alias' in data) || (data.alias is string && data.alias.size() <= 40))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 120000))
-        && data.tier in ['Socio Fundador', 'Socio Club']
+        && data.tier in ['Normal', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club']
         && data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 120
         && data.feeStatus in ['al-dia', 'pendiente']
         && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 500
         && (!('billingDay' in data) || (data.billingDay is number && data.billingDay >= 1 && data.billingDay <= 28))
         && (!('loyaltyPoints' in data) || (data.loyaltyPoints is number && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000))
+        && (!('activityPacks' in data) || (
+          data.activityPacks is list
+          && data.activityPacks.size() <= 6
+          && (data.activityPacks.size() == 0 || (
+            data.activityPacks[0] is map
+            && data.activityPacks[0].discipline in ['Jiu-Jitsu', 'Boxeo', 'Jumping Fitness']
+            && data.activityPacks[0].packName is string
+            && data.activityPacks[0].packName.size() <= 80
+            && data.activityPacks[0].totalClasses is number
+            && data.activityPacks[0].totalClasses >= 1
+            && data.activityPacks[0].totalClasses <= 50
+            && data.activityPacks[0].usedClasses is number
+            && data.activityPacks[0].usedClasses >= 0
+            && data.activityPacks[0].usedClasses <= 50
+          ))
+        ))
+        && (!('completedChallengesCount' in data) || (data.completedChallengesCount is number && data.completedChallengesCount >= 0 && data.completedChallengesCount <= 999))
         && data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 10000
         && data.totalCheckIns is number && data.totalCheckIns >= 0 && data.totalCheckIns <= 100000
         && data.lastCheckInLabel is string && data.lastCheckInLabel.size() <= 64
@@ -407,17 +428,21 @@ service cloud.firestore {
           'body',
           'djName',
           'djStyle',
+          'mediaType',
+          'mediaUrl',
           'scheduleLabel',
           'active',
           'createdByUid',
           'createdAt'
         ])
         && isValidId(data.announcementId)
-        && data.category in ['dj', 'horario', 'aviso']
+        && data.category in ['dj', 'horario', 'aviso', 'clases', 'evento']
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 800
         && (!('djName' in data) || (data.djName is string && data.djName.size() <= 80))
         && (!('djStyle' in data) || (data.djStyle is string && data.djStyle.size() <= 80))
+        && (!('mediaType' in data) || data.mediaType in ['none', 'image', 'video'])
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 280000))
         && data.scheduleLabel is string && data.scheduleLabel.size() >= 1 && data.scheduleLabel.size() <= 80
         && data.active is bool
         && isValidId(data.createdByUid)
@@ -443,6 +468,9 @@ service cloud.firestore {
           'authorAlias',
           'anonymous',
           'status',
+          'adminReply',
+          'repliedByName',
+          'repliedAtLabel',
           'createdAt'
         ])
         && isValidId(data.suggestionId)
@@ -451,7 +479,10 @@ service cloud.firestore {
         && isValidId(data.authorUid)
         && data.authorAlias is string && data.authorAlias.size() >= 1 && data.authorAlias.size() <= 60
         && data.anonymous is bool
-        && data.status in ['nueva', 'revisada']
+        && data.status in ['nueva', 'revisada', 'respondida']
+        && (!('adminReply' in data) || (data.adminReply is string && data.adminReply.size() <= 800))
+        && (!('repliedByName' in data) || (data.repliedByName is string && data.repliedByName.size() <= 80))
+        && (!('repliedAtLabel' in data) || (data.repliedAtLabel is string && data.repliedAtLabel.size() <= 40))
         && data.createdAt is timestamp;
     }
 
@@ -549,6 +580,80 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidClubOperationsConfig(data) {
+      return data.keys().hasAll([
+          'configId',
+          'onDutyCoachId',
+          'onDutyCoachLabel',
+          'nextMemberNumber',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'configId',
+          'onDutyCoachId',
+          'onDutyCoachLabel',
+          'shiftNote',
+          'nextMemberNumber',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && isValidId(data.configId)
+        && data.onDutyCoachId in ['coach-javi', 'coach-joel', 'ambos', 'ninguno']
+        && data.onDutyCoachLabel is string && data.onDutyCoachLabel.size() >= 1 && data.onDutyCoachLabel.size() <= 80
+        && (!('shiftNote' in data) || (data.shiftNote is string && data.shiftNote.size() <= 200))
+        && data.nextMemberNumber is number && data.nextMemberNumber >= 1 && data.nextMemberNumber <= 999999
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffTimeLog(data) {
+      return data.keys().hasAll([
+          'logId',
+          'employeeId',
+          'employeeName',
+          'employeeRole',
+          'dateIso',
+          'clockInIso',
+          'clockInLabel',
+          'workedMinutes',
+          'source',
+          'recordedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'logId',
+          'employeeId',
+          'employeeName',
+          'employeeRole',
+          'dateIso',
+          'clockInIso',
+          'clockInLabel',
+          'clockOutIso',
+          'clockOutLabel',
+          'workedMinutes',
+          'source',
+          'recordedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.logId)
+        && isValidId(data.employeeId)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 100
+        && data.employeeRole is string && data.employeeRole.size() >= 1 && data.employeeRole.size() <= 80
+        && data.dateIso is string && data.dateIso.size() >= 8 && data.dateIso.size() <= 16
+        && data.clockInIso is string && data.clockInIso.size() >= 10 && data.clockInIso.size() <= 40
+        && data.clockInLabel is string && data.clockInLabel.size() >= 3 && data.clockInLabel.size() <= 16
+        && (!('clockOutIso' in data) || (data.clockOutIso is string && data.clockOutIso.size() <= 40))
+        && (!('clockOutLabel' in data) || (data.clockOutLabel is string && data.clockOutLabel.size() <= 16))
+        && data.workedMinutes is number && data.workedMinutes >= 0 && data.workedMinutes <= 1440
+        && data.source in ['qr', 'manual']
+        && isValidId(data.recordedByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // 1. Authorized Staff & Scanner Operators (/admins/{adminUid})
     // ---------------------------------------------------------
@@ -628,17 +733,20 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Reception PC / Coaches / Scanner can manage fee status, tier, billing day, loyalty points, check-ins, retention
+          // Tier 1: Reception PC / Coaches / Scanner can manage fee status, tier, billing day, loyalty points, packs, check-ins, retention
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'name',
             'alias',
             'avatarUrl',
+            'memberNumber',
             'tier',
             'goal',
             'feeStatus',
             'monthlyFee',
             'billingDay',
             'loyaltyPoints',
+            'activityPacks',
+            'completedChallengesCount',
             'streakDays',
             'totalCheckIns',
             'lastCheckInLabel',
@@ -842,6 +950,8 @@ service cloud.firestore {
           'body',
           'djName',
           'djStyle',
+          'mediaType',
+          'mediaUrl',
           'scheduleLabel',
           'active'
         ])
@@ -868,7 +978,12 @@ service cloud.firestore {
         && incoming().suggestionId == existing().suggestionId
         && incoming().authorUid == existing().authorUid
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'adminReply',
+          'repliedByName',
+          'repliedAtLabel'
+        ])
         && isAdmin();
       allow delete: if isValidId(suggestionId) && isAdmin();
     }
@@ -919,6 +1034,71 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (isAdmin() || incoming().memberId == request.auth.uid);
       allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 10. Club Operations Config (/clubConfig/{configId})
+    // ---------------------------------------------------------
+    match /clubConfig/{configId} {
+      allow get: if isValidId(configId) && (isAdmin() || (isSignedIn() && configId == 'operations'));
+      allow list: if isAdmin() || (isSignedIn() && existing().configId == 'operations');
+      allow create: if isValidId(configId)
+        && isVerified()
+        && isValidClubOperationsConfig(incoming())
+        && incoming().configId == configId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(configId)
+        && isVerified()
+        && isValidClubOperationsConfig(incoming())
+        && incoming().configId == existing().configId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'onDutyCoachId',
+          'onDutyCoachLabel',
+          'shiftNote',
+          'nextMemberNumber',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 11. Mandatory Legal Employee Time Clock (/staffTimeLogs/{logId})
+    // ---------------------------------------------------------
+    match /staffTimeLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId)
+        && isVerified()
+        && isValidStaffTimeLog(incoming())
+        && incoming().logId == logId
+        && incoming().recordedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(logId)
+        && isVerified()
+        && isValidStaffTimeLog(incoming())
+        && incoming().logId == existing().logId
+        && incoming().employeeId == existing().employeeId
+        && incoming().dateIso == existing().dateIso
+        && incoming().clockInIso == existing().clockInIso
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'clockOutIso',
+          'clockOutLabel',
+          'workedMinutes',
+          'recordedByUid',
+          'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
     }
   }
 }

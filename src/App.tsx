@@ -13,9 +13,11 @@ import {
   PlayCircle,
   QrCode,
   Trophy,
+  UserCheck,
 } from 'lucide-react';
 import { AccessPassModal } from './components/AccessPassModal';
 import { AdminDashboardView } from './components/AdminDashboardView';
+import { AppTutorialModal, type TutorialModalTab } from './components/AppTutorialModal';
 import { BrandLogo } from './components/BrandLogo';
 import { ClassesView } from './components/ClassesView';
 import { ClubView } from './components/ClubView';
@@ -30,7 +32,11 @@ import {
 } from './components/PresentationKitModal';
 import { PWAEntryManager, PWAInstallButton } from './components/PWAInstallPrompt';
 import { RegistrationView } from './components/RegistrationView';
-import { TurnstileScannerView } from './components/TurnstileScannerView';
+import {
+  TurnstileScannerView,
+  type StaffQrClockResult,
+} from './components/TurnstileScannerView';
+import type { WalkInMemberCreateInput } from './components/ReceptionLivePanel';
 import { WorkoutView } from './components/WorkoutView';
 import {
   BOOTSTRAPPED_OWNER_EMAIL,
@@ -46,17 +52,22 @@ import {
   cancelLiveClassBooking,
   checkIsLiveAdmin,
   createWalkInPilotMember,
+  deleteLiveClubAnnouncement,
   fetchAllLiveMembersFromServer,
   logLiveWorkoutSession,
   publishClubAnnouncement,
   publishLiveRoutine,
+  recordLiveStaffClockEvent,
   removeAuthorizedStaffEmail,
+  replyToLiveMemberSuggestion,
+  saveClubOperationsConfig,
   sendLiveMessage,
   setLiveMemberFeeStatus,
   submitLiveMemberSuggestion,
   subscribeAllLiveMembers,
   subscribeAuthorizedStaff,
   subscribeClubAnnouncements,
+  subscribeClubOperationsConfig,
   subscribeLiveAccessLogs,
   subscribeLiveClassBookings,
   subscribeLiveMemberSelf,
@@ -64,7 +75,9 @@ import {
   subscribeLiveRoutines,
   subscribeLiveWorkoutLogs,
   subscribeMemberSuggestions,
+  subscribeStaffTimeLogs,
   syncLiveClassBooking,
+  updateLiveClubAnnouncement,
   updateLiveMemberReceptionSettings,
   upsertSignedInMemberProfile,
   type LiveAccessLog,
@@ -73,6 +86,7 @@ import {
   type LiveDirectMessageDoc,
   type LiveGymMember,
   type LiveWorkoutLogDoc,
+  type PurchasePointsQrOutcome,
 } from './services/liveGymService';
 import {
   dispatchBackgroundPush,
@@ -123,18 +137,23 @@ import {
   INITIAL_MONTHLY_CHALLENGES,
   INITIAL_PEER_CHALLENGES,
   INITIAL_SHARED_WORKOUTS,
+  INITIAL_STAFF_EMPLOYEES,
+  INITIAL_STAFF_TIME_LOGS,
   INITIAL_STRENGTH_LEADERBOARD,
 } from './data/seedData';
 import { getMachineByCode } from './data/teljuCatalog';
 import type {
   ActiveExercise,
+  ActivityPack,
   AppWorkspaceMode,
   ChallengeAttempt,
   ClassCancellationRecord,
   ClubAnnouncement,
   ClubAnnouncementCategory,
+  ClubAnnouncementMediaType,
   ClubFriendProfile,
   ClubMemberRecord,
+  ClubOperationsConfig,
   CoachRoutine,
   CompletedWorkout,
   DirectMessage,
@@ -146,22 +165,32 @@ import type {
   LoyaltyReward,
   MainTab,
   MemberProfile,
+  MembershipTier,
   MemberSuggestion,
   MemberSuggestionCategory,
   MonthlyChallengeCategory,
   MonthlyClubChallenge,
   MuscleGroup,
+  OnDutyCoachId,
   PeerChallengeMode,
   PeerWorkoutChallenge,
   SharedWorkoutPost,
+  StaffEmployee,
+  StaffTimeLog,
   StrengthLiftAttempt,
   TeljuMachine,
 } from './types/gym';
 import {
-  getAtRiskMembers,
   transitionFriendshipStatus,
   transitionPeerChallengeStatus,
 } from './utils/gymLogic';
+import {
+  buildToroActivityPack,
+  computeNextMemberNumber,
+  computeShiftMinutes,
+  formatSequentialMemberCode,
+  getOnDutyCoachDisplayLabel,
+} from './utils/direccionLogic';
 import {
   consumeActivityPackToken,
   getDisplayAlias,
@@ -180,6 +209,26 @@ import {
   resolveStandaloneAppId,
   type StandaloneAppId,
 } from './utils/appIdentity';
+
+const DEFAULT_CLUB_OPERATIONS_CONFIG: ClubOperationsConfig = {
+  configId: 'operations',
+  onDutyCoachId: 'coach-javi',
+  onDutyCoachLabel: getOnDutyCoachDisplayLabel('coach-javi'),
+  shiftNote: 'Turno de mañana y tarde en sala Telju',
+  nextMemberNumber: 43,
+};
+
+function getDefaultMonthlyFeeForTier(tier: MembershipTier): number {
+  if (tier === 'Socio Fundador') return 34.9;
+  if (tier === 'Socio Club') return 46.9;
+  return 0;
+}
+
+function getTodayIsoDate(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
 
 const STORAGE_KEY = 'fitnessdreams_app_state_v6';
 const PREVIOUS_STORAGE_KEY_V5 = 'fitnessdreams_app_state_v5';
@@ -210,6 +259,9 @@ interface PersistedState {
   memberSuggestions: MemberSuggestion[];
   walkInMembers: LiveGymMember[];
   localAuthorizedStaff: AuthorizedStaffRecord[];
+  clubOperationsConfig: ClubOperationsConfig;
+  staffEmployees: StaffEmployee[];
+  staffTimeLogs: StaffTimeLog[];
 }
 
 function getInitialWorkspaceMode(): AppWorkspaceMode {
@@ -272,6 +324,9 @@ function loadInitialState(): PersistedState {
     memberSuggestions: INITIAL_MEMBER_SUGGESTIONS,
     walkInMembers: [],
     localAuthorizedStaff: [],
+    clubOperationsConfig: DEFAULT_CLUB_OPERATIONS_CONFIG,
+    staffEmployees: INITIAL_STAFF_EMPLOYEES,
+    staffTimeLogs: INITIAL_STAFF_TIME_LOGS,
   };
 
   try {
@@ -330,7 +385,7 @@ function loadInitialState(): PersistedState {
       coachRoutines: mergedRoutines,
       profile: mergedProfile,
       classes:
-        Array.isArray(parsed.classes) && parsed.classes.length >= 6
+        Array.isArray(parsed.classes) && parsed.classes.length >= 14
           ? parsed.classes
           : defaults.classes,
       classCancellations: Array.isArray(parsed.classCancellations)
@@ -362,6 +417,18 @@ function loadInitialState(): PersistedState {
       localAuthorizedStaff: Array.isArray(parsed.localAuthorizedStaff)
         ? parsed.localAuthorizedStaff
         : [],
+      clubOperationsConfig:
+        parsed.clubOperationsConfig && typeof parsed.clubOperationsConfig.onDutyCoachId === 'string'
+          ? { ...defaults.clubOperationsConfig, ...parsed.clubOperationsConfig }
+          : defaults.clubOperationsConfig,
+      staffEmployees:
+        Array.isArray(parsed.staffEmployees) && parsed.staffEmployees.length > 0
+          ? parsed.staffEmployees
+          : defaults.staffEmployees,
+      staffTimeLogs:
+        Array.isArray(parsed.staffTimeLogs) && parsed.staffTimeLogs.length > 0
+          ? parsed.staffTimeLogs
+          : defaults.staffTimeLogs,
     };
   } catch {
     return defaults;
@@ -390,6 +457,10 @@ export default function App() {
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [editingProfile, setEditingProfile] = useState(false);
   const [presentationKitTab, setPresentationKitTab] = useState<PresentationKitTab | null>(null);
+  const [appTutorialModal, setAppTutorialModal] = useState<{
+    appKey: 'socio' | 'coach' | 'direccion';
+    tab: TutorialModalTab;
+  } | null>(null);
 
   // Firebase Auth & Real-Time Cloud Pilot State
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -407,6 +478,10 @@ export default function App() {
   const [liveAuthorizedStaff, setLiveAuthorizedStaff] = useState<AuthorizedStaffRecord[]>([]);
   const [liveAnnouncements, setLiveAnnouncements] = useState<ClubAnnouncement[]>([]);
   const [liveSuggestions, setLiveSuggestions] = useState<MemberSuggestion[]>([]);
+  const [liveOperationsConfig, setLiveOperationsConfig] = useState<ClubOperationsConfig | null>(
+    null
+  );
+  const [liveStaffTimeLogs, setLiveStaffTimeLogs] = useState<StaffTimeLog[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<{
     tone: 'success' | 'warning' | 'info';
@@ -438,6 +513,18 @@ export default function App() {
   const [localDemoFeeOverrides, setLocalDemoFeeOverrides] = useState<Record<string, FeeStatus>>(
     () => (INITIAL_CLUB_MEMBERS[0] ? { [INITIAL_CLUB_MEMBERS[0].id]: 'pendiente' } : {})
   );
+  const [localDemoSettingsOverrides, setLocalDemoSettingsOverrides] = useState<
+    Record<
+      string,
+      {
+        tier?: MembershipTier;
+        monthlyFee?: number;
+        billingDay?: number;
+        loyaltyPoints?: number;
+        activityPacks?: ActivityPack[];
+      }
+    >
+  >({});
 
   useEffect(() => {
     profileRef.current = state.profile;
@@ -479,6 +566,21 @@ export default function App() {
           directMessages: Array.isArray(incoming.directMessages)
             ? incoming.directMessages
             : prev.directMessages,
+          clubOperationsConfig: incoming.clubOperationsConfig
+            ? { ...prev.clubOperationsConfig, ...incoming.clubOperationsConfig }
+            : prev.clubOperationsConfig,
+          staffEmployees: Array.isArray(incoming.staffEmployees)
+            ? incoming.staffEmployees
+            : prev.staffEmployees,
+          staffTimeLogs: Array.isArray(incoming.staffTimeLogs)
+            ? incoming.staffTimeLogs
+            : prev.staffTimeLogs,
+          clubAnnouncements: Array.isArray(incoming.clubAnnouncements)
+            ? incoming.clubAnnouncements
+            : prev.clubAnnouncements,
+          memberSuggestions: Array.isArray(incoming.memberSuggestions)
+            ? incoming.memberSuggestions
+            : prev.memberSuggestions,
         }));
       } catch {
         // Ignore malformed external storage payloads
@@ -629,6 +731,11 @@ export default function App() {
               typeof selfDoc.loyaltyPoints === 'number'
                 ? selfDoc.loyaltyPoints
                 : prev.profile.loyaltyPoints,
+            memberNumber: selfDoc.memberNumber ?? prev.profile.memberNumber,
+            activityPacks:
+              Array.isArray(selfDoc.activityPacks) && selfDoc.activityPacks.length > 0
+                ? selfDoc.activityPacks
+                : prev.profile.activityPacks,
             founderNumber: selfDoc.memberCode,
             streakDays: Math.max(prev.profile.streakDays, selfDoc.streakDays),
           },
@@ -750,6 +857,7 @@ export default function App() {
     unsubs.push(subscribeLiveWorkoutLogs(isLiveAdmin, authUser.uid, setLiveWorkoutLogs));
     unsubs.push(subscribeClubAnnouncements(isLiveAdmin, setLiveAnnouncements));
     unsubs.push(subscribeMemberSuggestions(isLiveAdmin, authUser.uid, setLiveSuggestions));
+    unsubs.push(subscribeClubOperationsConfig(setLiveOperationsConfig));
 
     // 3. Admin-only real members directory & authorized gym/coach accounts
     if (isLiveAdmin) {
@@ -823,6 +931,7 @@ export default function App() {
         )
       );
       unsubs.push(subscribeAuthorizedStaff(setLiveAuthorizedStaff));
+      unsubs.push(subscribeStaffTimeLogs(setLiveStaffTimeLogs));
     }
 
     return () => {
@@ -905,6 +1014,8 @@ export default function App() {
       monthlyFee: state.profile.monthlyFee,
       billingDay: state.profile.billingDay,
       loyaltyPoints: state.profile.loyaltyPoints,
+      memberNumber: state.profile.memberNumber,
+      activityPacks: state.profile.activityPacks,
       streakDays: state.profile.streakDays,
       totalCheckIns: state.profile.checkedInToday ? 1 : 0,
       lastCheckInLabel: state.profile.lastCheckInTime
@@ -916,28 +1027,57 @@ export default function App() {
       isRealMember: false,
     };
 
-    const seeded: LiveGymMember[] = state.clubMembers.slice(0, 5).map((m) => ({
-      id: m.id,
-      uid: m.id,
-      memberCode: sanitizeMemberCode(m.memberTag),
-      name: m.name,
-      tier: m.plan,
-      goal: m.preferredActivity,
-      feeStatus: localDemoFeeOverrides[m.id] ?? 'al-dia',
-      monthlyFee: m.monthlyFee,
-      billingDay: 5,
-      loyaltyPoints: 120,
-      streakDays: m.streakDays,
-      totalCheckIns: Math.max(1, m.streakDays),
-      lastCheckInLabel: m.lastVisitLabel,
-      daysSinceLastVisit: m.daysSinceLastVisit,
-      outreachStatus: m.outreachStatus,
-      assignedCoach: m.assignedCoach,
-      isRealMember: false,
-    }));
+    const seeded: LiveGymMember[] = state.clubMembers.slice(0, 6).map((m, idx) => {
+      const ov = localDemoSettingsOverrides[m.id];
+      return {
+        id: m.id,
+        uid: m.id,
+        memberNumber: 10 + idx,
+        memberCode: sanitizeMemberCode(m.memberTag),
+        name: m.name,
+        alias: getDisplayAlias(undefined, m.name),
+        tier: ov?.tier ?? m.plan,
+        goal: m.preferredActivity,
+        feeStatus: localDemoFeeOverrides[m.id] ?? 'al-dia',
+        monthlyFee: ov?.monthlyFee ?? m.monthlyFee,
+        billingDay: ov?.billingDay ?? 5,
+        loyaltyPoints: ov?.loyaltyPoints ?? 120,
+        activityPacks:
+          ov?.activityPacks ??
+          (idx === 0
+            ? [{ ...buildToroActivityPack('Jiu-Jitsu', 8), usedClasses: 3 }]
+            : idx === 1
+              ? [{ ...buildToroActivityPack('Boxeo', 8), usedClasses: 2 }]
+              : []),
+        streakDays: m.streakDays,
+        totalCheckIns: Math.max(1, m.streakDays),
+        lastCheckInLabel: m.lastVisitLabel,
+        daysSinceLastVisit: m.daysSinceLastVisit,
+        outreachStatus: m.outreachStatus,
+        assignedCoach: m.assignedCoach,
+        isRealMember: false,
+      };
+    });
 
     return [...state.walkInMembers, selfMember, ...seeded];
-  }, [localDemoFeeOverrides, state.clubMembers, state.profile, state.walkInMembers]);
+  }, [
+    localDemoFeeOverrides,
+    localDemoSettingsOverrides,
+    state.clubMembers,
+    state.profile,
+    state.walkInMembers,
+  ]);
+
+  const effectiveOperationsConfig = useMemo<ClubOperationsConfig>(
+    () => liveOperationsConfig ?? state.clubOperationsConfig,
+    [liveOperationsConfig, state.clubOperationsConfig]
+  );
+
+  const mergedStaffTimeLogs = useMemo<StaffTimeLog[]>(() => {
+    if (liveStaffTimeLogs.length === 0) return state.staffTimeLogs;
+    const liveIds = new Set(liveStaffTimeLogs.map((l) => l.id));
+    return [...liveStaffTimeLogs, ...state.staffTimeLogs.filter((l) => !liveIds.has(l.id))];
+  }, [liveStaffTimeLogs, state.staffTimeLogs]);
 
   const mergedClubAnnouncements = useMemo<ClubAnnouncement[]>(() => {
     if (liveAnnouncements.length === 0) return state.clubAnnouncements;
@@ -1357,9 +1497,10 @@ export default function App() {
   const handleUpdateMemberReceptionSettings = async (
     memberId: string,
     updates: {
-      tier?: 'Socio Fundador' | 'Socio Club';
+      tier?: MembershipTier;
       billingDay?: number;
       loyaltyPoints?: number;
+      activityPacks?: ActivityPack[];
     }
   ) => {
     if (isLiveAdmin && liveMembers.some((m) => m.id === memberId)) {
@@ -1367,11 +1508,7 @@ export default function App() {
       return;
     }
     const nextMonthlyFee =
-      updates.tier === 'Socio Fundador'
-        ? 34.9
-        : updates.tier === 'Socio Club'
-          ? 46.9
-          : undefined;
+      updates.tier !== undefined ? getDefaultMonthlyFeeForTier(updates.tier) : undefined;
     if (memberId === (state.profile.memberId || 'current-user')) {
       setState((prev) => {
         const addedPts =
@@ -1402,29 +1539,178 @@ export default function App() {
               typeof updates.loyaltyPoints === 'number'
                 ? updates.loyaltyPoints
                 : prev.profile.loyaltyPoints,
+            activityPacks: updates.activityPacks ?? prev.profile.activityPacks,
             pointsHistory: nextHistory,
           },
         };
       });
       return;
     }
+    const isWalkIn = state.walkInMembers.some((m) => m.id === memberId);
+    if (isWalkIn) {
+      setState((prev) => ({
+        ...prev,
+        walkInMembers: prev.walkInMembers.map((m) =>
+          m.id === memberId
+            ? {
+                ...m,
+                tier: updates.tier ?? m.tier,
+                monthlyFee: nextMonthlyFee ?? m.monthlyFee,
+                billingDay: updates.billingDay ?? m.billingDay,
+                loyaltyPoints:
+                  typeof updates.loyaltyPoints === 'number'
+                    ? updates.loyaltyPoints
+                    : m.loyaltyPoints,
+                activityPacks: updates.activityPacks ?? m.activityPacks,
+              }
+            : m
+        ),
+      }));
+      return;
+    }
+    setLocalDemoSettingsOverrides((prev) => ({
+      ...prev,
+      [memberId]: {
+        ...(prev[memberId] ?? {}),
+        ...(updates.tier !== undefined ? { tier: updates.tier, monthlyFee: nextMonthlyFee } : {}),
+        ...(updates.billingDay !== undefined ? { billingDay: updates.billingDay } : {}),
+        ...(updates.loyaltyPoints !== undefined ? { loyaltyPoints: updates.loyaltyPoints } : {}),
+        ...(updates.activityPacks !== undefined ? { activityPacks: updates.activityPacks } : {}),
+      },
+    }));
+  };
+
+  const handleSelectOnDutyCoach = async (
+    onDutyCoachId: OnDutyCoachId,
+    shiftNote?: string
+  ) => {
+    const label = getOnDutyCoachDisplayLabel(onDutyCoachId);
+    const nextConfig: ClubOperationsConfig = {
+      ...effectiveOperationsConfig,
+      configId: 'operations',
+      onDutyCoachId,
+      onDutyCoachLabel: label,
+      shiftNote: shiftNote ?? effectiveOperationsConfig.shiftNote,
+      updatedAtLabel: `Hoy, ${new Date().toLocaleTimeString('es-ES', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })}`,
+    };
     setState((prev) => ({
       ...prev,
-      walkInMembers: prev.walkInMembers.map((m) =>
-        m.id === memberId
-          ? {
-              ...m,
-              tier: updates.tier ?? m.tier,
-              monthlyFee: nextMonthlyFee ?? m.monthlyFee,
-              billingDay: updates.billingDay ?? m.billingDay,
-              loyaltyPoints:
-                typeof updates.loyaltyPoints === 'number'
-                  ? updates.loyaltyPoints
-                  : m.loyaltyPoints,
-            }
-          : m
-      ),
+      clubOperationsConfig: nextConfig,
     }));
+    if (authUser && isLiveAdmin) {
+      try {
+        await saveClubOperationsConfig({
+          onDutyCoachId,
+          shiftNote,
+          nextMemberNumber: nextConfig.nextMemberNumber,
+          updatedByUid: authUser.uid,
+        });
+      } catch {
+        // Keep local update smoothly
+      }
+    }
+  };
+
+  const handleStaffClockToggle = async (
+    employee: StaffEmployee,
+    source: 'qr' | 'manual'
+  ): Promise<void> => {
+    const now = new Date();
+    const todayIso = getTodayIsoDate(now);
+    const nowIso = now.toISOString();
+    const nowLabel = now.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+    const openLog = mergedStaffTimeLogs.find(
+      (log) => log.employeeId === employee.id && log.dateIso === todayIso && !log.clockOutIso
+    );
+
+    const updatedLog: StaffTimeLog = openLog
+      ? {
+          ...openLog,
+          clockOutIso: nowIso,
+          clockOutLabel: nowLabel,
+          workedMinutes: Math.max(1, computeShiftMinutes(openLog.clockInIso, nowIso)),
+          source,
+        }
+      : {
+          id: `stl_${employee.id}_${Date.now()}`,
+          employeeId: employee.id,
+          employeeName: employee.name,
+          employeeRole: employee.role,
+          dateIso: todayIso,
+          clockInIso: nowIso,
+          clockInLabel: nowLabel,
+          workedMinutes: 0,
+          source,
+        };
+
+    setState((prev) => ({
+      ...prev,
+      staffTimeLogs: openLog
+        ? prev.staffTimeLogs.map((l) => (l.id === openLog.id ? updatedLog : l))
+        : [updatedLog, ...prev.staffTimeLogs],
+    }));
+
+    if (authUser && isLiveAdmin) {
+      try {
+        await recordLiveStaffClockEvent({
+          employeeId: employee.id,
+          employeeName: employee.name,
+          employeeRole: employee.role,
+          source,
+          recordedByUid: authUser.uid,
+          existingLogs: mergedStaffTimeLogs,
+        });
+      } catch {
+        // Keep local log smoothly
+      }
+    }
+  };
+
+  const handleStaffQrClock = async (
+    employeeId: string,
+    employeeName: string
+  ): Promise<StaffQrClockResult | null> => {
+    const found: StaffEmployee =
+      state.staffEmployees.find(
+        (e) => e.id.toLowerCase() === employeeId.trim().toLowerCase()
+      ) ?? {
+        id: employeeId.trim(),
+        name: employeeName.trim() || employeeId.trim(),
+        role: 'Recepción',
+        defaultShiftLabel: '09:00 - 17:00',
+      };
+    const now = new Date();
+    const todayIso = getTodayIsoDate(now);
+    const nowIso = now.toISOString();
+    const nowLabel = now.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+    const openLog = mergedStaffTimeLogs.find(
+      (log) => log.employeeId === found.id && log.dateIso === todayIso && !log.clockOutIso
+    );
+    await handleStaffClockToggle(found, 'qr');
+    return {
+      action: openLog ? 'salida' : 'entrada',
+      employeeId: found.id,
+      employeeName: found.name,
+      timeLabel: nowLabel,
+      workedMinutes: openLog ? Math.max(1, computeShiftMinutes(openLog.clockInIso, nowIso)) : 0,
+    };
+  };
+
+  const handleAddStaffEmployee = (emp: StaffEmployee) => {
+    setState((prev) => ({
+      ...prev,
+      staffEmployees: [...prev.staffEmployees, emp],
+    }));
+  };
+
+  const handlePurchasePointsAwarded = (outcome: PurchasePointsQrOutcome) => {
+    if (!outcome.memberId) return;
+    void handleUpdateMemberReceptionSettings(outcome.memberId, {
+      loyaltyPoints: outcome.newBalance,
+    });
   };
 
   const handleRefreshLiveMembers = async (): Promise<{ count: number; error?: string }> => {
@@ -1467,14 +1753,43 @@ export default function App() {
     }
   };
 
-  const handleCreateWalkInMember = async (input: {
-    name: string;
-    phone: string;
-    email?: string;
-    tier: 'Socio Fundador' | 'Socio Club';
-    feeStatus: FeeStatus;
-    assignedCoach: string;
-  }): Promise<{ savedToCloud: boolean; member: LiveGymMember }> => {
+  const handleCreateWalkInMember = async (
+    input: WalkInMemberCreateInput
+  ): Promise<{ savedToCloud: boolean; member: LiveGymMember }> => {
+    const assignedNumber =
+      input.memberNumber ??
+      computeNextMemberNumber(
+        [...liveMembers, ...localDemoMembers],
+        effectiveOperationsConfig.nextMemberNumber
+      );
+    const enrichedInput: WalkInMemberCreateInput = {
+      ...input,
+      memberNumber: assignedNumber,
+    };
+
+    const advanceCounter = async () => {
+      const nextCounter = assignedNumber + 1;
+      setState((prev) => ({
+        ...prev,
+        clubOperationsConfig: {
+          ...prev.clubOperationsConfig,
+          nextMemberNumber: nextCounter,
+        },
+      }));
+      if (authUser && isLiveAdmin) {
+        try {
+          await saveClubOperationsConfig({
+            onDutyCoachId: effectiveOperationsConfig.onDutyCoachId,
+            shiftNote: effectiveOperationsConfig.shiftNote,
+            nextMemberNumber: nextCounter,
+            updatedByUid: authUser.uid,
+          });
+        } catch {
+          // Ignore counter cloud sync failure
+        }
+      }
+    };
+
     const effectiveAdmin = Boolean(
       authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
     );
@@ -1484,7 +1799,8 @@ export default function App() {
       }
       setAuthError(null);
       try {
-        const created = await createWalkInPilotMember(input);
+        const created = await createWalkInPilotMember(enrichedInput);
+        await advanceCounter();
         // Optimistically prepend so Reception PC and Coach Javi show the new member immediately
         setLiveMembers((prev) => [created, ...prev.filter((m) => m.id !== created.id)]);
         // Verify full list from Firebase server in background
@@ -1510,12 +1826,17 @@ export default function App() {
     const created: LiveGymMember = {
       id: localId,
       uid: localId,
-      memberCode: generateMemberCodeFromUid(localId),
+      memberNumber: assignedNumber,
+      memberCode: formatSequentialMemberCode(assignedNumber) || generateMemberCodeFromUid(localId),
       name: input.name,
+      alias: input.alias?.trim() || getDisplayAlias(undefined, input.name),
       tier: input.tier,
       goal: 'Alta en recepción',
       feeStatus: input.feeStatus,
-      monthlyFee: input.tier === 'Socio Fundador' ? 34.9 : 46.9,
+      monthlyFee: getDefaultMonthlyFeeForTier(input.tier),
+      billingDay: input.billingDay ?? 5,
+      loyaltyPoints: 0,
+      activityPacks: input.activityPacks ?? [],
       streakDays: 0,
       totalCheckIns: 0,
       lastCheckInLabel: 'Alta en mostrador (local)',
@@ -1529,6 +1850,10 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       walkInMembers: [created, ...prev.walkInMembers],
+      clubOperationsConfig: {
+        ...prev.clubOperationsConfig,
+        nextMemberNumber: assignedNumber + 1,
+      },
     }));
     return { savedToCloud: false, member: created };
   };
@@ -1544,10 +1869,6 @@ export default function App() {
       activeCoachId: coachId,
     }));
   };
-
-  const uncontactedRiskCount = getAtRiskMembers(state.clubMembers, 10).filter(
-    (m) => m.outreachStatus === 'pendiente'
-  ).length;
 
   const handleCompleteRegistration = async (data: {
     name: string;
@@ -2368,8 +2689,11 @@ export default function App() {
 
       // Dispatch closed-app background Web Push (iOS Home Screen PWA + Android + Desktop)
       const isCoachSender = msg.senderRole === 'coach';
+      const isReceptionThread = msg.coachId === 'recepcion';
       const senderLabel = isCoachSender
-        ? `Coach ${msg.senderName}`
+        ? isReceptionThread
+          ? 'Recepción FitnessDreams'
+          : `Coach ${msg.senderName}`
         : msg.senderName || 'Socio FitnessDreams';
       const pushBody =
         msg.kind === 'audio'
@@ -2377,14 +2701,18 @@ export default function App() {
           : (msg.text || 'Nuevo mensaje en FitnessDreams').slice(0, 140);
       const targetUrl = isCoachSender
         ? '/'
-        : msg.coachId === 'coach-joel'
-          ? '/?mode=coach-joel'
-          : '/?mode=coach-javi';
+        : isReceptionThread
+          ? '/?mode=direccion'
+          : msg.coachId === 'coach-joel'
+            ? '/?mode=coach-joel'
+            : '/?mode=coach-javi';
       const targetIcon = isCoachSender
         ? '/icon-pedestal-192.png'
-        : msg.coachId === 'coach-joel'
-          ? '/icon-coach-joel-192.png'
-          : '/icon-coach-javi-192.png';
+        : isReceptionThread
+          ? '/icon-direccion-192.png'
+          : msg.coachId === 'coach-joel'
+            ? '/icon-coach-joel-192.png'
+            : '/icon-coach-javi-192.png';
 
       void dispatchBackgroundPush({
         user: authUser,
@@ -2555,6 +2883,8 @@ export default function App() {
     scheduleLabel: string;
     djName?: string;
     djStyle?: string;
+    mediaType?: ClubAnnouncementMediaType;
+    mediaUrl?: string;
   }) => {
     const now = new Date();
     const created: ClubAnnouncement = {
@@ -2565,6 +2895,8 @@ export default function App() {
       scheduleLabel: input.scheduleLabel,
       djName: input.djName,
       djStyle: input.djStyle,
+      mediaType: input.mediaType ?? 'none',
+      mediaUrl: input.mediaUrl,
       active: true,
       createdAtLabel: `Hoy, ${String(now.getHours()).padStart(2, '0')}:${String(
         now.getMinutes()
@@ -2584,9 +2916,87 @@ export default function App() {
           scheduleLabel: input.scheduleLabel,
           djName: input.djName,
           djStyle: input.djStyle,
+          mediaType: input.mediaType ?? 'none',
+          mediaUrl: input.mediaUrl,
         });
       } catch {
         // Keep local item smoothly
+      }
+    }
+  };
+
+  const handleUpdateAnnouncement = async (
+    announcementId: string,
+    updates: {
+      category?: ClubAnnouncementCategory;
+      title?: string;
+      body?: string;
+      scheduleLabel?: string;
+      djName?: string;
+      djStyle?: string;
+      mediaType?: ClubAnnouncementMediaType;
+      mediaUrl?: string;
+      active?: boolean;
+    }
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      clubAnnouncements: prev.clubAnnouncements.map((a) =>
+        a.id === announcementId ? { ...a, ...updates } : a
+      ),
+    }));
+    if (authUser && isLiveAdmin && liveAnnouncements.some((a) => a.id === announcementId)) {
+      try {
+        await updateLiveClubAnnouncement(announcementId, updates);
+      } catch {
+        // Keep local update smoothly
+      }
+    }
+  };
+
+  const handleDeleteAnnouncement = async (announcementId: string) => {
+    setState((prev) => ({
+      ...prev,
+      clubAnnouncements: prev.clubAnnouncements.filter((a) => a.id !== announcementId),
+    }));
+    if (authUser && isLiveAdmin && liveAnnouncements.some((a) => a.id === announcementId)) {
+      try {
+        await deleteLiveClubAnnouncement(announcementId);
+      } catch {
+        // Keep local deletion smoothly
+      }
+    }
+  };
+
+  const handleReplySuggestion = async (
+    suggestionId: string,
+    replyText: string,
+    repliedByName: string
+  ) => {
+    const cleanReply = replyText.trim();
+    if (!cleanReply) return;
+    setState((prev) => ({
+      ...prev,
+      memberSuggestions: prev.memberSuggestions.map((s) =>
+        s.id === suggestionId
+          ? {
+              ...s,
+              status: 'revisada',
+              adminReply: cleanReply,
+              repliedByName,
+            }
+          : s
+      ),
+    }));
+    if (authUser && isLiveAdmin && liveSuggestions.some((s) => s.id === suggestionId)) {
+      try {
+        await replyToLiveMemberSuggestion({
+          suggestionId,
+          replyText: cleanReply,
+          repliedByName,
+        });
+      } catch {
+        // Keep local reply smoothly
       }
     }
   };
@@ -2600,6 +3010,7 @@ export default function App() {
     const alias = getDisplayAlias(state.profile.alias, state.profile.name);
     const created: MemberSuggestion = {
       id: `sug-${Date.now()}`,
+      authorUid: authUser?.uid || state.profile.memberId || 'current-user',
       category: input.category,
       message: input.message,
       authorAlias: input.anonymous ? 'Anónimo' : alias,
@@ -2740,6 +3151,9 @@ export default function App() {
         liveMembers={liveMembers}
         localFallbackMembers={localDemoMembers}
         liveAccessLogs={liveAccessLogs}
+        staffEmployees={state.staffEmployees}
+        onStaffQrClock={handleStaffQrClock}
+        onPurchasePointsAwarded={handlePurchasePointsAwarded}
         onExitScanner={() => setWorkspaceMode('direccion')}
       />
     );
@@ -2798,9 +3212,9 @@ export default function App() {
               : 'border-[#00A8FF]/35'
         }`}
       >
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
+        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-6">
           {/* Zone 1: Brand Lockup + Unmistakable Per-App Identity Badge */}
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => {
@@ -2811,10 +3225,15 @@ export default function App() {
               aria-label="Ir a inicio de FitnessDreams"
               className="flex items-center whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <BrandLogo variant="navbar" size={38} />
+              <span className="hidden sm:inline-flex">
+                <BrandLogo variant="navbar" size={38} />
+              </span>
+              <span className="inline-flex sm:hidden">
+                <BrandLogo variant="mark" size={34} />
+              </span>
             </button>
             {workspaceMode === 'coach' && (
-              <span className="inline-flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-xl bg-amber-500/18 border border-amber-500/50 text-[11px] font-black uppercase tracking-wider text-amber-200 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1.5 sm:gap-2 pl-1 pr-2 sm:pr-2.5 py-1 rounded-xl bg-amber-500/18 border border-amber-500/50 text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-amber-200 whitespace-nowrap shrink-0">
                 <img
                   src={appConfig.icon192Href}
                   alt={appConfig.shortName}
@@ -2824,13 +3243,14 @@ export default function App() {
               </span>
             )}
             {workspaceMode === 'direccion' && (
-              <span className="inline-flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-400/55 text-[11px] font-black uppercase tracking-wider text-amber-200 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1.5 sm:gap-2 pl-1 pr-2 sm:pr-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-400/55 text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-amber-200 whitespace-nowrap shrink-0">
                 <img
                   src="/icon-direccion-192.png"
                   alt="Dirección FitnessDreams"
                   className="w-6 h-6 rounded-lg object-cover border border-amber-400/70 shrink-0"
                 />
-                <span>Recepción · Dirección</span>
+                <span className="hidden md:inline">Recepción · Dirección</span>
+                <span className="md:hidden">Dirección</span>
               </span>
             )}
           </div>
@@ -2839,7 +3259,7 @@ export default function App() {
           {workspaceMode === 'socio' && (
             <nav
               aria-label="Navegación principal"
-              className="hidden md:flex items-center gap-7 text-sm font-medium"
+              className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium"
             >
               {NAV_ITEMS.map((item) => {
                 const isActive = activeTab === item.id;
@@ -2862,46 +3282,111 @@ export default function App() {
             </nav>
           )}
 
-          {/* Zone 3: App-Specific Primary Action */}
-          <div className="shrink-0 flex items-center gap-2">
+          {/* Zone 3: App-Specific Primary Action + Install / Video / PDF Cluster */}
+          <div className="shrink-0 flex items-center gap-1.5 sm:gap-2">
             {workspaceMode === 'socio' ? (
-              <button
-                type="button"
-                onClick={() => setIsAccessModalOpen(true)}
-                className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  state.profile.feeStatus === 'pendiente'
-                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                    : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D]'
-                }`}
-              >
-                <QrCode className="w-4 h-4" />
-                Pase QR
-              </button>
+              <>
+                <PWAInstallButton compact appId="socio" />
+                <button
+                  type="button"
+                  onClick={() => setAppTutorialModal({ appKey: 'socio', tab: 'video' })}
+                  aria-label="Ver vídeo tutorial App Socio"
+                  title="Vídeo Tutorial App Socio (Voz Enceladus)"
+                  className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-lg bg-[#0D1624] hover:bg-[#00A8FF]/20 border border-[#00A8FF]/45 text-[#33C1FF] hover:text-white text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <PlayCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Vídeo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAppTutorialModal({ appKey: 'socio', tab: 'pdf' })}
+                  aria-label="Abrir guía PDF App Socio"
+                  title="Guía Completa PDF App Socio"
+                  className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-lg bg-[#0D1624] hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[#33C1FF] shrink-0" />
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsAccessModalOpen(true)}
+                  className={`min-h-[38px] px-2.5 sm:px-4 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    state.profile.feeStatus === 'pendiente'
+                      ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                      : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D]'
+                  }`}
+                >
+                  <QrCode className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">Pase QR</span>
+                  <span className="sm:hidden">QR</span>
+                </button>
+              </>
             ) : workspaceMode === 'coach' ? (
               <>
                 <a
                   href="/"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="min-h-[40px] px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-[11px] sm:text-xs font-black flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0"
                 >
-                  <QrCode className="w-4 h-4 shrink-0" />
+                  <QrCode className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                   <span className="hidden sm:inline">Mi App Socio</span>
                   <span className="sm:hidden">Socio</span>
-                  <ExternalLink className="w-3 h-3 shrink-0 opacity-75" />
+                  <ExternalLink className="w-3 h-3 shrink-0 opacity-75 hidden sm:inline" />
                 </a>
                 <PWAInstallButton compact appId={standaloneAppId} />
+                <button
+                  type="button"
+                  onClick={() => setAppTutorialModal({ appKey: 'coach', tab: 'video' })}
+                  aria-label="Ver vídeo tutorial App Coach"
+                  title="Vídeo Tutorial App Coach (Voz Enceladus)"
+                  className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-lg bg-[#0D1624] hover:bg-[#00A8FF]/20 border border-[#00A8FF]/45 text-[#33C1FF] hover:text-white text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <PlayCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Vídeo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAppTutorialModal({ appKey: 'coach', tab: 'pdf' })}
+                  aria-label="Abrir guía PDF App Coach"
+                  title="Guía Completa PDF App Coach"
+                  className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-lg bg-[#0D1624] hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[#33C1FF] shrink-0" />
+                  <span className="hidden sm:inline">PDF</span>
+                </button>
               </>
             ) : (
               <>
                 <PWAInstallButton compact appId="direccion" />
                 <button
                   type="button"
-                  onClick={() => setWorkspaceMode('lector')}
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#04070D] text-xs font-bold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => setAppTutorialModal({ appKey: 'direccion', tab: 'video' })}
+                  aria-label="Ver vídeo tutorial App Dirección"
+                  title="Vídeo Tutorial App Dirección (Voz Enceladus)"
+                  className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-lg bg-amber-500/12 hover:bg-amber-500/24 border border-amber-400/45 text-amber-200 hover:text-white text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Camera className="w-4 h-4" />
-                  Lector QR
+                  <PlayCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Vídeo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAppTutorialModal({ appKey: 'direccion', tab: 'pdf' })}
+                  aria-label="Abrir guía PDF App Dirección"
+                  title="Guía Completa PDF App Dirección"
+                  className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-lg bg-[#0D121B] hover:bg-white/10 border border-amber-400/30 text-amber-100 hover:text-white text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span className="hidden sm:inline">PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceMode('lector')}
+                  className="min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#04070D] text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Camera className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">Lector QR</span>
+                  <span className="sm:hidden">QR</span>
                 </button>
               </>
             )}
@@ -3035,39 +3520,12 @@ export default function App() {
             </div>
           )}
 
-        {/* RECEPTION / DIRECTION-ONLY TOOLS BAR (Completely absent from App Socio and Coach apps) */}
+        {/* CLEAN DIRECTION STATUS BAR (No Cartel A3, No Guías PDF, No Vídeos, No top Socios en riesgo) */}
         {showReceptionToolbar && (
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/8">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setPresentationKitTab('poster')}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0D121B] hover:border-amber-400 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <QrCode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span>Cartel A3</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPresentationKitTab('coach-pdf')}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0D121B] hover:border-amber-400 border border-white/15 text-xs font-semibold text-slate-200 hover:text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <FileText className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span>Guías PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPresentationKitTab('coach-video')}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0D121B] hover:border-amber-400 border border-white/15 text-xs font-semibold text-slate-200 hover:text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <PlayCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span>Vídeos</span>
-              </button>
-              {uncontactedRiskCount > 0 && (
-                <span className="min-h-[34px] px-2.5 py-1 rounded-lg bg-red-950/55 border border-red-500/40 text-xs font-semibold text-red-200 inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span>Socios en riesgo: {uncontactedRiskCount}</span>
-                </span>
-              )}
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/12 border border-amber-400/35 text-xs font-bold text-amber-200">
+              <UserCheck className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span>Turno en sala: {effectiveOperationsConfig.onDutyCoachLabel}</span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -3180,12 +3638,24 @@ export default function App() {
             onCreateWalkInMember={handleCreateWalkInMember}
             onRefreshLiveMembers={handleRefreshLiveMembers}
             isRefreshingMembers={isRefreshingMembers}
-            onOpenPresentationKit={(tab) => setPresentationKitTab(tab)}
+            onOpenPresentationKit={(tab) => {
+              if (tab === 'coach-pdf') {
+                setAppTutorialModal({ appKey: 'coach', tab: 'pdf' });
+              } else if (tab === 'coach-video') {
+                setAppTutorialModal({ appKey: 'coach', tab: 'video' });
+              } else {
+                setPresentationKitTab(tab);
+              }
+            }}
+            clubAnnouncements={mergedClubAnnouncements}
+            memberSuggestions={mergedMemberSuggestions}
+            onPublishAnnouncement={handlePublishAnnouncement}
+            onUpdateAnnouncement={handleUpdateAnnouncement}
+            onDeleteAnnouncement={handleDeleteAnnouncement}
+            onReplySuggestion={handleReplySuggestion}
           />
         ) : workspaceMode === 'direccion' ? (
           <AdminDashboardView
-            activeCoach={activeCoach}
-            onSelectCoach={handleSelectCoach}
             members={state.clubMembers}
             classes={state.classes}
             monthlyChallenges={state.monthlyChallenges}
@@ -3197,14 +3667,9 @@ export default function App() {
             onCreateMonthlyChallenge={handleCreateMonthlyChallenge}
             onToggleChallengeActive={handleToggleChallengeActive}
             onDeleteChallenge={handleDeleteChallenge}
-            onSendCoachRoutine={handleSendCoachRoutine}
             onPreviewInMemberView={() => {
               setWorkspaceMode('socio');
               setActiveTab('club');
-            }}
-            onPreviewRoutinesInMemberView={() => {
-              setWorkspaceMode('socio');
-              setActiveTab('entreno');
             }}
             memberProfile={state.profile}
             directMessages={mergedDirectMessages}
@@ -3212,7 +3677,6 @@ export default function App() {
             notificationPermission={notificationPermission}
             onRequestNotificationPermission={handleRequestNotificationPermission}
             onTestNotification={handleTestNotification}
-            onOpenPresentationKit={(tab) => setPresentationKitTab(tab)}
             authUser={authUser}
             isLiveAdmin={isLiveAdmin}
             isSigningIn={isSigningIn}
@@ -3233,9 +3697,18 @@ export default function App() {
             onRefreshLiveMembers={handleRefreshLiveMembers}
             isRefreshingMembers={isRefreshingMembers}
             onOpenTurnstileScanner={() => setWorkspaceMode('lector')}
+            clubOperationsConfig={effectiveOperationsConfig}
+            onSelectOnDutyCoach={handleSelectOnDutyCoach}
+            staffEmployees={state.staffEmployees}
+            staffTimeLogs={mergedStaffTimeLogs}
+            onStaffClockToggle={handleStaffClockToggle}
+            onAddStaffEmployee={handleAddStaffEmployee}
             clubAnnouncements={mergedClubAnnouncements}
             memberSuggestions={mergedMemberSuggestions}
             onPublishAnnouncement={handlePublishAnnouncement}
+            onUpdateAnnouncement={handleUpdateAnnouncement}
+            onDeleteAnnouncement={handleDeleteAnnouncement}
+            onReplySuggestion={handleReplySuggestion}
           />
         ) : (
           <>
@@ -3274,6 +3747,7 @@ export default function App() {
                 onTestNotification={handleTestNotification}
                 requestedSubtab={requestedWorkoutSubtab}
                 onConsumeRequestedSubtab={() => setRequestedWorkoutSubtab(null)}
+                clubOperationsConfig={effectiveOperationsConfig}
               />
             )}
 
@@ -3323,6 +3797,7 @@ export default function App() {
                 onLoadSharedWorkout={handleLoadSharedWorkout}
                 clubAnnouncements={mergedClubAnnouncements}
                 memberSuggestions={mergedMemberSuggestions}
+                authUid={authUser?.uid ?? null}
                 onSubmitSuggestion={handleSubmitMemberSuggestion}
               />
             )}
@@ -3399,6 +3874,14 @@ export default function App() {
           onClose={() => setPresentationKitTab(null)}
         />
       )}
+
+      {/* Dedicated Per-App Tutorial Modal (Video Enceladus + Complete PDF Guide) */}
+      <AppTutorialModal
+        isOpen={appTutorialModal !== null}
+        appKey={appTutorialModal?.appKey ?? 'socio'}
+        initialTab={appTutorialModal?.tab ?? 'video'}
+        onClose={() => setAppTutorialModal(null)}
+      />
     </div>
   );
 }

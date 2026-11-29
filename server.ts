@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
+import { buildAppTutorialVideo } from './src/server/appTutorialsBuilder';
 import { buildCoachTutorialVideo } from './src/server/coachTutorialBuilder';
 import { buildSetupTutorialVideo } from './src/server/setupTutorialBuilder';
 import { buildNarratedSpotVideo } from './src/server/spotAudioBuilder';
@@ -85,6 +86,22 @@ async function startServer() {
     try {
       const forceRegenerate = Boolean(req.body?.forceRegenerate);
       const result = await buildCoachTutorialVideo(__dirname, forceRegenerate);
+      res.json({ ok: true, ...result });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      res.status(500).json({ ok: false, error: message });
+    }
+  });
+
+  app.post('/api/app-tutorials/build', async (req, res) => {
+    try {
+      const rawKey = req.body?.appKey;
+      if (rawKey !== 'socio' && rawKey !== 'coach' && rawKey !== 'direccion') {
+        res.status(400).json({ ok: false, error: 'appKey inválido (usa socio, coach o direccion).' });
+        return;
+      }
+      const forceRegenerate = Boolean(req.body?.forceRegenerate);
+      const result = await buildAppTutorialVideo(__dirname, rawKey, forceRegenerate);
       res.json({ ok: true, ...result });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

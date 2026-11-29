@@ -4,7 +4,10 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  FileText,
+  Monitor,
   MoreVertical,
+  PlayCircle,
   PlusSquare,
   Share,
   Smartphone,
@@ -18,6 +21,10 @@ import {
   resolveStandaloneAppId,
   type StandaloneAppId,
 } from '../utils/appIdentity';
+import { getAppTutorialAsset, resolveTutorialAppKey } from '../utils/appTutorials';
+import { AppTutorialModal, type TutorialModalTab } from './AppTutorialModal';
+
+type InstallPlatformTab = 'desktop' | 'android' | 'ios';
 
 function getActiveAppId(explicitAppId?: StandaloneAppId): StandaloneAppId {
   if (explicitAppId) return explicitAppId;
@@ -25,11 +32,24 @@ function getActiveAppId(explicitAppId?: StandaloneAppId): StandaloneAppId {
   return resolveStandaloneAppId(window.location.search);
 }
 
+function detectInitialPlatformTab(isIOS: boolean, appId: StandaloneAppId): InstallPlatformTab {
+  if (isIOS) return 'ios';
+  if (typeof navigator !== 'undefined') {
+    const ua = navigator.userAgent || '';
+    const isAndroid = /Android/i.test(ua);
+    if (isAndroid) return 'android';
+    if (appId === 'direccion') return 'desktop';
+    const isMobile = /iPhone|iPad|iPod|Mobile|Android/i.test(ua);
+    if (!isMobile) return 'desktop';
+  }
+  return 'android';
+}
+
 interface PWAInstallModalProps {
   isOpen: boolean;
   onClose: () => void;
   isInstallable: boolean;
-  initialOsTab: 'android' | 'ios';
+  initialOsTab: InstallPlatformTab;
   isInAppBrowser: boolean;
   onTriggerNativeInstall: () => Promise<boolean>;
   appId?: StandaloneAppId;
@@ -44,9 +64,10 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
   onTriggerNativeInstall,
   appId,
 }) => {
-  const [osTab, setOsTab] = useState<'android' | 'ios'>(initialOsTab);
+  const [osTab, setOsTab] = useState<InstallPlatformTab>(initialOsTab);
   const [installing, setInstalling] = useState(false);
   const [installFeedback, setInstallFeedback] = useState<string | null>(null);
+  const [tutorialModalTab, setTutorialModalTab] = useState<TutorialModalTab | null>(null);
 
   useEffect(() => {
     setOsTab(initialOsTab);
@@ -55,6 +76,8 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
   if (!isOpen) return null;
 
   const resolvedAppId = getActiveAppId(appId);
+  const tutorialAsset = getAppTutorialAsset(resolvedAppId);
+  const tutorialKey = resolveTutorialAppKey(resolvedAppId);
   const appConfig = getStandaloneAppConfig(resolvedAppId);
   const isAmberOrGold = appConfig.accentColor === 'amber' || appConfig.accentColor === 'gold';
   const accentBorder = isAmberOrGold ? 'border-amber-400/60' : 'border-[#00A8FF]/50';
@@ -78,7 +101,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
     setInstalling(false);
     if (accepted) {
       setInstallFeedback(
-        `¡App «${appConfig.shortName}» instalada! Ya verás ${appConfig.installIconLabel} en tu pantalla de inicio.`
+        `¡App «${appConfig.shortName}» instalada! Ya verás ${appConfig.installIconLabel} en tu escritorio o pantalla de inicio.`
       );
     } else {
       setInstallFeedback('Puedes instalarla en cualquier momento pulsando el menú del navegador.');
@@ -90,12 +113,12 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
       className="fixed inset-0 z-50 bg-black/82 backdrop-blur-sm flex items-center justify-center p-3.5 sm:p-5"
       role="dialog"
       aria-modal="true"
-      aria-label={`Instalar App ${appConfig.displayName} en pantalla de inicio`}
+      aria-label={`Instalar App ${appConfig.displayName} en escritorio o móvil`}
     >
       <div
         className={`w-full max-w-md rounded-2xl bg-[#0D121B] border ${accentBorder} p-5 sm:p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto`}
       >
-        {/* Header + Exact Home Screen Icon Preview for this Standalone App */}
+        {/* Header + Exact Home Screen / Desktop Icon Preview for this Standalone App */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3.5">
             <div className="flex flex-col items-center shrink-0">
@@ -104,7 +127,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
               >
                 <img
                   src={appConfig.icon192Href}
-                  alt={`Icono de pantalla de inicio ${appConfig.shortName}`}
+                  alt={`Icono de escritorio y móvil ${appConfig.shortName}`}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover object-top"
                 />
@@ -120,8 +143,8 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
                 Instala «{appConfig.shortName}»
               </h2>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Añade <strong className="text-white">{appConfig.installIconLabel}</strong> a tu
-                pantalla de inicio para abrir esta app directa en 1 toque.
+                Añade <strong className="text-white">{appConfig.installIconLabel}</strong> en tu
+                escritorio (Windows/Mac) o móvil (iPhone/Android) para entrar en 1 toque.
               </p>
             </div>
           </div>
@@ -136,54 +159,121 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
           </button>
         </div>
 
-        {/* Warning if inside an embedded browser (WhatsApp / Instagram / AI Studio wrapper) */}
+        {/* Warning if inside an embedded browser */}
         {isInAppBrowser && (
           <div className="rounded-xl bg-amber-500/12 border border-amber-500/40 p-3 text-xs text-amber-100 space-y-1.5">
             <p className="font-semibold text-amber-200">
-              Abre primero en Chrome (Android) o Safari (iPhone)
+              Abre primero en Chrome / Edge (PC y Android) o Safari (Mac y iPhone)
             </p>
             <p className="text-[11px] text-amber-100/85 leading-relaxed">
               Estás dentro de un visor embebido. Pulsa el menú superior y elige{' '}
-              <strong>«Abrir en el navegador»</strong> para que aparezca el botón de instalar en
-              pantalla de inicio.
+              <strong>«Abrir en el navegador»</strong> para que aparezca el botón de instalar el
+              icono en tu escritorio o pantalla de inicio.
             </p>
           </div>
         )}
 
-        {/* OS Switcher: Android vs iPhone */}
+        {/* Platform Switcher: Windows/Mac vs Android vs iPhone */}
         <div
-          className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#06080D] border border-white/10"
+          className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#06080D] border border-white/10"
           role="tablist"
-          aria-label="Seleccionar sistema operativo para instalar la app"
+          aria-label="Seleccionar dispositivo para instalar la app"
         >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={osTab === 'desktop'}
+            onClick={() => setOsTab('desktop')}
+            className={`min-h-[40px] rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+              osTab === 'desktop' ? accentBtn : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5 shrink-0" />
+            PC / Mac
+          </button>
           <button
             type="button"
             role="tab"
             aria-selected={osTab === 'android'}
             onClick={() => setOsTab('android')}
-            className={`min-h-[40px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            className={`min-h-[40px] rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
               osTab === 'android' ? accentBtn : 'text-slate-300 hover:text-white'
             }`}
           >
-            <Smartphone className="w-4 h-4 shrink-0" />
-            Android (Chrome)
+            <Smartphone className="w-3.5 h-3.5 shrink-0" />
+            Android
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={osTab === 'ios'}
             onClick={() => setOsTab('ios')}
-            className={`min-h-[40px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            className={`min-h-[40px] rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
               osTab === 'ios' ? accentBtn : 'text-slate-300 hover:text-white'
             }`}
           >
-            <Smartphone className="w-4 h-4 shrink-0" />
-            iPhone / iPad (Safari)
+            <Smartphone className="w-3.5 h-3.5 shrink-0" />
+            iPhone
           </button>
         </div>
 
         {/* Platform-Specific Install Flow */}
-        {osTab === 'android' ? (
+        {osTab === 'desktop' ? (
+          <div className="space-y-3.5">
+            {isInstallable ? (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => void handleNativeInstallClick()}
+                  disabled={installing}
+                  className={`w-full min-h-[48px] px-4 rounded-xl disabled:opacity-60 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${accentBtn}`}
+                >
+                  <Download className="w-4 h-4" />
+                  {installing
+                    ? 'Abriendo instalador...'
+                    : `Instalar «${appConfig.shortName}» en el Escritorio`}
+                </button>
+                <p className="text-[11px] text-slate-400 text-center">
+                  Creará un acceso directo de aplicación con {appConfig.installIconLabel} en tu
+                  escritorio de Windows o Dock de Mac.
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-[#06080D] border border-white/10 p-4 space-y-3 text-xs text-slate-200">
+                <p className="font-semibold text-white">
+                  Instala en Windows y Mac como aplicación de escritorio:
+                </p>
+                <ol className="space-y-2.5">
+                  <li className="flex items-start gap-2.5">
+                    <span
+                      className={`w-5 h-5 rounded-md font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5 ${accentBadge}`}
+                    >
+                      1
+                    </span>
+                    <span className="leading-relaxed">
+                      <strong className="text-white">Windows / Mac (Chrome o Edge):</strong> pulsa
+                      el icono de <strong className="text-white">Instalar app</strong> (monitor con
+                      flecha) en la parte derecha de la barra de direcciones, o menú 3 puntos →{' '}
+                      <strong className="text-white">Guardar y compartir → Instalar página como app</strong>.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <span
+                      className={`w-5 h-5 rounded-md font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5 ${accentBadge}`}
+                    >
+                      2
+                    </span>
+                    <span className="leading-relaxed">
+                      <strong className="text-white">Mac (Safari):</strong> en el menú superior pulsa{' '}
+                      <strong className="text-white">Archivo → Añadir al Dock…</strong> y confirma.
+                      Tendrás {appConfig.installIconLabel} fijo en tu Dock y escritorio.
+                    </span>
+                  </li>
+                </ol>
+              </div>
+            )}
+          </div>
+        ) : osTab === 'android' ? (
           <div className="space-y-3.5">
             {isInstallable ? (
               <div className="space-y-3">
@@ -295,6 +385,34 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
           </div>
         )}
 
+        {/* App-Specific Video Tutorial & PDF Guide Strip */}
+        <div className="rounded-xl bg-[#06080D] border border-white/10 p-3 space-y-2">
+          <p className={`text-[11px] font-bold uppercase tracking-wider ${accentText}`}>
+            Tutorial Completo de {appConfig.shortName} · Vídeo y PDF
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setTutorialModalTab('video')}
+              className={`min-h-[38px] px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${accentBtn}`}
+            >
+              <PlayCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>Ver Vídeo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTutorialModalTab('pdf')}
+              className="min-h-[38px] px-3 rounded-lg bg-[#0D121B] hover:bg-white/10 border border-white/15 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <FileText className={`w-3.5 h-3.5 shrink-0 ${accentText}`} />
+              <span>Guía PDF</span>
+            </button>
+          </div>
+          <p className="text-[10px] text-slate-400 leading-snug">
+            {tutorialAsset.exampleBadge} · Locución voz {tutorialAsset.voiceName}.
+          </p>
+        </div>
+
         {/* Footer actions */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-2 pt-1 border-t border-white/8">
           <button
@@ -317,6 +435,13 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
           )}
         </div>
       </div>
+
+      <AppTutorialModal
+        isOpen={tutorialModalTab !== null}
+        appKey={tutorialKey}
+        initialTab={tutorialModalTab ?? 'video'}
+        onClose={() => setTutorialModalTab(null)}
+      />
     </div>
   );
 
@@ -360,21 +485,22 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={handleClick}
-        className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+        className={`min-h-[38px] px-2 sm:px-3 py-1.5 rounded-lg border text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
           isAmberOrGold
             ? 'bg-amber-500/18 hover:bg-amber-500/28 border-amber-400/55 text-amber-200 hover:text-white'
             : 'bg-[#00A8FF]/18 hover:bg-[#00A8FF]/28 border-[#00A8FF]/55 text-[#33C1FF] hover:text-white'
         } ${compact ? '' : 'px-3.5'}`}
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span>Instalar {appConfig.shortName}</span>
+        <span className="hidden sm:inline">Instalar {appConfig.shortName}</span>
+        <span className="sm:hidden">Instalar</span>
       </button>
 
       <PWAInstallModal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         isInstallable={isInstallable}
-        initialOsTab={isIOS ? 'ios' : 'android'}
+        initialOsTab={detectInitialPlatformTab(isIOS, resolvedAppId)}
         isInAppBrowser={isInAppBrowser}
         onTriggerNativeInstall={install}
         appId={resolvedAppId}
@@ -404,6 +530,7 @@ export const PWAEntryManager: React.FC<{
 
   const isOnline = useOnlineStatus();
   const isOpen = forceOpen || shouldShowEntryPrompt;
+  const resolvedAppId = getActiveAppId(appId);
 
   const handleClose = () => {
     dismissAutoPrompt();
@@ -417,10 +544,10 @@ export const PWAEntryManager: React.FC<{
           isOpen={isOpen}
           onClose={handleClose}
           isInstallable={isInstallable}
-          initialOsTab={isIOS ? 'ios' : 'android'}
+          initialOsTab={detectInitialPlatformTab(isIOS, resolvedAppId)}
           isInAppBrowser={isInAppBrowser}
           onTriggerNativeInstall={install}
-          appId={appId}
+          appId={resolvedAppId}
         />
       )}
 

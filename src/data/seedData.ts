@@ -21,6 +21,8 @@ import type {
   MonthlyClubChallenge,
   PeerWorkoutChallenge,
   SharedWorkoutPost,
+  StaffEmployee,
+  StaffTimeLog,
   StrengthLiftAttempt,
 } from '../types/gym';
 
@@ -76,6 +78,130 @@ export const COACH_TEAM: CoachProfile[] = [
     specialty: 'Fuerza · Mancuernas · Recomposición & Cardio',
     avatarUrl: COACH_JOEL_AVATAR,
     accessLevel: 'Acceso total · Dirección y Rutinas',
+  },
+];
+
+export const RECEPTION_CHAT_PROFILE: CoachProfile = {
+  id: 'recepcion',
+  name: 'Recepción y Dirección',
+  role: 'Atención al Socio · Cuotas, Bonos y Horarios',
+  specialty: 'Dudas de cuota, bonos Toro, altas y consultas generales (no rutinas)',
+  avatarUrl: '/icon-direccion-192.png',
+  accessLevel: 'Recepción FitnessDreams Benidorm',
+};
+
+export const INITIAL_STAFF_EMPLOYEES: StaffEmployee[] = [
+  {
+    id: 'emp-javi',
+    name: 'Javi Busta',
+    role: 'Head Coach & Director Técnico',
+    avatarUrl: COACH_JAVI_AVATAR,
+    defaultShiftLabel: '09:00 - 17:00',
+  },
+  {
+    id: 'emp-joel',
+    name: 'Joel',
+    role: 'Coach Sala & Atención Socio',
+    avatarUrl: COACH_JOEL_AVATAR,
+    defaultShiftLabel: '14:00 - 22:00',
+  },
+  {
+    id: 'emp-recepcion',
+    name: 'Recepción Principal',
+    role: 'Recepción & Administración',
+    avatarUrl: '/icon-direccion-192.png',
+    defaultShiftLabel: '08:00 - 16:00',
+  },
+  {
+    id: 'emp-tiago',
+    name: 'Prof. Tiago Silva',
+    role: 'Instructor Toro Jiu-Jitsu',
+    defaultShiftLabel: '18:00 - 21:30',
+  },
+  {
+    id: 'emp-diego',
+    name: 'Diego Morales',
+    role: 'Instructor Toro Boxeo',
+    defaultShiftLabel: '18:30 - 21:00',
+  },
+  {
+    id: 'emp-sofia',
+    name: 'Sofía Herrero',
+    role: 'Instructora Toro Jumping',
+    defaultShiftLabel: '18:00 - 21:15',
+  },
+];
+
+function buildCurrentMonthDateIso(daysAgo: number): string {
+  const d = new Date();
+  d.setDate(Math.max(1, d.getDate() - daysAgo));
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export const INITIAL_STAFF_TIME_LOGS: StaffTimeLog[] = [
+  {
+    id: 'st-seed-1',
+    employeeId: 'emp-javi',
+    employeeName: 'Javi Busta',
+    employeeRole: 'Head Coach & Director Técnico',
+    dateIso: buildCurrentMonthDateIso(0),
+    clockInIso: `${buildCurrentMonthDateIso(0)}T08:58:00.000Z`,
+    clockInLabel: '08:58',
+    workedMinutes: 0,
+    source: 'qr',
+  },
+  {
+    id: 'st-seed-2',
+    employeeId: 'emp-recepcion',
+    employeeName: 'Recepción Principal',
+    employeeRole: 'Recepción & Administración',
+    dateIso: buildCurrentMonthDateIso(0),
+    clockInIso: `${buildCurrentMonthDateIso(0)}T07:55:00.000Z`,
+    clockInLabel: '07:55',
+    workedMinutes: 0,
+    source: 'qr',
+  },
+  {
+    id: 'st-seed-3',
+    employeeId: 'emp-javi',
+    employeeName: 'Javi Busta',
+    employeeRole: 'Head Coach & Director Técnico',
+    dateIso: buildCurrentMonthDateIso(1),
+    clockInIso: `${buildCurrentMonthDateIso(1)}T09:00:00.000Z`,
+    clockInLabel: '09:00',
+    clockOutIso: `${buildCurrentMonthDateIso(1)}T17:05:00.000Z`,
+    clockOutLabel: '17:05',
+    workedMinutes: 485,
+    source: 'qr',
+  },
+  {
+    id: 'st-seed-4',
+    employeeId: 'emp-joel',
+    employeeName: 'Joel',
+    employeeRole: 'Coach Sala & Atención Socio',
+    dateIso: buildCurrentMonthDateIso(1),
+    clockInIso: `${buildCurrentMonthDateIso(1)}T14:00:00.000Z`,
+    clockInLabel: '14:00',
+    clockOutIso: `${buildCurrentMonthDateIso(1)}T22:00:00.000Z`,
+    clockOutLabel: '22:00',
+    workedMinutes: 480,
+    source: 'qr',
+  },
+  {
+    id: 'st-seed-5',
+    employeeId: 'emp-sofia',
+    employeeName: 'Sofía Herrero',
+    employeeRole: 'Instructora Toro Jumping',
+    dateIso: buildCurrentMonthDateIso(2),
+    clockInIso: `${buildCurrentMonthDateIso(2)}T17:55:00.000Z`,
+    clockInLabel: '17:55',
+    clockOutIso: `${buildCurrentMonthDateIso(2)}T21:10:00.000Z`,
+    clockOutLabel: '21:10',
+    workedMinutes: 195,
+    source: 'qr',
   },
 ];
 
@@ -813,6 +939,34 @@ export const INITIAL_CLASSES: GymClassSession[] = [
     isBookedByUser: false,
     level: 'Todos los niveles',
     description: 'Sesión especial con iluminación azul eléctrica y coreografías de resistencia total.',
+  },
+  {
+    id: 'cls-jj-low',
+    discipline: 'Jiu-Jitsu',
+    title: 'Toro Jiu-Jitsu Mediodía',
+    instructor: 'Prof. Tiago Silva',
+    day: 'Mar',
+    time: '13:30',
+    durationMin: 60,
+    capacity: 16,
+    bookedCount: 2,
+    isBookedByUser: false,
+    level: 'Todos los niveles',
+    description: 'Sesión técnica de mediodía (baja ocupación: revisar horario o reforzar difusión).',
+  },
+  {
+    id: 'cls-jp-low',
+    discipline: 'Jumping Fitness',
+    title: 'Toro Jumping Mañana',
+    instructor: 'Sofía Herrero',
+    day: 'Jue',
+    time: '08:30',
+    durationMin: 50,
+    capacity: 18,
+    bookedCount: 3,
+    isBookedByUser: false,
+    level: 'Todos los niveles',
+    description: 'Sesión matutina en cama elástica (baja ocupación: valorar cambio de franja).',
   },
 ];
 

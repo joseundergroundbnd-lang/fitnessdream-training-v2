@@ -4,6 +4,7 @@ import type {
   LiveWorkoutLogDoc,
 } from '../services/liveGymService';
 import type {
+  ActivityPack,
   ClassDiscipline,
   CoachRoutine,
   GymClassSession,
@@ -56,6 +57,10 @@ export interface MemberDossierSummary {
   freshMuscleGroupsSuggested: MuscleGroup[];
   bookedClasses: MemberBookedClassItem[];
   assignedRoutinesCount: number;
+  activityPacks: ActivityPack[];
+  totalRemainingPackClasses: number;
+  completedChallengesCount: number;
+  monthlyAttendedCount: number;
 }
 
 export interface ClassRosterAttendee {
@@ -227,6 +232,8 @@ export function buildMemberDossierSummary(params: {
   coachRoutines: CoachRoutine[];
   currentMemberUid?: string | null;
   currentMemberAvatarUrl?: string | null;
+  currentMemberPacks?: ActivityPack[];
+  currentMemberCompletedChallenges?: number;
 }): MemberDossierSummary {
   const { member, accessLogs, workoutLogs, classBookings, classes, coachRoutines } = params;
   const memberKeys = new Set(
@@ -413,6 +420,66 @@ export function buildMemberDossierSummary(params: {
       memberKeys.has(r.targetMemberId.toLowerCase())
   ).length;
 
+  const demoFallbackPacks: ActivityPack[] =
+    member.id === 'demo-alex'
+      ? [
+          {
+            discipline: 'Jiu-Jitsu',
+            packName: 'Bono Toro Jiu-Jitsu (8 clases)',
+            totalClasses: 8,
+            usedClasses: 3,
+            avatarUrl: '/avatar-jiujitsu-kimono.png',
+          },
+        ]
+      : member.id === 'demo-sergio'
+        ? [
+            {
+              discipline: 'Boxeo',
+              packName: 'Bono Toro Boxeo (8 clases)',
+              totalClasses: 8,
+              usedClasses: 5,
+              avatarUrl: '/avatar-boxeo-guantes.png',
+            },
+          ]
+        : member.id === 'demo-nuria'
+          ? [
+              {
+                discipline: 'Jumping Fitness',
+                packName: 'Bono Toro Jumping (8 clases)',
+                totalClasses: 8,
+                usedClasses: 2,
+                avatarUrl: '/avatar-jumping-elastica.png',
+              },
+            ]
+          : [];
+
+  const activityPacks: ActivityPack[] =
+    member.activityPacks && member.activityPacks.length > 0
+      ? member.activityPacks
+      : isCurrentSignedInSelf && params.currentMemberPacks && params.currentMemberPacks.length > 0
+        ? params.currentMemberPacks
+        : demoFallbackPacks;
+
+  const totalRemainingPackClasses = activityPacks.reduce(
+    (acc, pack) => acc + Math.max(0, pack.totalClasses - pack.usedClasses),
+    0
+  );
+
+  const completedChallengesCount =
+    typeof member.completedChallengesCount === 'number'
+      ? member.completedChallengesCount
+      : isCurrentSignedInSelf && typeof params.currentMemberCompletedChallenges === 'number'
+        ? params.currentMemberCompletedChallenges
+        : member.id === 'demo-alex'
+          ? 4
+          : member.id === 'demo-sergio'
+            ? 3
+            : member.id === 'demo-nuria'
+              ? 2
+              : 0;
+
+  const monthlyAttendedCount = Math.max(attendedDays.length, Math.min(member.totalCheckIns, 26));
+
   return {
     member,
     avatarUrl,
@@ -424,6 +491,10 @@ export function buildMemberDossierSummary(params: {
     freshMuscleGroupsSuggested,
     bookedClasses,
     assignedRoutinesCount,
+    activityPacks,
+    totalRemainingPackClasses,
+    completedChallengesCount,
+    monthlyAttendedCount,
   };
 }
 

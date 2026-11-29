@@ -15,6 +15,7 @@ import {
   Flame,
   Link2,
   LogOut,
+  Megaphone,
   MessageCircle,
   PlayCircle,
   Plus,
@@ -39,6 +40,9 @@ import type {
   LiveWorkoutLogDoc,
 } from '../services/liveGymService';
 import type {
+  ClubAnnouncement,
+  ClubAnnouncementCategory,
+  ClubAnnouncementMediaType,
   CoachProfile,
   CoachRoutine,
   CoachRoutineCardioBlock,
@@ -46,6 +50,7 @@ import type {
   DirectMessage,
   FeeStatus,
   GymClassSession,
+  MemberSuggestion,
   MuscleGroup,
   PyramidPreset,
   RepSchemeMode,
@@ -76,6 +81,7 @@ import { buildCoachChatContacts } from '../utils/messaging';
 import { mergeCoachDirectoryMembers } from '../utils/memberSync';
 import type { NotificationPermissionState } from '../utils/notifications';
 import { buildMemberDossierSummary } from '../utils/coachInsights';
+import { ClubBulletinBoardPanel } from './ClubBulletinBoardPanel';
 import { CoachClassDemandPanel } from './CoachClassDemandPanel';
 import { CoachMemberDossierCard } from './CoachMemberDossierCard';
 import { CoachMessageThread, type SendDirectMessageResult } from './CoachMessageThread';
@@ -120,6 +126,28 @@ interface CoachRoutineBuilderProps {
   onOpenPresentationKit: (tab: PresentationKitTab) => void;
   isStandaloneCoachPortal?: boolean;
   lockedCoachId?: 'coach-javi' | 'coach-joel' | null;
+  clubAnnouncements?: ClubAnnouncement[];
+  memberSuggestions?: MemberSuggestion[];
+  onPublishAnnouncement?: (input: {
+    category: ClubAnnouncementCategory;
+    title: string;
+    body: string;
+    scheduleLabel: string;
+    djName?: string;
+    djStyle?: string;
+    mediaType?: ClubAnnouncementMediaType;
+    mediaUrl?: string;
+  }) => Promise<void> | void;
+  onUpdateAnnouncement?: (
+    announcementId: string,
+    updates: Partial<ClubAnnouncement>
+  ) => Promise<void> | void;
+  onDeleteAnnouncement?: (announcementId: string) => Promise<void> | void;
+  onReplySuggestion?: (
+    suggestionId: string,
+    replyText: string,
+    repliedByName: string
+  ) => Promise<void> | void;
 }
 
 const CARDIO_MACHINES = TELJU_MACHINES.filter((m) => m.trackingMode === 'cardio');
@@ -171,8 +199,14 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
   onOpenPresentationKit,
   isStandaloneCoachPortal = false,
   lockedCoachId = null,
+  clubAnnouncements = [],
+  memberSuggestions = [],
+  onPublishAnnouncement,
+  onUpdateAnnouncement,
+  onDeleteAnnouncement,
+  onReplySuggestion,
 }) => {
-  const [portalSection, setPortalSection] = useState<'rutinas' | 'chat' | 'clases'>('rutinas');
+  const [portalSection, setPortalSection] = useState<'rutinas' | 'chat' | 'clases' | 'tablon'>('rutinas');
 
   // Inline "+ Nuevo socio" quick-add right inside Coach Javi's page
   const [showQuickAddMember, setShowQuickAddMember] = useState(false);
@@ -1046,8 +1080,53 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
               {weeklyBookedClassesCount}
             </span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={portalSection === 'tablon'}
+            onClick={() => setPortalSection('tablon')}
+            className={`min-h-[42px] px-4 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              portalSection === 'tablon'
+                ? 'bg-[#00A8FF] text-[#04070D]'
+                : 'bg-[#06080D] border border-white/12 text-slate-300 hover:text-white hover:border-[#00A8FF]/50'
+            }`}
+          >
+            <Megaphone className="w-4 h-4 shrink-0" />
+            <span>Tablón y Buzón</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums ${
+                portalSection === 'tablon'
+                  ? 'bg-[#04070D]/20 text-[#04070D]'
+                  : 'bg-[#00A8FF]/18 text-[#33C1FF]'
+              }`}
+            >
+              {memberSuggestions.length}
+            </span>
+          </button>
         </div>
       </div>
+
+      {/* SHARED CLUB BULLETIN BOARD & SUGGESTIONS INBOX (IDENTICAL FOR COACH JAVI, JOEL & DIRECCIÓN) */}
+      {portalSection === 'tablon' && (
+        <ClubBulletinBoardPanel
+          announcements={clubAnnouncements}
+          suggestions={memberSuggestions}
+          staffAuthorName={`Coach ${activeCoach.name}`}
+          accentTheme="blue"
+          onCreateAnnouncement={async (payload) => {
+            if (onPublishAnnouncement) await onPublishAnnouncement(payload);
+          }}
+          onUpdateAnnouncement={async (id, updates) => {
+            if (onUpdateAnnouncement) await onUpdateAnnouncement(id, updates);
+          }}
+          onDeleteAnnouncement={async (id) => {
+            if (onDeleteAnnouncement) await onDeleteAnnouncement(id);
+          }}
+          onReplySuggestion={async (id, replyText, repliedByName) => {
+            if (onReplySuggestion) await onReplySuggestion(id, replyText, repliedByName);
+          }}
+        />
+      )}
 
       {/* CLASS BOOKINGS ROSTER & WEEKLY DEMAND ANALYTICS (IDENTICAL FOR COACH JAVI & COACH JOEL) */}
       {portalSection === 'clases' && (

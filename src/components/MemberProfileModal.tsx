@@ -16,6 +16,7 @@ import {
 import { BULL_AVATAR_URL, LOYALTY_REWARDS } from '../data/seedData';
 import type { LoyaltyReward, MemberProfile } from '../types/gym';
 import { getDisplayAlias } from '../utils/memberExperience';
+import { formatMembershipDisplay } from '../utils/direccionLogic';
 
 interface MemberProfileModalProps {
   isOpen: boolean;
@@ -234,9 +235,11 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-white/8">
                   <div>
                     <p className="text-[11px] text-slate-400">Tipo de membresía</p>
-                    <p className="text-sm font-bold text-white mt-0.5">{profile.tier}</p>
+                    <p className="text-sm font-bold text-white mt-0.5">
+                      {formatMembershipDisplay(profile.tier, profile.monthlyFee).planLabel}
+                    </p>
                     <p className="text-[11px] font-mono text-[#33C1FF]">
-                      {profile.monthlyFee.toFixed(2)} €/mes
+                      {formatMembershipDisplay(profile.tier, profile.monthlyFee).priceText}
                     </p>
                   </div>
                   <div>
@@ -247,11 +250,14 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                     <p className="text-[11px] text-slate-500">Gestionado por Recepción</p>
                   </div>
                   <div>
-                    <p className="text-[11px] text-slate-400">Número de socio</p>
-                    <p className="text-sm font-bold font-mono text-white mt-0.5">
+                    <p className="text-[11px] text-slate-400">Nº Socio oficial</p>
+                    <p
+                      data-testid="member-profile-number"
+                      className="text-sm font-black font-mono text-amber-300 mt-0.5"
+                    >
                       {profile.founderNumber}
                     </p>
-                    <p className="text-[11px] text-slate-500">{profile.email}</p>
+                    <p className="text-[11px] text-slate-500 truncate">{profile.email}</p>
                   </div>
                 </div>
               </div>

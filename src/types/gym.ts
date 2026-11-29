@@ -292,8 +292,51 @@ export interface ClassCancellationRecord {
   cancelledAt: string;
 }
 
+export type MembershipTier =
+  | 'Normal'
+  | 'Premium'
+  | 'Solo Bonos'
+  | 'Socio Fundador'
+  | 'Socio Club';
+
+export type OnDutyCoachId = 'coach-javi' | 'coach-joel' | 'ambos' | 'ninguno';
+
+export interface ClubOperationsConfig {
+  configId: string;
+  onDutyCoachId: OnDutyCoachId;
+  onDutyCoachLabel: string;
+  shiftNote?: string;
+  nextMemberNumber: number;
+  updatedAtLabel?: string;
+}
+
+export interface StaffEmployee {
+  id: string;
+  name: string;
+  role: string;
+  avatarUrl?: string;
+  defaultShiftLabel: string;
+}
+
+export interface StaffTimeLog {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  employeeRole: string;
+  dateIso: string; // YYYY-MM-DD
+  clockInIso: string;
+  clockInLabel: string; // HH:mm
+  clockOutIso?: string;
+  clockOutLabel?: string;
+  workedMinutes: number;
+  source: 'qr' | 'manual';
+}
+
+export type PurchasePointCategory = 'Suplementación' | 'Fit Café' | 'Merchandising';
+
 export interface MemberProfile {
   memberId?: string;
+  memberNumber?: number;
   isRegistered: boolean;
   name: string;
   alias: string;
@@ -302,7 +345,7 @@ export interface MemberProfile {
   goal: string;
   avatarUrl: string;
   founderNumber: string;
-  tier: 'Socio Fundador' | 'Socio Club';
+  tier: MembershipTier;
   feeStatus: FeeStatus;
   billingDay: number;
   monthlyFee: number;
@@ -332,9 +375,11 @@ export type AppWorkspaceMode = 'socio' | 'coach' | 'direccion' | 'lector';
 export interface ClubMemberRecord {
   id: string;
   name: string;
+  alias?: string;
+  memberNumber?: number;
   memberTag: string;
   phone: string;
-  plan: 'Socio Fundador' | 'Socio Club';
+  plan: MembershipTier;
   monthlyFee: number;
   daysSinceLastVisit: number;
   lastVisitLabel: string;
@@ -471,7 +516,9 @@ export interface SharedWorkoutPost {
   cheeredByUser: boolean;
 }
 
-export type ClubAnnouncementCategory = 'dj' | 'horario' | 'aviso';
+export type ClubAnnouncementCategory = 'dj' | 'horario' | 'aviso' | 'clases' | 'evento';
+
+export type ClubAnnouncementMediaType = 'none' | 'image' | 'video';
 
 export interface ClubAnnouncement {
   id: string;
@@ -480,6 +527,8 @@ export interface ClubAnnouncement {
   body: string;
   djName?: string;
   djStyle?: string;
+  mediaType?: ClubAnnouncementMediaType;
+  mediaUrl?: string;
   scheduleLabel: string;
   active: boolean;
   createdAtLabel: string;
@@ -496,10 +545,15 @@ export interface MemberSuggestion {
   id: string;
   category: MemberSuggestionCategory;
   message: string;
+  authorUid?: string;
   authorAlias: string;
   anonymous: boolean;
-  status: 'nueva' | 'revisada';
+  status: 'nueva' | 'revisada' | 'respondida';
+  adminReply?: string;
+  repliedByName?: string;
+  repliedAtLabel?: string;
   createdAtLabel: string;
 }
+
 
 

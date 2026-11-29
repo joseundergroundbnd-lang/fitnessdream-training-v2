@@ -5,6 +5,8 @@ import {
   ArrowLeft,
   Camera,
   CheckCircle2,
+  Clock,
+  Coffee,
   ImagePlus,
   KeyRound,
   LogIn,
@@ -12,6 +14,8 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  ShoppingBag,
+  Sparkles,
   Volume2,
   VolumeX,
   Wifi,
@@ -19,13 +23,29 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import {
+  awardLoyaltyPointsByQrScan,
   verifyAndLogTurnstileScan,
   type LiveAccessLog,
   type LiveGymMember,
+  type PurchasePointsQrOutcome,
   type TurnstileScanOutcome,
 } from '../services/liveGymService';
-
+import type { PurchasePointCategory, StaffEmployee } from '../types/gym';
+import {
+  buildStaffQrPayload,
+  calculatePurchasePoints,
+  formatMinutesAsHours,
+  parseStaffQrPayload,
+} from '../utils/direccionLogic';
 import { BOOTSTRAPPED_OWNER_EMAIL, OFFICIAL_GYM_EMAIL } from '../firebase';
+
+export interface StaffQrClockResult {
+  action: 'entrada' | 'salida';
+  employeeId: string;
+  employeeName: string;
+  timeLabel: string;
+  workedMinutes?: number;
+}
 
 interface TurnstileScannerViewProps {
   authUser: User | null;
@@ -42,11 +62,30 @@ interface TurnstileScannerViewProps {
   liveMembers: LiveGymMember[];
   localFallbackMembers: LiveGymMember[];
   liveAccessLogs: LiveAccessLog[];
+  staffEmployees?: StaffEmployee[];
   onLocalScanRecorded?: (outcome: TurnstileScanOutcome) => void;
+  onStaffQrClock?: (
+    employeeId: string,
+    employeeName: string
+  ) => Promise<StaffQrClockResult | null> | StaffQrClockResult | null;
+  onPurchasePointsAwarded?: (outcome: PurchasePointsQrOutcome) => void;
   onExitScanner: () => void;
 }
 
-function playTurnstileTone(kind: 'granted' | 'denied' | 'unknown', enabled: boolean): void {
+type ScannerMode = 'acceso' | 'puntos';
+
+const POINT_CATEGORIES: PurchasePointCategory[] = [
+  'Fit Café',
+  'Suplementación',
+  'Merchandising',
+];
+
+const QUICK_POINTS_PRESETS = [25, 50, 100, 200];
+
+function playTurnstileTone(
+  kind: 'granted' | 'denied' | 'unknown' | 'points',
+  enabled: boolean
+): void {
   if (!enabled || typeof window === 'undefined') return;
   try {
     const AudioCtx =
@@ -57,7 +96,6 @@ function playTurnstileTone(kind: 'granted' | 'denied' | 'unknown', enabled: bool
     const now = ctx.currentTime;
 
     if (kind === 'granted') {
-      // Crisp welcoming double chime (880Hz -> 1320Hz)
       [880, 1320].forEach((freq, idx) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -71,8 +109,21 @@ function playTurnstileTone(kind: 'granted' | 'denied' | 'unknown', enabled: bool
         osc.start(now + idx * 0.12);
         osc.stop(now + idx * 0.12 + 0.24);
       });
+    } else if (kind === 'points') {
+      [660, 990, 1320].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.09);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.09);
+        gain.gain.exponentialRampToValueAtTime(0.24, now + idx * 0.09 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.09 + 0.18);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.09);
+        osc.stop(now + idx * 0.09 + 0.2);
+      });
     } else if (kind === 'denied') {
-      // Urgent 3-pulse low alarm buzzer (230Hz sawtooth)
       [0, 0.2, 0.4].forEach((offset) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -122,9 +173,17 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
   liveMembers,
   localFallbackMembers,
   liveAccessLogs,
+  staffEmployees = [],
   onLocalScanRecorded,
+  onStaffQrClock,
+  onPurchasePointsAwarded,
   onExitScanner,
 }) => {
+  const [scannerMode, setScannerMode] = useState<ScannerMode>('acceso');
+  const [purchaseCategory, setPurchaseCategory] = useState<PurchasePointCategory>('Fit Café');
+  const [purchaseEuros, setPurchaseEuros] = useState<string>('5');
+  const [manualPointsOverride, setManualPointsOverride] = useState<number | null>(50);
+
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -132,7 +191,10 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [manualCode, setManualCode] = useState('');
   const [isValidating, setIsValidating] = useState(false);
+
   const [lastOutcome, setLastOutcome] = useState<TurnstileScanOutcome | null>(null);
+  const [lastPointsOutcome, setLastPointsOutcome] = useState<PurchasePointsQrOutcome | null>(null);
+  const [lastStaffClock, setLastStaffClock] = useState<StaffQrClockResult | null>(null);
   const [localScans, setLocalScans] = useState<TurnstileScanOutcome[]>([]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -142,6 +204,11 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
   const rafRef = useRef<number | null>(null);
   const lastScannedRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
   const outcomeTimerRef = useRef<number | null>(null);
+
+  const computedPointsToAward =
+    manualPointsOverride !== null
+      ? manualPointsOverride
+      : calculatePurchasePoints(Number.parseFloat(purchaseEuros.replace(',', '.')) || 0, purchaseCategory);
 
   const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
@@ -153,6 +220,17 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
       streamRef.current = null;
     }
     setCameraActive(false);
+  }, []);
+
+  const scheduleClearBanner = useCallback((ms: number) => {
+    if (outcomeTimerRef.current !== null) {
+      window.clearTimeout(outcomeTimerRef.current);
+    }
+    outcomeTimerRef.current = window.setTimeout(() => {
+      setLastOutcome(null);
+      setLastPointsOutcome(null);
+      setLastStaffClock(null);
+    }, ms);
   }, []);
 
   const processQrString = useCallback(
@@ -168,6 +246,42 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
       setIsValidating(true);
 
       try {
+        // MODE 2: PUNTOS POR COMPRA (TIENDA / FIT CAFÉ / MERCHANDISING)
+        if (scannerMode === 'puntos') {
+          const ptsOutcome = await awardLoyaltyPointsByQrScan({
+            rawQr: trimmed,
+            pointsToAdd: Math.max(5, computedPointsToAward || 50),
+            category: purchaseCategory,
+            scannerUser: authUser,
+            isLiveAdmin,
+            localFallbackMembers: liveMembers.length > 0 ? liveMembers : localFallbackMembers,
+          });
+          setLastOutcome(null);
+          setLastStaffClock(null);
+          setLastPointsOutcome(ptsOutcome);
+          if (ptsOutcome.ok) {
+            onPurchasePointsAwarded?.(ptsOutcome);
+          }
+          playTurnstileTone(ptsOutcome.ok ? 'points' : 'unknown', soundEnabled);
+          scheduleClearBanner(6500);
+          return;
+        }
+
+        // MODE 1A: EMPLOYEE QR CLOCK-IN / CLOCK-OUT (FD:STAFF:...)
+        const parsedStaff = parseStaffQrPayload(trimmed);
+        if (parsedStaff && onStaffQrClock) {
+          const clockResult = await onStaffQrClock(parsedStaff.employeeId, parsedStaff.employeeName);
+          if (clockResult) {
+            setLastOutcome(null);
+            setLastPointsOutcome(null);
+            setLastStaffClock(clockResult);
+            playTurnstileTone('granted', soundEnabled);
+            scheduleClearBanner(6000);
+            return;
+          }
+        }
+
+        // MODE 1B: MEMBER TURNSTILE ACCESS / TEST NEW REGISTRATION QR
         const outcome = await verifyAndLogTurnstileScan({
           rawQr: trimmed,
           scannerLabel:
@@ -178,6 +292,8 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           localFallbackMembers: liveMembers.length > 0 ? liveMembers : localFallbackMembers,
         });
 
+        setLastPointsOutcome(null);
+        setLastStaffClock(null);
         setLastOutcome(outcome);
         setLocalScans((prev) => [outcome, ...prev].slice(0, 8));
         onLocalScanRecorded?.(outcome);
@@ -191,17 +307,14 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           soundEnabled
         );
 
-        if (outcomeTimerRef.current !== null) {
-          window.clearTimeout(outcomeTimerRef.current);
-        }
-        outcomeTimerRef.current = window.setTimeout(() => {
-          setLastOutcome(null);
-        }, outcome.status === 'scanner_not_connected' ? 9000 : 5500);
+        scheduleClearBanner(outcome.status === 'scanner_not_connected' ? 9000 : 5500);
       } catch (err) {
         const now = new Date();
         const scannedAtLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
           now.getMinutes()
         ).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+        setLastPointsOutcome(null);
+        setLastStaffClock(null);
         setLastOutcome({
           found: false,
           allowed: false,
@@ -221,12 +334,18 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
     },
     [
       authUser,
+      computedPointsToAward,
       facingMode,
       isLiveAdmin,
       isValidating,
       liveMembers,
       localFallbackMembers,
       onLocalScanRecorded,
+      onPurchasePointsAwarded,
+      onStaffQrClock,
+      purchaseCategory,
+      scannerMode,
+      scheduleClearBanner,
       soundEnabled,
     ]
   );
@@ -279,7 +398,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           return;
         }
         setPhotoScanStatus(null);
-        await processQrString(decodedData, 'Móvil Torno (Foto QR)');
+        await processQrString(decodedData, 'Móvil Lector (Foto QR)');
       } catch {
         setPhotoScanStatus('No se pudo procesar la foto del QR. Inténtalo de nuevo.');
       }
@@ -326,7 +445,6 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
     [stopCamera]
   );
 
-  // Continuous QR frame scanning loop (~12fps) when camera is active
   useEffect(() => {
     if (!cameraActive) return;
 
@@ -385,13 +503,21 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
   const quickTestMembers = (liveMembers.length > 0 ? liveMembers : localFallbackMembers).slice(0, 4);
 
   const outerRingClass =
-    lastOutcome === null
-      ? 'border-white/10'
-      : lastOutcome.allowed
-        ? 'border-emerald-400 shadow-[0_0_50px_rgba(16,185,129,0.28)]'
-        : lastOutcome.status === 'blocked_fee_overdue'
-          ? 'border-red-500 shadow-[0_0_50px_rgba(239,68,68,0.35)]'
-          : 'border-amber-400';
+    lastPointsOutcome !== null
+      ? lastPointsOutcome.ok
+        ? 'border-amber-400 shadow-[0_0_50px_rgba(251,191,36,0.28)]'
+        : 'border-amber-500/60'
+      : lastStaffClock !== null
+        ? 'border-[#33C1FF] shadow-[0_0_50px_rgba(0,168,255,0.28)]'
+        : lastOutcome === null
+          ? scannerMode === 'puntos'
+            ? 'border-amber-400/45'
+            : 'border-white/10'
+          : lastOutcome.allowed
+            ? 'border-emerald-400 shadow-[0_0_50px_rgba(16,185,129,0.28)]'
+            : lastOutcome.status === 'blocked_fee_overdue'
+              ? 'border-red-500 shadow-[0_0_50px_rgba(239,68,68,0.35)]'
+              : 'border-amber-400';
 
   return (
     <div className="min-h-screen bg-[#06080D] text-[#F1F5F9] flex flex-col">
@@ -408,15 +534,19 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
             className="min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-[#0D121B] hover:bg-white/10 border border-white/12 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline">Salir del Lector</span>
+            <span className="hidden sm:inline">Volver a Dirección</span>
           </button>
           <div className="sm:hidden shrink-0">
             <BrandLogo variant="mark" size={34} />
           </div>
           <div className="hidden sm:flex items-center gap-2 shrink-0">
             <BrandLogo variant="navbar" size={32} />
-            <span className="hidden md:inline text-xs font-semibold text-[#33C1FF]">
-              · Modo Lector QR del Torno
+            <span
+              className={`hidden md:inline text-xs font-semibold ${
+                scannerMode === 'puntos' ? 'text-amber-300' : 'text-[#33C1FF]'
+              }`}
+            >
+              · {scannerMode === 'puntos' ? 'Modo Puntos Tienda / Bar' : 'Modo Acceso y Fichajes'}
             </span>
           </div>
         </div>
@@ -429,13 +559,17 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                 : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
             }`}
           >
-            {isLiveAdmin ? <Wifi className="w-3.5 h-3.5 shrink-0" /> : <WifiOff className="w-3.5 h-3.5 shrink-0" />}
+            {isLiveAdmin ? (
+              <Wifi className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            )}
             <span className="sm:hidden">
-              {isLiveAdmin ? `En vivo (${liveMembers.length})` : 'Sin conectar'}
+              {isLiveAdmin ? `En vivo (${liveMembers.length})` : 'Local'}
             </span>
             <span className="hidden sm:inline">
               {isLiveAdmin
-                ? `Sincronizado PC · ${liveMembers.length} socios`
+                ? `Sincronizado · ${liveMembers.length} socios`
                 : 'Modo prueba local'}
             </span>
           </span>
@@ -448,7 +582,9 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
               aria-label="Actualizar socios de la nube"
               className="min-h-[40px] px-2.5 rounded-xl bg-[#0D121B] border border-white/12 flex items-center gap-1.5 text-[11px] font-semibold text-slate-200 hover:border-[#00A8FF] disabled:opacity-50 cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 text-[#33C1FF] ${isRefreshingMembers ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-[#33C1FF] ${isRefreshingMembers ? 'animate-spin' : ''}`}
+              />
               <span className="hidden sm:inline">Recargar</span>
             </button>
           )}
@@ -456,7 +592,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           <button
             type="button"
             onClick={() => setSoundEnabled((prev) => !prev)}
-            aria-label={soundEnabled ? 'Silenciar sonido del torno' : 'Activar sonido del torno'}
+            aria-label={soundEnabled ? 'Silenciar sonido del lector' : 'Activar sonido del lector'}
             className="min-h-[40px] min-w-[40px] rounded-xl bg-[#0D121B] border border-white/12 flex items-center justify-center text-slate-200 hover:border-[#00A8FF] cursor-pointer"
           >
             {soundEnabled ? (
@@ -505,6 +641,81 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
       )}
 
       <main className="flex-1 w-full max-w-4xl mx-auto px-4 py-5 space-y-5">
+        {/* DUAL MODE SWITCHER: ACCESO TORNO / EMPLEADOS vs PUNTOS POR COMPRA TIENDA/BAR */}
+        <div
+          role="tablist"
+          aria-label="Seleccionar modo del Lector QR"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scannerMode === 'acceso'}
+            onClick={() => {
+              setScannerMode('acceso');
+              setLastPointsOutcome(null);
+            }}
+            className={`p-4 rounded-2xl border-2 text-left transition-all flex items-start gap-3 cursor-pointer ${
+              scannerMode === 'acceso'
+                ? 'bg-emerald-950/35 border-emerald-400 text-white shadow-[0_0_24px_rgba(16,185,129,0.2)]'
+                : 'bg-[#0D121B] border-white/10 text-slate-300 hover:border-white/25'
+            }`}
+          >
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                scannerMode === 'acceso'
+                  ? 'bg-emerald-400 text-[#04070D]'
+                  : 'bg-white/8 text-emerald-300'
+              }`}
+            >
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-black tracking-wide">
+                1. Acceso Torno · Alta Nueva · Empleados
+              </p>
+              <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                Prueba QRs de altas nuevas, valida entrada de socios y ficha entrada/salida de
+                empleados.
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scannerMode === 'puntos'}
+            onClick={() => {
+              setScannerMode('puntos');
+              setLastOutcome(null);
+              setLastStaffClock(null);
+            }}
+            className={`p-4 rounded-2xl border-2 text-left transition-all flex items-start gap-3 cursor-pointer ${
+              scannerMode === 'puntos'
+                ? 'bg-amber-950/35 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.2)]'
+                : 'bg-[#0D121B] border-white/10 text-slate-300 hover:border-white/25'
+            }`}
+          >
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                scannerMode === 'puntos'
+                  ? 'bg-amber-400 text-[#04070D]'
+                  : 'bg-white/8 text-amber-300'
+              }`}
+            >
+              <ShoppingBag className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-black tracking-wide">
+                2. Puntos por Compra (Tienda / Fit Café)
+              </p>
+              <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                Escanea el QR del socio al cobrar en bar, suplementación o ropa para sumarle puntos.
+              </p>
+            </div>
+          </button>
+        </div>
+
         {/* Auth Prompt for Live Sync with Reception PC */}
         {!isLiveAdmin ? (
           <div className="rounded-2xl bg-amber-950/45 border-2 border-amber-400/70 p-4 flex flex-col gap-3">
@@ -515,9 +726,8 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                   : 'Conecta este móvil con Recepción para leer socios reales'}
               </p>
               <p className="text-xs text-slate-200 leading-relaxed">
-                {authUser
-                  ? 'Para validar Pases QR reales de socios (como Nieve o Unai), cambia a una cuenta autorizada del gimnasio:'
-                  : 'Ahora mismo este móvil está en modo prueba local y no ve a los socios reales. Inicia sesión aquí con una cuenta del gimnasio:'}
+                Inicia sesión con una cuenta autorizada del club para sincronizar altas nuevas,
+                fichajes y puntos de tienda en tiempo real:
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -525,7 +735,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                 type="button"
                 disabled={isSigningIn}
                 onClick={() => void onSignInGoogle(OFFICIAL_GYM_EMAIL)}
-                className="min-h-[42px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-50 text-[#04070D] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#04070D] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
                 <LogIn className="w-4 h-4 shrink-0" />
                 {isSigningIn ? 'Conectando...' : `Entrar: ${OFFICIAL_GYM_EMAIL}`}
@@ -534,9 +744,9 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                 type="button"
                 disabled={isSigningIn}
                 onClick={() => void onSignInGoogle(BOOTSTRAPPED_OWNER_EMAIL)}
-                className="min-h-[42px] px-4 rounded-xl bg-[#111927] hover:bg-[#19253A] disabled:opacity-50 border border-[#00A8FF]/40 text-[#E2F3FF] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                className="min-h-[42px] px-4 rounded-xl bg-[#111927] hover:bg-[#19253A] disabled:opacity-50 border border-amber-400/40 text-amber-100 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
-                <LogIn className="w-4 h-4 shrink-0 text-[#33C1FF]" />
+                <LogIn className="w-4 h-4 shrink-0 text-amber-300" />
                 Entrar: {BOOTSTRAPPED_OWNER_EMAIL}
               </button>
               {authUser && onSignOutGoogle && (
@@ -571,17 +781,118 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           </div>
         )}
 
+        {/* PURCHASE POINTS CONFIGURATOR (Only visible in Mode 2) */}
+        {scannerMode === 'puntos' && (
+          <div className="rounded-2xl bg-gradient-to-br from-amber-500/12 via-[#0D121B] to-[#0D121B] border-2 border-amber-400/50 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Configurar puntos a sumar antes de escanear el QR del socio
+                </p>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Elige el tipo de compra y los euros o un botón rápido; al escanear el QR se
+                  acreditan automáticamente en su perfil.
+                </p>
+              </div>
+              <div className="px-3.5 py-2 rounded-xl bg-amber-400/20 border border-amber-400/60 text-right">
+                <p className="text-[10px] uppercase tracking-wider text-amber-200 font-bold">
+                  Acreditará al escanear
+                </p>
+                <p className="text-xl font-black font-mono text-amber-300">
+                  +{computedPointsToAward} pts
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <div className="md:col-span-5 space-y-1.5">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  Categoría de compra
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {POINT_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setPurchaseCategory(cat)}
+                      className={`min-h-[38px] px-2 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
+                        purchaseCategory === cat
+                          ? 'bg-amber-400 border-amber-300 text-[#04070D]'
+                          : 'bg-[#06080D] border-white/12 text-slate-200 hover:border-amber-400/50'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="md:col-span-3 space-y-1.5">
+                <label
+                  htmlFor="purchase-euros-input"
+                  className="block text-[11px] font-semibold text-slate-300"
+                >
+                  Importe compra (€)
+                </label>
+                <input
+                  id="purchase-euros-input"
+                  type="number"
+                  min={1}
+                  step="0.5"
+                  value={purchaseEuros}
+                  onChange={(e) => {
+                    setPurchaseEuros(e.target.value);
+                    setManualPointsOverride(null);
+                  }}
+                  className="w-full min-h-[38px] rounded-lg bg-[#06080D] border border-white/15 px-3 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div className="md:col-span-4 space-y-1.5">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  Atajos directos de puntos
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_POINTS_PRESETS.map((pts) => (
+                    <button
+                      key={pts}
+                      type="button"
+                      onClick={() => setManualPointsOverride(pts)}
+                      className={`min-h-[38px] px-2.5 rounded-lg text-xs font-mono font-bold border cursor-pointer ${
+                        manualPointsOverride === pts
+                          ? 'bg-amber-400 border-amber-300 text-[#04070D]'
+                          : 'bg-[#06080D] border-white/12 text-amber-200 hover:border-amber-400/50'
+                      }`}
+                    >
+                      +{pts}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Main Scanner Kiosk Frame */}
         <div
           className={`rounded-3xl bg-[#0D121B] border-2 p-4 sm:p-6 space-y-5 transition-all ${outerRingClass}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold text-[#33C1FF]">
-                FitnessDreams Benidorm · Acceso Inteligente
+              <p
+                className={`text-xs font-semibold ${
+                  scannerMode === 'puntos' ? 'text-amber-300' : 'text-[#33C1FF]'
+                }`}
+              >
+                {scannerMode === 'puntos'
+                  ? `FitnessDreams Benidorm · Puntos QR (${purchaseCategory})`
+                  : 'FitnessDreams Benidorm · Acceso Torno, Altas y Fichajes'}
               </p>
               <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-[0.01em]">
-                Lector QR del Torno
+                {scannerMode === 'puntos'
+                  ? 'Escanear QR para Dar Puntos'
+                  : 'Lector QR de Acceso y Fichaje'}
               </h1>
             </div>
 
@@ -598,7 +909,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                 type="button"
                 disabled={isValidating}
                 onClick={() => photoInputRef.current?.click()}
-                className="min-h-[42px] px-3.5 rounded-xl bg-[#131B28] hover:bg-white/10 border border-[#00A8FF]/45 text-xs font-semibold text-[#E2F3FF] flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] px-3.5 rounded-xl bg-[#131B28] hover:bg-white/10 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
               >
                 <ImagePlus className="w-4 h-4 text-[#33C1FF]" />
                 Hacer foto al QR
@@ -629,7 +940,11 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void startCamera(facingMode)}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-2 cursor-pointer"
+                  className={`min-h-[44px] px-4 rounded-xl text-[#04070D] text-xs font-bold flex items-center gap-2 cursor-pointer ${
+                    scannerMode === 'puntos'
+                      ? 'bg-amber-400 hover:bg-amber-300'
+                      : 'bg-[#00A8FF] hover:bg-[#33C1FF]'
+                  }`}
                 >
                   <Camera className="w-4 h-4" />
                   Activar Cámara Lector QR
@@ -647,7 +962,88 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
             </div>
           )}
 
-          {/* High-Contrast Access Result Banner (GREEN ALLOWED / RED OVERDUE ALARM) */}
+          {/* GOLD RESULT BANNER: PURCHASE POINTS CREDITED */}
+          {lastPointsOutcome && (
+            <div
+              role="status"
+              aria-live="assertive"
+              data-testid="turnstile-points-result"
+              className={`rounded-2xl p-5 border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                lastPointsOutcome.ok
+                  ? 'bg-amber-950/70 border-amber-400 text-amber-50'
+                  : 'bg-red-950/75 border-red-400 text-red-50'
+              }`}
+            >
+              <div className="flex items-start gap-3.5">
+                {lastPointsOutcome.ok ? (
+                  <Coffee className="w-10 h-10 text-amber-300 shrink-0" />
+                ) : (
+                  <ShieldAlert className="w-10 h-10 text-red-400 shrink-0" />
+                )}
+                <div className="space-y-1">
+                  <p className="text-lg sm:text-xl font-black tracking-wide leading-tight">
+                    {lastPointsOutcome.ok
+                      ? `+${lastPointsOutcome.pointsAdded} PUNTOS AÑADIDOS · ${lastPointsOutcome.category.toUpperCase()}`
+                      : 'NO SE PUDIERON SUMAR PUNTOS'}
+                  </p>
+                  <p className="text-sm font-semibold text-white">
+                    {lastPointsOutcome.memberName}{' '}
+                    <span className="font-mono text-xs opacity-80">
+                      · {lastPointsOutcome.memberCode}
+                    </span>
+                  </p>
+                  <p className="text-xs opacity-95 leading-relaxed">{lastPointsOutcome.message}</p>
+                </div>
+              </div>
+              <div className="text-right font-mono text-xs shrink-0">
+                <p>{lastPointsOutcome.scannedAtLabel}</p>
+                {lastPointsOutcome.ok && (
+                  <p className="text-amber-300 font-black text-base mt-0.5">
+                    Saldo: {lastPointsOutcome.newBalance} pts
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* BLUE RESULT BANNER: EMPLOYEE QR CLOCK-IN / CLOCK-OUT */}
+          {lastStaffClock && (
+            <div
+              role="status"
+              aria-live="assertive"
+              data-testid="turnstile-staff-result"
+              className="rounded-2xl p-5 border-2 bg-[#0A1E33] border-[#33C1FF] text-sky-50 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            >
+              <div className="flex items-start gap-3.5">
+                <Clock className="w-10 h-10 text-[#33C1FF] shrink-0" />
+                <div className="space-y-1">
+                  <p className="text-lg sm:text-xl font-black tracking-wide leading-tight">
+                    FICHAJE EMPLEADO ·{' '}
+                    {lastStaffClock.action === 'entrada'
+                      ? 'ENTRADA REGISTRADA'
+                      : 'SALIDA REGISTRADA'}
+                  </p>
+                  <p className="text-sm font-semibold text-white">{lastStaffClock.employeeName}</p>
+                  <p className="text-xs text-sky-200 leading-relaxed">
+                    {lastStaffClock.action === 'entrada'
+                      ? 'Inicio de jornada guardado en el registro horario mensual obligatorio.'
+                      : `Fin de jornada guardado.${
+                          typeof lastStaffClock.workedMinutes === 'number'
+                            ? ` Tiempo trabajado hoy: ${formatMinutesAsHours(
+                                lastStaffClock.workedMinutes
+                              )}.`
+                            : ''
+                        }`}
+                  </p>
+                </div>
+              </div>
+              <div className="text-right font-mono text-sm font-bold text-[#33C1FF] shrink-0">
+                {lastStaffClock.timeLabel}
+              </div>
+            </div>
+          )}
+
+          {/* GREEN/RED RESULT BANNER: MEMBER ACCESS */}
           {lastOutcome && (
             <div
               role="status"
@@ -699,7 +1095,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           {/* Camera Viewport */}
           <div
             className={`relative rounded-2xl bg-[#06080D] border border-white/10 overflow-hidden w-full flex items-center justify-center ${
-              cameraActive ? 'aspect-[4/3] sm:aspect-[16/9] max-h-[380px]' : 'min-h-[260px]'
+              cameraActive ? 'aspect-[4/3] sm:aspect-[16/9] max-h-[380px]' : 'min-h-[250px]'
             }`}
           >
             {cameraActive ? (
@@ -711,53 +1107,89 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                   muted
                   className="w-full h-full object-cover"
                 />
-                {/* Crisp Scanning Reticle */}
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                  <div className="w-56 h-56 sm:w-64 sm:h-64 rounded-2xl border-2 border-[#00A8FF] shadow-[0_0_0_9999px_rgba(6,8,13,0.45)] relative">
-                    <span className="absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 border-[#33C1FF] rounded-tl-lg" />
-                    <span className="absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 border-[#33C1FF] rounded-tr-lg" />
-                    <span className="absolute -bottom-1 -left-1 w-6 h-6 border-b-4 border-l-4 border-[#33C1FF] rounded-bl-lg" />
-                    <span className="absolute -bottom-1 -right-1 w-6 h-6 border-b-4 border-r-4 border-[#33C1FF] rounded-br-lg" />
+                  <div
+                    className={`w-56 h-56 sm:w-64 sm:h-64 rounded-2xl border-2 shadow-[0_0_0_9999px_rgba(6,8,13,0.45)] relative ${
+                      scannerMode === 'puntos' ? 'border-amber-400' : 'border-[#00A8FF]'
+                    }`}
+                  >
+                    <span
+                      className={`absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 rounded-tl-lg ${
+                        scannerMode === 'puntos' ? 'border-amber-300' : 'border-[#33C1FF]'
+                      }`}
+                    />
+                    <span
+                      className={`absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 rounded-tr-lg ${
+                        scannerMode === 'puntos' ? 'border-amber-300' : 'border-[#33C1FF]'
+                      }`}
+                    />
+                    <span
+                      className={`absolute -bottom-1 -left-1 w-6 h-6 border-b-4 border-l-4 rounded-bl-lg ${
+                        scannerMode === 'puntos' ? 'border-amber-300' : 'border-[#33C1FF]'
+                      }`}
+                    />
+                    <span
+                      className={`absolute -bottom-1 -right-1 w-6 h-6 border-b-4 border-r-4 rounded-br-lg ${
+                        scannerMode === 'puntos' ? 'border-amber-300' : 'border-[#33C1FF]'
+                      }`}
+                    />
                   </div>
                 </div>
-                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg bg-black/75 text-xs text-white font-medium">
-                  Acerca el Pase QR del móvil del socio al recuadro azul
+                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg bg-black/80 text-xs text-white font-medium whitespace-nowrap">
+                  {scannerMode === 'puntos'
+                    ? `Acerca el QR del socio para sumar +${computedPointsToAward} pts`
+                    : 'Acerca el QR del socio o del empleado al recuadro'}
                 </div>
               </>
             ) : (
               <div className="text-center p-6 space-y-3 max-w-md">
-                <div className="w-14 h-14 rounded-2xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 mx-auto flex items-center justify-center">
-                  <Camera className="w-7 h-7 text-[#33C1FF]" />
+                <div
+                  className={`w-14 h-14 rounded-2xl mx-auto flex items-center justify-center border ${
+                    scannerMode === 'puntos'
+                      ? 'bg-amber-400/15 border-amber-400/45'
+                      : 'bg-[#00A8FF]/15 border-[#00A8FF]/40'
+                  }`}
+                >
+                  {scannerMode === 'puntos' ? (
+                    <ShoppingBag className="w-7 h-7 text-amber-300" />
+                  ) : (
+                    <Camera className="w-7 h-7 text-[#33C1FF]" />
+                  )}
                 </div>
                 <p className="text-base font-bold text-white">
-                  Cámara lista para escanear Pases QR
+                  {scannerMode === 'puntos'
+                    ? `Listo para sumar +${computedPointsToAward} pts (${purchaseCategory})`
+                    : 'Cámara lista para probar altas, accesos y fichajes'}
                 </p>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Coloca este móvil en un soporte junto a la entrada, pulsa{' '}
-                  <strong className="text-white">Activar Cámara Lector QR</strong> y elige{' '}
-                  <strong className="text-white">cámara frontal</strong> si mira hacia el socio o{' '}
-                  <strong className="text-white">trasera</strong> si lo sujetas tú.
+                  {scannerMode === 'puntos'
+                    ? 'Activa la cámara trasera y escanea el Pase QR del socio tras pagar en Fit Café, suplementación o tienda.'
+                    : 'Usa cámara trasera en mano para probar un alta nueva o cámara frontal en soporte para torno y fichaje de empleados.'}
                 </p>
                 <div className="flex flex-wrap justify-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFacingMode('user');
-                      void startCamera('user');
-                    }}
-                    className="min-h-[42px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold cursor-pointer"
-                  >
-                    Cámara Frontal (Soporte Torno)
-                  </button>
                   <button
                     type="button"
                     onClick={() => {
                       setFacingMode('environment');
                       void startCamera('environment');
                     }}
-                    className="min-h-[42px] px-4 rounded-xl bg-[#131B28] hover:bg-white/10 border border-white/15 text-white text-xs font-semibold cursor-pointer"
+                    className={`min-h-[42px] px-4 rounded-xl text-[#04070D] text-xs font-bold cursor-pointer ${
+                      scannerMode === 'puntos'
+                        ? 'bg-amber-400 hover:bg-amber-300'
+                        : 'bg-[#00A8FF] hover:bg-[#33C1FF]'
+                    }`}
                   >
                     Cámara Trasera (En mano)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFacingMode('user');
+                      void startCamera('user');
+                    }}
+                    className="min-h-[42px] px-4 rounded-xl bg-[#131B28] hover:bg-white/10 border border-white/15 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Cámara Frontal (Soporte)
                   </button>
                 </div>
                 {cameraError && (
@@ -771,45 +1203,79 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           </div>
 
           {/* Manual Fallback + Quick Test Validation */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start pt-1">
-            <form onSubmit={handleManualSubmit} className="md:col-span-7 flex gap-2">
+          <div className="space-y-3 pt-1">
+            <form onSubmit={handleManualSubmit} className="flex flex-col sm:flex-row gap-2">
               <div className="relative flex-1">
                 <KeyRound className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={manualCode}
                   onChange={(e) => setManualCode(e.target.value)}
-                  aria-label="Código manual del socio o texto QR"
-                  placeholder="Validar código manual (ej. FD-0042 o FD:MEMBER:...)"
-                  className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-[#06080D] border border-white/12 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
+                  aria-label="Código manual del socio o empleado"
+                  placeholder={
+                    scannerMode === 'puntos'
+                      ? 'Código de socio para dar puntos (ej. FD-0042)'
+                      : 'Código manual socio o empleado (ej. FD-0042 o FD:STAFF:emp-javi|Javi Busta)'
+                  }
+                  className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-[#06080D] border border-white/12 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                 />
               </div>
               <button
                 type="submit"
                 disabled={isValidating}
-                className="min-h-[44px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-50 text-[#04070D] text-xs font-bold cursor-pointer whitespace-nowrap"
+                className={`min-h-[44px] px-4 rounded-xl disabled:opacity-50 text-[#04070D] text-xs font-bold cursor-pointer whitespace-nowrap ${
+                  scannerMode === 'puntos'
+                    ? 'bg-amber-400 hover:bg-amber-300'
+                    : 'bg-[#00A8FF] hover:bg-[#33C1FF]'
+                }`}
               >
-                Validar código
+                {scannerMode === 'puntos' ? `Dar +${computedPointsToAward} pts` : 'Validar código'}
               </button>
             </form>
 
-            {/* Quick 1-Tap Test Buttons (works on PC or phone without webcam) */}
-            <div className="md:col-span-5 flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-slate-400 mr-1">Prueba rápida:</span>
+            {/* Quick 1-Tap Test Buttons */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-slate-400 mr-1">
+                {scannerMode === 'puntos' ? 'Probar suma de puntos:' : 'Probar socio:'}
+              </span>
               {quickTestMembers.map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => void processQrString(`FD:MEMBER:${m.id}|${m.memberCode}`)}
                   className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
-                    m.feeStatus === 'pendiente'
-                      ? 'bg-red-500/15 border-red-500/40 text-red-300 hover:bg-red-500/25'
-                      : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
+                    scannerMode === 'puntos'
+                      ? 'bg-amber-500/15 border-amber-400/45 text-amber-200 hover:bg-amber-500/25'
+                      : m.feeStatus === 'pendiente'
+                        ? 'bg-red-500/15 border-red-500/40 text-red-300 hover:bg-red-500/25'
+                        : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
                   }`}
                 >
-                  {m.name.split(' ')[0]} ({m.feeStatus === 'pendiente' ? 'Pendiente' : 'Al día'})
+                  {m.name.split(' ')[0]} (
+                  {scannerMode === 'puntos'
+                    ? `+${computedPointsToAward} pts`
+                    : m.feeStatus === 'pendiente'
+                      ? 'Pendiente'
+                      : 'Al día'}
+                  )
                 </button>
               ))}
+
+              {scannerMode === 'acceso' && staffEmployees.length > 0 && onStaffQrClock && (
+                <>
+                  <span className="text-[11px] text-slate-500 mx-1">· Fichar empleado:</span>
+                  {staffEmployees.slice(0, 3).map((emp) => (
+                    <button
+                      key={emp.id}
+                      type="button"
+                      onClick={() => void processQrString(buildStaffQrPayload(emp.id, emp.name))}
+                      className="min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold border bg-[#00A8FF]/12 border-[#00A8FF]/40 text-[#33C1FF] hover:bg-[#00A8FF]/22 cursor-pointer transition-colors"
+                    >
+                      QR {emp.name.split(' ')[0]}
+                    </button>
+                  ))}
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -819,7 +1285,8 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-white flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-[#00A8FF]" />
-              Últimos pasos por el lector ({liveAccessLogs.length > 0 ? liveAccessLogs.length : localScans.length})
+              Últimos pasos por el lector (
+              {liveAccessLogs.length > 0 ? liveAccessLogs.length : localScans.length})
             </h2>
             <span className="text-[11px] text-slate-400">
               {isLiveAdmin ? 'Guardado en vivo en el ordenador del gym' : 'Historial local de prueba'}

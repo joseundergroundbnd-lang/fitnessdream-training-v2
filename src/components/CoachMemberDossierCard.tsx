@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   CalendarCheck,
   CalendarDays,
   CheckCircle2,
@@ -12,14 +13,20 @@ import {
   Flame,
   ShieldAlert,
   Sparkles,
+  Ticket,
+  Trophy,
 } from 'lucide-react';
-import type { MuscleGroup } from '../types/gym';
+import type { ActivityPack, MuscleGroup } from '../types/gym';
 import type { MemberDossierSummary } from '../utils/coachInsights';
+import { formatMembershipDisplay } from '../utils/direccionLogic';
 
 interface CoachMemberDossierCardProps {
   dossier: MemberDossierSummary;
   compact?: boolean;
+  accentTheme?: 'blue' | 'gold';
   onSelectMuscleGroup?: (muscle: MuscleGroup) => void;
+  receptionActions?: React.ReactNode;
+  onAdjustPack?: (packIndex: number, deltaUsed: number) => Promise<void> | void;
 }
 
 function getMemberInitials(name: string): string {
@@ -35,7 +42,10 @@ function getMemberInitials(name: string): string {
 export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
   dossier,
   compact = false,
+  accentTheme = 'blue',
   onSelectMuscleGroup,
+  receptionActions,
+  onAdjustPack,
 }) => {
   const [expanded, setExpanded] = useState(!compact);
   const {
@@ -49,7 +59,14 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
     freshMuscleGroupsSuggested,
     bookedClasses,
     assignedRoutinesCount,
+    activityPacks,
+    totalRemainingPackClasses,
+    completedChallengesCount,
+    monthlyAttendedCount,
   } = dossier;
+
+  const isGold = accentTheme === 'gold';
+  const membershipDisplay = formatMembershipDisplay(member.tier, member.monthlyFee);
 
   const attendanceToneClass =
     attendanceBadge.status === 'activo'
@@ -60,13 +77,21 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
           ? 'bg-amber-950/50 border-amber-500/45 text-amber-200'
           : 'bg-slate-900/80 border-white/15 text-slate-300';
 
+  const outerBorder = isGold ? 'border-amber-400/40' : 'border-[#00A8FF]/35';
+  const avatarBorder = isGold ? 'border-amber-400/70' : 'border-[#00A8FF]/60';
+  const avatarFallback = isGold
+    ? 'bg-amber-400/18 border-amber-400/55 text-amber-300'
+    : 'bg-[#00A8FF]/18 border-[#00A8FF]/50 text-[#33C1FF]';
+  const aliasColor = isGold ? 'text-amber-300' : 'text-[#33C1FF]';
+  const iconAccent = isGold ? 'text-amber-300' : 'text-[#33C1FF]';
+
   return (
     <section
       aria-label={`Ficha completa del socio ${member.name}`}
-      className="rounded-2xl bg-[#070B12] border border-[#00A8FF]/35 overflow-hidden"
+      className={`rounded-2xl bg-[#070B12] border ${outerBorder} overflow-hidden`}
     >
-      {/* Top Identity Strip: Photo + Name/Alias + Payment Status + Attendance */}
-      <div className="p-4 sm:p-5 bg-gradient-to-r from-[#0D1624] via-[#0B121D] to-[#080D16] border-b border-white/8">
+      {/* Top Identity Strip: Photo + Name/Alias/Nº Socio + Payment + Attendance + Packs + Challenges */}
+      <div className="p-4 sm:p-5 bg-gradient-to-r from-[#0D1624] via-[#0B121D] to-[#080D16] border-b border-white/8 space-y-3.5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
           <div className="flex items-center gap-3.5 min-w-0">
             {avatarUrl ? (
@@ -74,12 +99,12 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
                 src={avatarUrl}
                 alt={`Foto de perfil de ${member.name}`}
                 referrerPolicy="no-referrer"
-                className="w-14 h-14 rounded-2xl object-cover object-top border-2 border-[#00A8FF]/60 shrink-0 bg-[#06080D]"
+                className={`w-14 h-14 rounded-2xl object-cover object-top border-2 ${avatarBorder} shrink-0 bg-[#06080D]`}
               />
             ) : (
               <div
                 aria-hidden="true"
-                className="w-14 h-14 rounded-2xl bg-[#00A8FF]/18 border-2 border-[#00A8FF]/50 text-[#33C1FF] font-black text-lg flex items-center justify-center shrink-0"
+                className={`w-14 h-14 rounded-2xl border-2 font-black text-lg flex items-center justify-center shrink-0 ${avatarFallback}`}
               >
                 {getMemberInitials(member.name)}
               </div>
@@ -91,16 +116,20 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
                   {member.name}
                 </h4>
                 {member.alias && (
-                  <span className="text-xs font-mono text-[#33C1FF]">@{member.alias}</span>
+                  <span className={`text-xs font-mono font-semibold ${aliasColor}`}>
+                    @{member.alias}
+                  </span>
                 )}
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-white/8 text-slate-300">
-                  {member.memberCode}
+                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-white/10 text-white">
+                  Nº {member.memberCode}
                 </span>
               </div>
 
-              <p className="text-xs text-slate-400 mt-0.5 truncate">
-                {member.tier} ({member.monthlyFee.toFixed(2)} €/mes · Día cobro{' '}
-                {member.billingDay ?? 5}) · Objetivo: {member.goal || 'Fuerza y salud'}
+              <p className="text-xs text-slate-300 mt-0.5 truncate">
+                <strong className="text-white">{membershipDisplay.planLabel}</strong> ·{' '}
+                {membershipDisplay.priceText} · Día cobro{' '}
+                <span className="font-mono text-white">{member.billingDay ?? 5}</span>
+                {member.phone ? ` · Tel. ${member.phone}` : ''}
               </p>
 
               <div className="flex flex-wrap items-center gap-2 mt-2">
@@ -130,12 +159,21 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
                   <span>{attendanceBadge.label}</span>
                 </span>
 
-                {/* Booked classes quick count */}
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0D121B] border border-white/12 text-xs font-semibold text-slate-200">
-                  <CalendarCheck className="w-3.5 h-3.5 text-[#33C1FF] shrink-0" />
+                {/* Remaining Toro Packs */}
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0D121B] border border-amber-400/30 text-xs font-semibold text-amber-200">
+                  <Ticket className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                   <span>
-                    {bookedClasses.length}{' '}
-                    {bookedClasses.length === 1 ? 'clase reservada' : 'clases reservadas'}
+                    {totalRemainingPackClasses}{' '}
+                    {totalRemainingPackClasses === 1 ? 'bono restante' : 'bonos restantes'}
+                  </span>
+                </span>
+
+                {/* Completed Challenges */}
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0D121B] border border-white/12 text-xs font-semibold text-slate-200">
+                  <Trophy className={`w-3.5 h-3.5 ${iconAccent} shrink-0`} />
+                  <span>
+                    {completedChallengesCount}{' '}
+                    {completedChallengesCount === 1 ? 'reto cumplido' : 'retos cumplidos'}
                   </span>
                 </span>
               </div>
@@ -147,9 +185,9 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
               type="button"
               onClick={() => setExpanded((v) => !v)}
               aria-expanded={expanded}
-              className="self-start sm:self-center min-h-[36px] px-3 rounded-xl bg-[#0D121B] hover:border-[#00A8FF] border border-white/15 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+              className="self-start sm:self-center min-h-[36px] px-3 rounded-xl bg-[#0D121B] hover:border-amber-400 border border-white/15 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer shrink-0"
             >
-              <span>{expanded ? 'Ocultar ficha' : 'Ver historial y clases'}</span>
+              <span>{expanded ? 'Ocultar ficha' : 'Ver historial, bonos y clases'}</span>
               {expanded ? (
                 <ChevronUp className="w-3.5 h-3.5" />
               ) : (
@@ -158,6 +196,10 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
             </button>
           )}
         </div>
+
+        {receptionActions && (
+          <div className="pt-3 border-t border-white/8">{receptionActions}</div>
+        )}
       </div>
 
       {/* Expandable 360 Detail Grid */}
@@ -167,11 +209,12 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
           <div className="rounded-xl bg-[#0D121B] border border-white/10 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                <Dumbbell className="w-3.5 h-3.5 text-[#33C1FF]" />
+                <Dumbbell className={`w-3.5 h-3.5 ${iconAccent}`} />
                 <span>Control de grupos musculares (para no repetir)</span>
               </p>
               <span className="text-[11px] font-mono text-slate-400">
-                {assignedRoutinesCount} rutinas enviadas · {attendanceBadge.summary}
+                {monthlyAttendedCount} días este mes · {assignedRoutinesCount} rutinas ·{' '}
+                {member.loyaltyPoints ?? 0} pts QR
               </span>
             </div>
 
@@ -225,16 +268,16 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {/* Column 1: Days Attended at the Gym */}
             <div className="rounded-xl bg-[#0D121B] border border-white/10 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <CalendarDays className="w-3.5 h-3.5 text-[#33C1FF]" />
-                  <span>Días que ha venido al gym</span>
+                  <CalendarDays className={`w-3.5 h-3.5 ${iconAccent}`} />
+                  <span>Días asistidos este mes</span>
                 </p>
-                <span className="text-[11px] font-mono text-slate-400">
-                  {attendedDays.length} reg.
+                <span className="text-[11px] font-mono text-slate-300 font-bold">
+                  {monthlyAttendedCount} días
                 </span>
               </div>
 
@@ -275,7 +318,7 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-white flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Qué entrenó esos días</span>
+                  <span>Qué grupos entrenó</span>
                 </p>
                 <span className="text-[11px] font-mono text-slate-400">
                   {recentWorkouts.length} ses.
@@ -320,20 +363,22 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
               )}
             </div>
 
-            {/* Column 3: Booked Group Classes & Payment Summary */}
+            {/* Column 3: Booked & Contracted Group Classes + Payment */}
             <div className="rounded-xl bg-[#0D121B] border border-white/10 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-white flex items-center gap-1.5">
                   <CalendarCheck className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Clases reservadas</span>
+                  <span>Clases contratadas</span>
                 </p>
                 <span className="text-[11px] font-mono text-slate-400">
-                  {bookedClasses.length} activas
+                  {bookedClasses.length} res.
                 </span>
               </div>
 
+              <p className="text-[11px] text-slate-400">{membershipDisplay.includesClassesLabel}</p>
+
               {bookedClasses.length > 0 ? (
-                <ul className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+                <ul className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
                   {bookedClasses.map((cls) => (
                     <li
                       key={cls.bookingId}
@@ -362,14 +407,94 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
               <div className="pt-2 border-t border-white/8 flex items-center justify-between text-[11px]">
                 <span className="text-slate-400 inline-flex items-center gap-1">
                   <CreditCard className="w-3 h-3" />
-                  Estado de cuota
+                  Cobro día {member.billingDay ?? 5}
                 </span>
                 <span
                   className={`font-bold ${
                     isCurrentOnPayment ? 'text-emerald-300' : 'text-rose-300'
                   }`}
                 >
-                  {isCurrentOnPayment ? 'Al día' : 'Pendiente de pago'}
+                  {isCurrentOnPayment ? 'Al día' : 'Pendiente'}
+                </span>
+              </div>
+            </div>
+
+            {/* Column 4: Bonos Toro & Completed Challenges */}
+            <div className="rounded-xl bg-[#0D121B] border border-white/10 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Ticket className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Bonos Toro y Retos</span>
+                </p>
+                <span className="text-[11px] font-mono text-amber-300 font-bold">
+                  {totalRemainingPackClasses} disp.
+                </span>
+              </div>
+
+              {activityPacks.length > 0 ? (
+                <ul className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+                  {activityPacks.map((pack: ActivityPack, idx: number) => {
+                    const remaining = Math.max(0, pack.totalClasses - pack.usedClasses);
+                    return (
+                      <li
+                        key={`${pack.discipline}-${idx}`}
+                        className="rounded-lg bg-[#06080D] border border-white/8 p-2 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <img
+                            src={pack.avatarUrl}
+                            alt={pack.discipline}
+                            className="w-8 h-8 rounded-lg object-cover border border-amber-400/35 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-white truncate">
+                              {pack.discipline}
+                            </p>
+                            <p className="text-[11px] font-mono text-amber-300">
+                              Quedan {remaining}/{pack.totalClasses}
+                            </p>
+                          </div>
+                        </div>
+
+                        {onAdjustPack && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              title="Descontar 1 clase usada"
+                              disabled={remaining <= 0}
+                              onClick={() => void onAdjustPack(idx, 1)}
+                              className="w-6 h-6 rounded bg-amber-400/20 hover:bg-amber-400/35 disabled:opacity-35 text-amber-200 text-xs font-bold cursor-pointer"
+                            >
+                              -1
+                            </button>
+                            <button
+                              type="button"
+                              title="Devolver 1 clase al bono"
+                              disabled={pack.usedClasses <= 0}
+                              onClick={() => void onAdjustPack(idx, -1)}
+                              className="w-6 h-6 rounded bg-white/10 hover:bg-white/20 disabled:opacity-35 text-slate-200 text-xs font-bold cursor-pointer"
+                            >
+                              +1
+                            </button>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Sin bonos Toro contratados (Jiu-Jitsu, Boxeo o Jumping).
+                </p>
+              )}
+
+              <div className="pt-2 border-t border-white/8 flex items-center justify-between text-[11px]">
+                <span className="text-slate-400 inline-flex items-center gap-1">
+                  <Award className="w-3.5 h-3.5 text-amber-300" />
+                  Retos cumplidos
+                </span>
+                <span className="font-mono font-bold text-white">
+                  {completedChallengesCount} · {member.loyaltyPoints ?? 0} pts
                 </span>
               </div>
             </div>

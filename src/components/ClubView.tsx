@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BellRing,
+  CalendarDays,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -19,10 +21,12 @@ import {
   QrCode,
   Send,
   ShieldCheck,
+  Sparkles,
   Square,
   Ticket,
   Trophy,
   UserPlus,
+  Video,
 } from 'lucide-react';
 import {
   CAFE_CARTA_ABIERTA_IMG,
@@ -119,6 +123,7 @@ interface ClubViewProps {
   onLoadSharedWorkout: (post: SharedWorkoutPost) => void;
   clubAnnouncements: ClubAnnouncement[];
   memberSuggestions: MemberSuggestion[];
+  authUid?: string | null;
   onSubmitSuggestion: (input: {
     category: MemberSuggestionCategory;
     message: string;
@@ -226,6 +231,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
   onLoadSharedWorkout,
   clubAnnouncements,
   memberSuggestions,
+  authUid,
   onSubmitSuggestion,
 }) => {
   const myAlias = getDisplayAlias(profile.alias, profile.name);
@@ -329,10 +335,21 @@ export const ClubView: React.FC<ClubViewProps> = ({
   }, [cafeCategory]);
 
   const filteredAnnouncements = useMemo(() => {
-    const active = clubAnnouncements.filter((a) => a.active);
+    const active = clubAnnouncements.filter((a) => a.active !== false);
     if (boardFilter === 'todos') return active;
     return active.filter((a) => a.category === boardFilter);
   }, [clubAnnouncements, boardFilter]);
+
+  // Privacy: member ONLY sees their own submitted suggestions & club replies (never other members')
+  const myOwnSuggestions = useMemo(() => {
+    const aliasLower = myAlias.toLowerCase();
+    return memberSuggestions.filter((s) => {
+      if (authUid && s.authorUid && s.authorUid === authUid) return true;
+      if (profile.memberId && s.authorUid && s.authorUid === profile.memberId) return true;
+      if (!s.anonymous && s.authorAlias.toLowerCase() === aliasLower) return true;
+      return false;
+    });
+  }, [authUid, memberSuggestions, myAlias, profile.memberId]);
 
   const handleSaveChallenge = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1431,10 +1448,12 @@ export const ClubView: React.FC<ClubViewProps> = ({
                   </h2>
                 </div>
 
-                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#06080D] border border-white/10">
+                <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#06080D] border border-white/10">
                   {(
                     [
                       { id: 'todos', label: 'Todo' },
+                      { id: 'evento', label: 'Eventos' },
+                      { id: 'clases', label: 'Clases' },
                       { id: 'dj', label: 'DJs Finde' },
                       { id: 'horario', label: 'Horarios' },
                       { id: 'aviso', label: 'Sala' },
@@ -1465,15 +1484,21 @@ export const ClubView: React.FC<ClubViewProps> = ({
                   {filteredAnnouncements.map((item) => {
                     const isDj = item.category === 'dj';
                     const isHorario = item.category === 'horario';
+                    const isEvento = item.category === 'evento';
+                    const isClases = item.category === 'clases';
                     return (
                       <article
                         key={item.id}
-                        className={`rounded-2xl p-4 border space-y-2 ${
+                        className={`rounded-2xl p-4 border space-y-2.5 ${
                           isDj
                             ? 'bg-violet-950/20 border-violet-500/40'
                             : isHorario
                               ? 'bg-amber-950/15 border-amber-500/35'
-                              : 'bg-[#06080D] border-white/10'
+                              : isEvento
+                                ? 'bg-amber-950/15 border-amber-400/40'
+                                : isClases
+                                  ? 'bg-emerald-950/15 border-emerald-500/35'
+                                  : 'bg-[#06080D] border-white/10'
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1483,13 +1508,21 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                 ? 'text-violet-300'
                                 : isHorario
                                   ? 'text-amber-300'
-                                  : 'text-[#33C1FF]'
+                                  : isEvento
+                                    ? 'text-amber-300'
+                                    : isClases
+                                      ? 'text-emerald-300'
+                                      : 'text-[#33C1FF]'
                             }`}
                           >
                             {isDj ? (
                               <Disc3 className="w-4 h-4" />
                             ) : isHorario ? (
                               <Clock className="w-4 h-4" />
+                            ) : isEvento ? (
+                              <Sparkles className="w-4 h-4" />
+                            ) : isClases ? (
+                              <CalendarDays className="w-4 h-4" />
                             ) : (
                               <Megaphone className="w-4 h-4" />
                             )}
@@ -1497,7 +1530,11 @@ export const ClubView: React.FC<ClubViewProps> = ({
                               ? `Sesión DJ · ${item.djStyle || 'Live Set'}`
                               : isHorario
                                 ? 'Horario Especial'
-                                : 'Aviso de Sala'}
+                                : isEvento
+                                  ? 'Evento / Cartel'
+                                  : isClases
+                                    ? 'Clases Dirigidas'
+                                    : 'Aviso de Sala'}
                           </span>
                           <span className="font-mono text-slate-400">{item.scheduleLabel}</span>
                         </div>
@@ -1509,6 +1546,29 @@ export const ClubView: React.FC<ClubViewProps> = ({
                           </p>
                         )}
                         <p className="text-sm text-slate-300 leading-relaxed">{item.body}</p>
+
+                        {item.mediaType === 'image' && item.mediaUrl && (
+                          <div className="rounded-xl overflow-hidden border border-white/10 bg-[#04070D]">
+                            <img
+                              src={item.mediaUrl}
+                              alt={`Cartel: ${item.title}`}
+                              className="w-full max-h-72 object-cover"
+                            />
+                          </div>
+                        )}
+
+                        {item.mediaType === 'video' && item.mediaUrl && (
+                          <a
+                            href={item.mediaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-2 min-h-[38px] px-3.5 py-2 rounded-xl bg-[#00A8FF]/15 hover:bg-[#00A8FF]/25 border border-[#00A8FF]/45 text-xs font-bold text-[#33C1FF]"
+                          >
+                            <Video className="w-4 h-4 shrink-0" />
+                            Ver vídeo del comunicado
+                            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                          </a>
+                        )}
                       </article>
                     );
                   })}
@@ -1517,7 +1577,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
             </div>
           </div>
 
-          {/* Right 5 Cols: Member Suggestions Box */}
+          {/* Right 5 Cols: Member Suggestions Box (Private — only shows own suggestions & club replies) */}
           <div className="lg:col-span-5 space-y-4">
             <form
               onSubmit={(e) => void handleSendSuggestion(e)}
@@ -1597,6 +1657,44 @@ export const ClubView: React.FC<ClubViewProps> = ({
                 Enviar sugerencia al club
               </button>
             </form>
+
+            {myOwnSuggestions.length > 0 && (
+              <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-3">
+                <div>
+                  <p className="text-xs font-bold text-[#33C1FF]">Privado · Solo visible para ti</p>
+                  <h3 className="text-sm font-bold text-white mt-0.5">
+                    Tus sugerencias enviadas y respuestas del club
+                  </h3>
+                </div>
+                <div className="space-y-2.5">
+                  {myOwnSuggestions.map((s) => (
+                    <div
+                      key={s.id}
+                      className="rounded-xl bg-[#06080D] border border-white/10 p-3.5 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold text-[#33C1FF]">{s.category}</span>
+                        <span className="text-slate-500">{s.createdAtLabel}</span>
+                      </div>
+                      <p className="text-xs text-slate-200 leading-relaxed">{s.message}</p>
+                      {s.adminReply ? (
+                        <div className="rounded-lg bg-emerald-950/35 border border-emerald-500/35 px-3 py-2 space-y-1">
+                          <p className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            Respuesta de {s.repliedByName || 'Dirección FitnessDreams'}
+                          </p>
+                          <p className="text-xs text-emerald-100 leading-relaxed">{s.adminReply}</p>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">
+                          Recibida por Dirección · Pendiente de respuesta
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

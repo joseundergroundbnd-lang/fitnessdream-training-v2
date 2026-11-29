@@ -1,0 +1,488 @@
+import type {
+  ActivityPack,
+  ClassDiscipline,
+  GymClassSession,
+  MembershipTier,
+  OnDutyCoachId,
+  PurchasePointCategory,
+  StaffTimeLog,
+} from '../types/gym';
+
+export interface MembershipPlanOption {
+  tier: 'Normal' | 'Premium' | 'Solo Bonos';
+  label: string;
+  priceLabel: string;
+  defaultMonthlyFee: number;
+  summary: string;
+}
+
+export const MEMBERSHIP_PLAN_CATALOG: MembershipPlanOption[] = [
+  {
+    tier: 'Normal',
+    label: 'Membresía Normal',
+    priceLabel: 'Precio por definir',
+    defaultMonthlyFee: 0,
+    summary: 'Acceso libre a sala de musculación Telju, zona cardio y vestuarios.',
+  },
+  {
+    tier: 'Premium',
+    label: 'Membresía Premium',
+    priceLabel: 'Precio por definir',
+    defaultMonthlyFee: 0,
+    summary: 'Acceso total al gym + 3 clases dirigidas a elegir a la semana.',
+  },
+  {
+    tier: 'Solo Bonos',
+    label: 'Solo Bonos Toro',
+    priceLabel: 'Precio por definir',
+    defaultMonthlyFee: 0,
+    summary: 'Sin cuota mensual fija · acceso mediante bonos de clases Toro.',
+  },
+];
+
+export interface ToroPackCatalogItem {
+  id: 'toro-bjj' | 'toro-boxeo' | 'toro-jumping';
+  discipline: ClassDiscipline;
+  packTitle: string;
+  priceLabel: string;
+  avatarUrl: string;
+  availableCounts: number[];
+}
+
+export const TORO_PACK_CATALOG: ToroPackCatalogItem[] = [
+  {
+    id: 'toro-bjj',
+    discipline: 'Jiu-Jitsu',
+    packTitle: 'Bono Toro Jiu-Jitsu',
+    priceLabel: 'Precio por definir',
+    avatarUrl: '/src/assets/images/toro_avatar_jiujitsu_1795893745555.jpg',
+    availableCounts: [4, 8, 10],
+  },
+  {
+    id: 'toro-boxeo',
+    discipline: 'Boxeo',
+    packTitle: 'Bono Toro Boxeo',
+    priceLabel: 'Precio por definir',
+    avatarUrl: '/src/assets/images/toro_avatar_boxeo_1795893746583.jpg',
+    availableCounts: [4, 8, 10],
+  },
+  {
+    id: 'toro-jumping',
+    discipline: 'Jumping Fitness',
+    packTitle: 'Bono Toro Jumping',
+    priceLabel: 'Precio por definir',
+    avatarUrl: '/src/assets/images/toro_avatar_jumping_1795893747787.jpg',
+    availableCounts: [4, 8, 10],
+  },
+];
+
+export function buildToroActivityPack(
+  discipline: ClassDiscipline,
+  totalClasses: number
+): ActivityPack {
+  const item =
+    TORO_PACK_CATALOG.find((p) => p.discipline === discipline) ?? TORO_PACK_CATALOG[0];
+  const safeTotal = Math.max(1, Math.min(50, Math.round(totalClasses)));
+  return {
+    discipline: item.discipline,
+    packName: `${item.packTitle} (${safeTotal} clases)`,
+    totalClasses: safeTotal,
+    usedClasses: 0,
+    avatarUrl: item.avatarUrl,
+  };
+}
+
+export function formatSequentialMemberCode(memberNumber: number): string {
+  const safe = Math.max(1, Math.min(999999, Math.floor(memberNumber)));
+  return `FD-${String(safe).padStart(4, '0')}`;
+}
+
+export function extractNumberFromMemberCode(code?: string): number | null {
+  if (!code) return null;
+  const match = code.trim().match(/^FD-(\d{1,6})$/i);
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function computeNextMemberNumber(
+  members: Array<{ memberNumber?: number; memberCode?: string }>,
+  configuredNext?: number
+): number {
+  let maxSeen = 0;
+  for (const m of members) {
+    if (typeof m.memberNumber === 'number' && Number.isFinite(m.memberNumber)) {
+      maxSeen = Math.max(maxSeen, Math.floor(m.memberNumber));
+    }
+    const fromCode = extractNumberFromMemberCode(m.memberCode);
+    if (fromCode !== null) {
+      maxSeen = Math.max(maxSeen, fromCode);
+    }
+  }
+  const fromMembers = maxSeen + 1;
+  const fromConfig =
+    typeof configuredNext === 'number' && Number.isFinite(configuredNext)
+      ? Math.floor(configuredNext)
+      : 1;
+  return Math.max(1, fromMembers, fromConfig);
+}
+
+export function getOnDutyCoachDisplayLabel(onDutyCoachId: OnDutyCoachId): string {
+  switch (onDutyCoachId) {
+    case 'coach-javi':
+      return 'Coach Javi Busta en sala';
+    case 'coach-joel':
+      return 'Coach Joel en sala';
+    case 'ambos':
+      return 'Javi Busta y Joel en sala';
+    case 'ninguno':
+      return 'Sin coach presencial ahora (solicitud asíncrona)';
+  }
+}
+
+export function formatMembershipDisplay(tier: MembershipTier, monthlyFee: number): {
+  planLabel: string;
+  priceText: string;
+  includesClassesLabel: string;
+} {
+  const priceText = monthlyFee > 0 ? `${monthlyFee.toFixed(2).replace('.', ',')} €/mes` : 'Precio por definir';
+  if (tier === 'Premium') {
+    return {
+      planLabel: 'Membresía Premium',
+      priceText,
+      includesClassesLabel: 'Sala + 3 clases dirigidas/semana a elegir',
+    };
+  }
+  if (tier === 'Solo Bonos') {
+    return {
+      planLabel: 'Solo Bonos Toro',
+      priceText: monthlyFee > 0 ? priceText : 'Pago por bono',
+      includesClassesLabel: 'Acceso mediante Bonos Toro activos',
+    };
+  }
+  if (tier === 'Normal') {
+    return {
+      planLabel: 'Membresía Normal',
+      priceText,
+      includesClassesLabel: 'Acceso sala Telju y zona cardio',
+    };
+  }
+  return {
+    planLabel: tier,
+    priceText,
+    includesClassesLabel: 'Cuota activa FitnessDreams Benidorm',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Employee QR & Mandatory Legal Time Clock (Control Horario)
+// ---------------------------------------------------------------------------
+
+export function buildStaffQrPayload(employeeId: string, employeeName: string): string {
+  const cleanId = employeeId.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanName = employeeName.trim().slice(0, 60);
+  return `FD:STAFF:${cleanId}|${cleanName}`;
+}
+
+export interface ParsedStaffQr {
+  employeeId: string;
+  employeeName: string;
+}
+
+export function parseStaffQrPayload(raw: string): ParsedStaffQr | null {
+  const trimmed = raw.trim();
+  if (!trimmed.toUpperCase().startsWith('FD:STAFF:')) return null;
+  const payload = trimmed.slice('FD:STAFF:'.length).trim();
+  const [idPart, namePart] = payload.split('|');
+  const employeeId = (idPart || '').trim();
+  if (!employeeId || !/^[a-zA-Z0-9_-]{2,64}$/.test(employeeId)) return null;
+  const employeeName = (namePart || employeeId).trim();
+  return { employeeId, employeeName };
+}
+
+export function computeShiftMinutes(clockInIso: string, clockOutIso: string): number {
+  const start = Date.parse(clockInIso);
+  const end = Date.parse(clockOutIso);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
+  return Math.min(1440, Math.round((end - start) / 60000));
+}
+
+export function formatMinutesAsHours(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  const hours = Math.floor(safe / 60);
+  const mins = safe % 60;
+  return `${hours}h ${String(mins).padStart(2, '0')}m`;
+}
+
+export function isEndOfMonthAttendanceReminder(referenceDate: Date = new Date()): {
+  isLastDay: boolean;
+  isReminderWindow: boolean;
+  daysLeftInMonth: number;
+  yearMonth: string;
+  monthLabel: string;
+} {
+  const year = referenceDate.getFullYear();
+  const monthIdx = referenceDate.getMonth();
+  const lastDayOfMonth = new Date(year, monthIdx + 1, 0).getDate();
+  const currentDay = referenceDate.getDate();
+  const daysLeftInMonth = Math.max(0, lastDayOfMonth - currentDay);
+  const yearMonth = `${year}-${String(monthIdx + 1).padStart(2, '0')}`;
+  const monthNames = [
+    'Enero',
+    'Febrero',
+    'Marzo',
+    'Abril',
+    'Mayo',
+    'Junio',
+    'Julio',
+    'Agosto',
+    'Septiembre',
+    'Octubre',
+    'Noviembre',
+    'Diciembre',
+  ];
+  return {
+    isLastDay: daysLeftInMonth === 0,
+    isReminderWindow: daysLeftInMonth <= 2,
+    daysLeftInMonth,
+    yearMonth,
+    monthLabel: `${monthNames[monthIdx]} ${year}`,
+  };
+}
+
+function escapeCsvCell(value: string | number): string {
+  const text = String(value ?? '');
+  if (text.includes(';') || text.includes('"') || text.includes('\n')) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}
+
+export function buildMonthlyStaffAttendanceCsv(
+  logs: StaffTimeLog[],
+  yearMonth: string
+): string {
+  const filtered = logs
+    .filter((l) => l.dateIso.startsWith(yearMonth))
+    .sort((a, b) => a.dateIso.localeCompare(b.dateIso) || a.clockInIso.localeCompare(b.clockInIso));
+
+  const lines: string[] = [
+    'Fecha;Empleado;Puesto;Entrada;Salida;Minutos Trabajados;Horas Trabajadas;Origen',
+  ];
+
+  const totalsByEmployee = new Map<string, { name: string; role: string; minutes: number; shifts: number }>();
+
+  for (const log of filtered) {
+    lines.push(
+      [
+        escapeCsvCell(log.dateIso),
+        escapeCsvCell(log.employeeName),
+        escapeCsvCell(log.employeeRole),
+        escapeCsvCell(log.clockInLabel),
+        escapeCsvCell(log.clockOutLabel || 'En turno'),
+        escapeCsvCell(log.workedMinutes),
+        escapeCsvCell(formatMinutesAsHours(log.workedMinutes)),
+        escapeCsvCell(log.source === 'qr' ? 'QR Torno' : 'Dirección'),
+      ].join(';')
+    );
+
+    const prev = totalsByEmployee.get(log.employeeId) ?? {
+      name: log.employeeName,
+      role: log.employeeRole,
+      minutes: 0,
+      shifts: 0,
+    };
+    prev.minutes += log.workedMinutes;
+    prev.shifts += 1;
+    totalsByEmployee.set(log.employeeId, prev);
+  }
+
+  lines.push('');
+  lines.push(`RESUMEN MENSUAL (${yearMonth});Empleado;Puesto;Jornadas;Minutos Totales;Horas Totales`);
+  for (const summary of totalsByEmployee.values()) {
+    lines.push(
+      [
+        escapeCsvCell(yearMonth),
+        escapeCsvCell(summary.name),
+        escapeCsvCell(summary.role),
+        escapeCsvCell(summary.shifts),
+        escapeCsvCell(summary.minutes),
+        escapeCsvCell(formatMinutesAsHours(summary.minutes)),
+      ].join(';')
+    );
+  }
+
+  // UTF-8 BOM for clean Excel opening on Windows & Mac
+  return `\uFEFF${lines.join('\n')}`;
+}
+
+// ---------------------------------------------------------------------------
+// Purchase Points Calculator (Store / Fit Cafe / Merch QR Mode)
+// ---------------------------------------------------------------------------
+
+export function calculatePurchasePoints(
+  eurosAmount: number,
+  category: PurchasePointCategory
+): number {
+  if (!Number.isFinite(eurosAmount) || eurosAmount <= 0) return 0;
+  const multiplier = category === 'Merchandising' ? 12 : 10;
+  return Math.max(5, Math.round(eurosAmount * multiplier));
+}
+
+// ---------------------------------------------------------------------------
+// Class Demand (<20% Alert + Top Demanded) & Operational Alerts Panel
+// ---------------------------------------------------------------------------
+
+export interface ClassOccupancyMetric {
+  session: GymClassSession;
+  occupancyPct: number;
+  spotsLeft: number;
+}
+
+export function getLowDemandClasses(
+  classes: GymClassSession[],
+  thresholdPct: number = 20
+): ClassOccupancyMetric[] {
+  return classes
+    .map((session) => {
+      const occupancyPct =
+        session.capacity > 0 ? Math.round((session.bookedCount / session.capacity) * 100) : 0;
+      return {
+        session,
+        occupancyPct,
+        spotsLeft: Math.max(0, session.capacity - session.bookedCount),
+      };
+    })
+    .filter((item) => item.occupancyPct < thresholdPct)
+    .sort((a, b) => a.occupancyPct - b.occupancyPct);
+}
+
+export function getFullOrNearFullClasses(
+  classes: GymClassSession[],
+  thresholdPct: number = 85
+): ClassOccupancyMetric[] {
+  return classes
+    .map((session) => {
+      const occupancyPct =
+        session.capacity > 0 ? Math.round((session.bookedCount / session.capacity) * 100) : 0;
+      return {
+        session,
+        occupancyPct,
+        spotsLeft: Math.max(0, session.capacity - session.bookedCount),
+      };
+    })
+    .filter((item) => item.occupancyPct >= thresholdPct)
+    .sort((a, b) => b.occupancyPct - a.occupancyPct);
+}
+
+export function getTopDemandedClasses(
+  classes: GymClassSession[],
+  limit: number = 5
+): ClassOccupancyMetric[] {
+  return classes
+    .map((session) => {
+      const occupancyPct =
+        session.capacity > 0 ? Math.round((session.bookedCount / session.capacity) * 100) : 0;
+      return {
+        session,
+        occupancyPct,
+        spotsLeft: Math.max(0, session.capacity - session.bookedCount),
+      };
+    })
+    .sort((a, b) => b.occupancyPct - a.occupancyPct || b.session.bookedCount - a.session.bookedCount)
+    .slice(0, limit);
+}
+
+export interface OperationalAlertItem {
+  id: string;
+  severity: 'critical' | 'warning' | 'info';
+  category: 'riesgo' | 'impagos' | 'clases-llenas' | 'clases-baja-demanda' | 'fichaje-mensual';
+  title: string;
+  detail: string;
+  count: number;
+  actionTab: 'usuarios' | 'estadisticas' | 'fichajes';
+  actionLabel: string;
+}
+
+export function buildClubOperationalAlerts(params: {
+  atRiskMembersCount: number;
+  pendingFeesCount: number;
+  classes: GymClassSession[];
+  referenceDate?: Date;
+}): OperationalAlertItem[] {
+  const alerts: OperationalAlertItem[] = [];
+  const fullClasses = getFullOrNearFullClasses(params.classes, 85);
+  const lowDemandClasses = getLowDemandClasses(params.classes, 20);
+  const monthReminder = isEndOfMonthAttendanceReminder(params.referenceDate);
+
+  if (params.pendingFeesCount > 0) {
+    alerts.push({
+      id: 'alert-impagos',
+      severity: 'critical',
+      category: 'impagos',
+      title: `${params.pendingFeesCount} socio${params.pendingFeesCount === 1 ? '' : 's'} con cuota pendiente`,
+      detail: 'El torno QR bloqueará su acceso hasta regularizar el pago en recepción.',
+      count: params.pendingFeesCount,
+      actionTab: 'usuarios',
+      actionLabel: 'Revisar cuotas',
+    });
+  }
+
+  if (params.atRiskMembersCount > 0) {
+    alerts.push({
+      id: 'alert-riesgo',
+      severity: 'warning',
+      category: 'riesgo',
+      title: `${params.atRiskMembersCount} socio${params.atRiskMembersCount === 1 ? '' : 's'} en riesgo (+10 días sin venir)`,
+      detail: 'Contacta por chat de recepción o WhatsApp para reactivar su asistencia.',
+      count: params.atRiskMembersCount,
+      actionTab: 'estadisticas',
+      actionLabel: 'Ver retención',
+    });
+  }
+
+  if (fullClasses.length > 0) {
+    const top = fullClasses[0];
+    alerts.push({
+      id: 'alert-clases-llenas',
+      severity: 'warning',
+      category: 'clases-llenas',
+      title: `${fullClasses.length} clase${fullClasses.length === 1 ? '' : 's'} casi llena${fullClasses.length === 1 ? '' : 's'} (≥85%)`,
+      detail: `Destaca ${top.session.title} (${top.session.day} ${top.session.time}) al ${top.occupancyPct}% de aforo.`,
+      count: fullClasses.length,
+      actionTab: 'estadisticas',
+      actionLabel: 'Ver demanda',
+    });
+  }
+
+  if (lowDemandClasses.length > 0) {
+    const lowest = lowDemandClasses[0];
+    alerts.push({
+      id: 'alert-baja-demanda',
+      severity: 'critical',
+      category: 'clases-baja-demanda',
+      title: `${lowDemandClasses.length} clase${lowDemandClasses.length === 1 ? '' : 's'} por debajo del 20% de ocupación`,
+      detail: `${lowest.session.title} (${lowest.session.day} ${lowest.session.time}) está al ${lowest.occupancyPct}%. Valora cambiar horario o sustituirla.`,
+      count: lowDemandClasses.length,
+      actionTab: 'estadisticas',
+      actionLabel: 'Revisar clases <20%',
+    });
+  }
+
+  if (monthReminder.isReminderWindow) {
+    alerts.push({
+      id: 'alert-fichaje-fin-mes',
+      severity: monthReminder.isLastDay ? 'critical' : 'info',
+      category: 'fichaje-mensual',
+      title: monthReminder.isLastDay
+        ? `Hoy es último día de ${monthReminder.monthLabel}: descarga el registro horario`
+        : `Fin de mes próximo (${monthReminder.daysLeftInMonth}d): prepara el fichero de fichajes`,
+      detail: 'Obligatorio por ley guardar el resumen mensual de entrada y salida de empleados.',
+      count: 1,
+      actionTab: 'fichajes',
+      actionLabel: 'Descargar CSV mensual',
+    });
+  }
+
+  return alerts;
+}

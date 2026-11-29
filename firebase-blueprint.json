@@ -44,6 +44,9 @@
           "maxLength": 32,
           "pattern": "^[A-Z0-9\\-]+$"
         },
+        "memberNumber": {
+          "type": "number"
+        },
         "name": {
           "type": "string",
           "minLength": 1,
@@ -59,7 +62,7 @@
         },
         "tier": {
           "type": "string",
-          "enum": ["Socio Fundador", "Socio Club"]
+          "enum": ["Normal", "Premium", "Solo Bonos", "Socio Fundador", "Socio Club"]
         },
         "goal": {
           "type": "string",
@@ -77,6 +80,12 @@
           "type": "number"
         },
         "loyaltyPoints": {
+          "type": "number"
+        },
+        "activityPacks": {
+          "type": "array"
+        },
+        "completedChallengesCount": {
           "type": "number"
         },
         "streakDays": {
@@ -541,7 +550,7 @@
         },
         "category": {
           "type": "string",
-          "enum": ["dj", "horario", "aviso"]
+          "enum": ["dj", "horario", "aviso", "clases", "evento"]
         },
         "title": {
           "type": "string",
@@ -560,6 +569,14 @@
         "djStyle": {
           "type": "string",
           "maxLength": 80
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["none", "image", "video"]
+        },
+        "mediaUrl": {
+          "type": "string",
+          "maxLength": 280000
         },
         "scheduleLabel": {
           "type": "string",
@@ -593,7 +610,7 @@
     },
     "MemberSuggestion": {
       "title": "MemberSuggestion",
-      "description": "Member suggestion submitted to the club digital suggestion box.",
+      "description": "Member suggestion submitted to the club digital suggestion box with optional staff reply.",
       "type": "object",
       "properties": {
         "suggestionId": {
@@ -627,7 +644,19 @@
         },
         "status": {
           "type": "string",
-          "enum": ["nueva", "revisada"]
+          "enum": ["nueva", "revisada", "respondida"]
+        },
+        "adminReply": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "repliedByName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "repliedAtLabel": {
+          "type": "string",
+          "maxLength": 40
         },
         "createdAt": {
           "type": "string",
@@ -807,6 +836,140 @@
         "durationMin",
         "createdAt"
       ]
+    },
+    "ClubOperationsConfig": {
+      "title": "ClubOperationsConfig",
+      "description": "Live operational settings controlled by Reception/Direccion such as the on-duty coach visible to members and sequential member numbering counter.",
+      "type": "object",
+      "properties": {
+        "configId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "onDutyCoachId": {
+          "type": "string",
+          "enum": ["coach-javi", "coach-joel", "ambos", "ninguno"]
+        },
+        "onDutyCoachLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shiftNote": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "nextMemberNumber": {
+          "type": "number"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "configId",
+        "onDutyCoachId",
+        "onDutyCoachLabel",
+        "nextMemberNumber",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "StaffTimeLog": {
+      "title": "StaffTimeLog",
+      "description": "Mandatory legal daily clock-in and clock-out attendance record for gym employees scanned via QR or logged by Direccion.",
+      "type": "object",
+      "properties": {
+        "logId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "employeeRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "dateIso": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 16
+        },
+        "clockInIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "clockInLabel": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 16
+        },
+        "clockOutIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "clockOutLabel": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "workedMinutes": {
+          "type": "number"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["qr", "manual"]
+        },
+        "recordedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "logId",
+        "employeeId",
+        "employeeName",
+        "employeeRole",
+        "dateIso",
+        "clockInIso",
+        "clockInLabel",
+        "workedMinutes",
+        "source",
+        "recordedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -820,7 +983,7 @@
     },
     "/members/{memberId}": {
       "schema": { "$ref": "#/entities/GymMember" },
-      "description": "Operational member records (fee status, memberCode, alias, avatarUrl, billingDay, loyaltyPoints, check-in stats) without PII."
+      "description": "Operational member records (fee status, memberCode, memberNumber, alias, avatarUrl, billingDay, loyaltyPoints, activityPacks, check-in stats) without PII."
     },
     "/members/{memberId}/private/{docId}": {
       "schema": { "$ref": "#/entities/MemberPrivateContact" },
@@ -844,15 +1007,15 @@
     },
     "/directMessages/{messageId}": {
       "schema": { "$ref": "#/entities/LiveDirectMessage" },
-      "description": "Live messages and short voice notes between members and coaches."
+      "description": "Live messages and short voice notes between members and coaches or reception."
     },
     "/clubAnnouncements/{announcementId}": {
       "schema": { "$ref": "#/entities/ClubAnnouncement" },
-      "description": "Digital club bulletin board for weekend DJs, special schedules, and gym announcements."
+      "description": "Digital club bulletin board for weekend DJs, classes, events, posters/videos, special schedules, and gym announcements."
     },
     "/memberSuggestions/{suggestionId}": {
       "schema": { "$ref": "#/entities/MemberSuggestion" },
-      "description": "Member feedback and suggestions sent to reception/management."
+      "description": "Member feedback and suggestions sent to reception/management with staff replies."
     },
     "/classBookings/{bookingId}": {
       "schema": { "$ref": "#/entities/ClassBooking" },
@@ -861,6 +1024,14 @@
     "/workoutLogs/{logId}": {
       "schema": { "$ref": "#/entities/WorkoutLog" },
       "description": "Immutable completed workout logs with trained muscle groups and exercises."
+    },
+    "/clubConfig/{configId}": {
+      "schema": { "$ref": "#/entities/ClubOperationsConfig" },
+      "description": "Live reception operations config (on-duty coach & sequential member counter)."
+    },
+    "/staffTimeLogs/{logId}": {
+      "schema": { "$ref": "#/entities/StaffTimeLog" },
+      "description": "Mandatory legal daily employee clock-in and clock-out attendance logs."
     }
   }
 }

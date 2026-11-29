@@ -2,11 +2,11 @@
   "id": "/?mode=direccion",
   "name": "Dirección · FitnessDreams",
   "short_name": "Dirección",
-  "description": "App oficial de Recepción y Dirección FitnessDreams Benidorm: control de cuotas, altas, tablón digital, buzón y lector QR.",
+  "description": "App oficial de Recepción y Dirección FitnessDreams Benidorm para Windows, Mac, iPhone y Android: control de cuotas, altas, fichajes, tablón digital, buzón y lector QR.",
   "theme_color": "#06080D",
   "background_color": "#06080D",
   "display": "standalone",
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "start_url": "/?mode=direccion",
   "scope": "/",
   "icons": [
