@@ -2303,6 +2303,40 @@ function normalizeSaleCategory(raw: unknown): AccountingSaleCategory {
   return 'otro';
 }
 
+function mapAccountingTransactionDoc(
+  snap: QueryDocumentSnapshot<DocumentData>
+): AccountingTransaction {
+  const d = snap.data();
+  const ts = formatTimestampLabel(d.createdAt);
+  const method: PaymentMethod = d.paymentMethod === 'tarjeta' ? 'tarjeta' : 'efectivo';
+  const source: AccountingTransaction['source'] =
+    d.source === 'alta' || d.source === 'renovacion' || d.source === 'bono'
+      ? d.source
+      : 'tpv';
+  return {
+    id: snap.id,
+    receiptNumber: String(d.receiptNumber ?? snap.id),
+    dateIso: String(d.dateIso ?? ''),
+    timeLabel: String(d.timeLabel ?? ts.label.slice(0, 5)),
+    memberId: typeof d.memberId === 'string' && d.memberId ? d.memberId : undefined,
+    memberCode: typeof d.memberCode === 'string' && d.memberCode ? d.memberCode : undefined,
+    memberName: String(d.memberName ?? 'Cliente'),
+    concept: String(d.concept ?? 'Cobro'),
+    category: normalizeSaleCategory(d.category),
+    paymentMethod: method,
+    baseAmountEur: roundEur(Number(d.baseAmountEur ?? 0)),
+    discountPct: roundEur(Number(d.discountPct ?? 0)),
+    discountLabel:
+      typeof d.discountLabel === 'string' && d.discountLabel ? d.discountLabel : undefined,
+    finalAmountEur: roundEur(Number(d.finalAmountEur ?? 0)),
+    status: (d.status === 'anulada' ? 'anulada' : 'cobrada') as 'cobrada' | 'anulada',
+    source,
+    recordedByName: String(d.recordedByName ?? 'Dirección'),
+    notes: typeof d.notes === 'string' && d.notes ? d.notes : undefined,
+    createdAtMs: Number(d.createdAtMs ?? ts.ms),
+  };
+}
+
 export function subscribeAccountingTransactions(
   onData: (transactions: AccountingTransaction[]) => void
 ): Unsubscribe {
@@ -2310,43 +2344,37 @@ export function subscribeAccountingTransactions(
   return onSnapshot(
     q,
     (snapshot) => {
-      const list: AccountingTransaction[] = snapshot.docs
-        .map((snap) => {
-          const d = snap.data();
-          const ts = formatTimestampLabel(d.createdAt);
-          const method: PaymentMethod = d.paymentMethod === 'tarjeta' ? 'tarjeta' : 'efectivo';
-          const source: AccountingTransaction['source'] =
-            d.source === 'alta' || d.source === 'renovacion' || d.source === 'bono'
-              ? d.source
-              : 'tpv';
-          return {
-            id: snap.id,
-            receiptNumber: String(d.receiptNumber ?? snap.id),
-            dateIso: String(d.dateIso ?? ''),
-            timeLabel: String(d.timeLabel ?? ts.label.slice(0, 5)),
-            memberId: typeof d.memberId === 'string' && d.memberId ? d.memberId : undefined,
-            memberCode: typeof d.memberCode === 'string' && d.memberCode ? d.memberCode : undefined,
-            memberName: String(d.memberName ?? 'Cliente'),
-            concept: String(d.concept ?? 'Cobro'),
-            category: normalizeSaleCategory(d.category),
-            paymentMethod: method,
-            baseAmountEur: roundEur(Number(d.baseAmountEur ?? 0)),
-            discountPct: roundEur(Number(d.discountPct ?? 0)),
-            discountLabel:
-              typeof d.discountLabel === 'string' && d.discountLabel ? d.discountLabel : undefined,
-            finalAmountEur: roundEur(Number(d.finalAmountEur ?? 0)),
-            status: (d.status === 'anulada' ? 'anulada' : 'cobrada') as 'cobrada' | 'anulada',
-            source,
-            recordedByName: String(d.recordedByName ?? 'Dirección'),
-            notes: typeof d.notes === 'string' && d.notes ? d.notes : undefined,
-            createdAtMs: Number(d.createdAtMs ?? ts.ms),
-          };
-        })
+      const list = snapshot.docs
+        .map(mapAccountingTransactionDoc)
         .sort((a, b) => b.createdAtMs - a.createdAtMs);
       onData(list);
     },
     (error) => {
       console.warn('[FitnessDreams] Error suscripción accountingTransactions:', error);
+    }
+  );
+}
+
+export function subscribeMemberOwnPayments(
+  memberUid: string,
+  onData: (transactions: AccountingTransaction[]) => void
+): Unsubscribe {
+  const cleanUid = sanitizeId(memberUid);
+  const q = query(
+    collection(db, 'accountingTransactions'),
+    where('memberId', '==', cleanUid),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map(mapAccountingTransactionDoc)
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list);
+    },
+    (error) => {
+      console.warn('[FitnessDreams] Error suscripción pagos propios del socio:', error);
     }
   );
 }

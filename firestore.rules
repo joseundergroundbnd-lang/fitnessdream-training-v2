@@ -1253,8 +1253,10 @@ service cloud.firestore {
     // 12. POS / TPV Accounting Transactions (/accountingTransactions/{txId})
     // ---------------------------------------------------------
     match /accountingTransactions/{txId} {
-      allow get: if isValidId(txId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(txId)
+        && (isAdmin() || (isSignedIn() && 'memberId' in existing() && existing().memberId == request.auth.uid));
+      allow list: if isAdmin()
+        || (isSignedIn() && 'memberId' in existing() && existing().memberId == request.auth.uid);
       allow create: if isValidId(txId)
         && isVerified()
         && isValidAccountingTransaction(incoming())

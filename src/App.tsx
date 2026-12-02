@@ -79,6 +79,7 @@ import {
   subscribeLiveMessages,
   subscribeLiveRoutines,
   subscribeLiveWorkoutLogs,
+  subscribeMemberOwnPayments,
   subscribeMemberSuggestions,
   subscribeStaffTimeLogs,
   syncLiveClassBooking,
@@ -221,6 +222,7 @@ import {
   buildNextReceiptNumber,
   consumeGymAccessToroToken,
   createSeedAccountingTransactions,
+  filterTransactionsForMember,
   formatTimeHHmm,
   getLocalDateIso,
   getTierBasePriceEur,
@@ -518,6 +520,7 @@ export default function App() {
   const [liveAccountingTransactions, setLiveAccountingTransactions] = useState<
     AccountingTransaction[]
   >([]);
+  const [liveMemberOwnPayments, setLiveMemberOwnPayments] = useState<AccountingTransaction[]>([]);
   const [liveDailyCashClosures, setLiveDailyCashClosures] = useState<DailyCashClosure[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<{
@@ -693,6 +696,7 @@ export default function App() {
         setLiveMessages([]);
         setLiveAuthorizedStaff([]);
         setLiveAccountingTransactions([]);
+        setLiveMemberOwnPayments([]);
         setLiveDailyCashClosures([]);
         return;
       }
@@ -790,6 +794,9 @@ export default function App() {
         }));
       })
     );
+
+    // 1b. Live payment history for the signed-in member (own receipts only via Firestore rules)
+    unsubs.push(subscribeMemberOwnPayments(authUser.uid, setLiveMemberOwnPayments));
 
     // Restore persisted seen IDs per user so messages & routines sent while the mobile app
     // was closed STILL notify immediately when the user reopens the app!
@@ -1158,6 +1165,28 @@ export default function App() {
       b.closedAtIso.localeCompare(a.closedAtIso)
     );
   }, [liveDailyCashClosures, state.dailyCashClosures]);
+
+  const memberPaymentHistory = useMemo<AccountingTransaction[]>(() => {
+    const matchedFromAll = filterTransactionsForMember(mergedAccountingTransactions, {
+      memberId: state.profile.memberId,
+      uid: authUser?.uid,
+      memberCode: state.profile.founderNumber,
+      memberName: state.profile.name,
+    });
+    if (liveMemberOwnPayments.length === 0) return matchedFromAll;
+    const seen = new Set(liveMemberOwnPayments.map((tx) => tx.id));
+    return [
+      ...liveMemberOwnPayments,
+      ...matchedFromAll.filter((tx) => !seen.has(tx.id)),
+    ].sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [
+    authUser?.uid,
+    liveMemberOwnPayments,
+    mergedAccountingTransactions,
+    state.profile.founderNumber,
+    state.profile.memberId,
+    state.profile.name,
+  ]);
 
   // Unified list of authorized gym & coach Google accounts (Official Gym + Bootstrapped Owner + Firestore cloud + local fallback)
   const mergedAuthorizedStaff = useMemo<AuthorizedStaffRecord[]>(() => {
@@ -3989,6 +4018,7 @@ export default function App() {
             onReplySuggestion={handleReplySuggestion}
             accountingTransactions={mergedAccountingTransactions}
             dailyCashClosures={mergedDailyCashClosures}
+            cloudClosureIds={liveDailyCashClosures.map((c) => c.id)}
             accountingEmailRecipients={state.accountingEmailRecipients}
             onUpdateAccountingEmailRecipients={handleUpdateAccountingEmailRecipients}
             onRecordAccountingSale={handleRecordAccountingSale}
@@ -4145,6 +4175,7 @@ export default function App() {
         isOpen={isProfileModalOpen}
         onClose={() => setIsProfileModalOpen(false)}
         profile={state.profile}
+        paymentHistory={memberPaymentHistory}
         onSaveProfile={handleSaveProfileFromModal}
         onRedeemReward={handleRedeemLoyaltyReward}
         onOpenQrPass={() => {

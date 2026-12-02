@@ -62,6 +62,8 @@ import {
 } from '../utils/gymLogic';
 import {
   buildNextReceiptNumber,
+  computeMemberPaymentSummary,
+  filterTransactionsForMember,
   formatEur,
   formatTimeHHmm,
   getLocalDateIso,
@@ -195,6 +197,7 @@ interface AdminDashboardViewProps {
   ) => Promise<void> | void;
   accountingTransactions: AccountingTransaction[];
   dailyCashClosures: DailyCashClosure[];
+  cloudClosureIds?: string[];
   accountingEmailRecipients: string[];
   onUpdateAccountingEmailRecipients: (next: string[]) => void;
   onRecordAccountingSale: (
@@ -271,6 +274,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onReplySuggestion,
   accountingTransactions,
   dailyCashClosures,
+  cloudClosureIds,
   accountingEmailRecipients,
   onUpdateAccountingEmailRecipients,
   onRecordAccountingSale,
@@ -727,6 +731,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           directoryMembers={directoryMembers}
           transactions={accountingTransactions}
           closures={dailyCashClosures}
+          cloudClosureIds={cloudClosureIds}
           emailRecipients={accountingEmailRecipients}
           onUpdateEmailRecipients={onUpdateAccountingEmailRecipients}
           onRecordSale={onRecordAccountingSale}
@@ -989,6 +994,91 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     </div>
                   }
                 />
+
+                {/* Historial de Pagos del Socio seleccionado */}
+                {(() => {
+                  const memberPayments = filterTransactionsForMember(accountingTransactions, {
+                    memberId: activeDirectoryMember.id,
+                    uid: activeDirectoryMember.uid,
+                    memberCode: activeDirectoryMember.memberCode,
+                    memberName: activeDirectoryMember.name,
+                  });
+                  const memberPaySummary = computeMemberPaymentSummary(memberPayments);
+                  return (
+                    <section
+                      aria-label={`Historial de pagos de ${activeDirectoryMember.name}`}
+                      className="rounded-2xl bg-[#0D121B] border border-amber-400/25 p-4 sm:p-5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                            <Receipt className="w-3.5 h-3.5" />
+                            Historial de Pagos del Socio
+                          </p>
+                          <p className="text-[11px] text-slate-400">
+                            Control completo de cuotas, bonos y pases abonados por{' '}
+                            {activeDirectoryMember.name}
+                          </p>
+                        </div>
+                        <span className="text-xs font-mono font-bold tabular-nums text-amber-200">
+                          {memberPaySummary.paymentsCount}{' '}
+                          {memberPaySummary.paymentsCount === 1 ? 'pago' : 'pagos'} ·{' '}
+                          {formatEur(memberPaySummary.totalPaidEur)}
+                        </span>
+                      </div>
+
+                      {memberPayments.length === 0 ? (
+                        <p className="text-xs text-slate-400 py-3 border-t border-white/8">
+                          Sin cobros registrados todavía para este socio. Al cobrarle en Gestión o
+                          con los botones rápidos superiores aparecerá aquí y en su App Socio.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-white/8 border-t border-white/8 max-h-60 overflow-y-auto">
+                          {memberPayments.map((tx) => {
+                            const voided = tx.status === 'anulada';
+                            return (
+                              <div
+                                key={tx.id}
+                                className={`py-2.5 flex items-center justify-between gap-3 text-xs ${
+                                  voided ? 'opacity-50 line-through' : ''
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-white truncate">{tx.concept}</p>
+                                  <p className="text-[11px] text-slate-400 font-mono">
+                                    {tx.dateIso} · {tx.timeLabel} · {tx.receiptNumber} ·{' '}
+                                    <span
+                                      className={
+                                        tx.paymentMethod === 'efectivo'
+                                          ? 'text-emerald-300'
+                                          : 'text-sky-300'
+                                      }
+                                    >
+                                      {tx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'}
+                                    </span>
+                                    {tx.discountPct > 0 ? ` · -${tx.discountPct}%` : ''}
+                                  </p>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <p className="font-mono font-bold tabular-nums text-white">
+                                    {formatEur(tx.finalAmountEur)}
+                                  </p>
+                                  <p
+                                    className={`text-[10px] font-semibold ${
+                                      voided ? 'text-rose-400' : 'text-emerald-400'
+                                    }`}
+                                  >
+                                    {voided ? 'Anulado' : 'Cobrado'}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()}
 
                 {/* Chat General de Recepción (Dudas, cuotas, bonos — NO rutinas) */}
                 <div className="space-y-2">

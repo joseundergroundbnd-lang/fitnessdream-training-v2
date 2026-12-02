@@ -2,16 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FIXED_CASH_FLOAT_EUR,
+  buildCashRegisterHistoryDays,
   buildDailyRevenueChartSeries,
   buildExactDenominationsForAmount,
   buildGymAccessToroPack,
   calculateMembershipQuote,
   computeDailyCashSummary,
   computeDrawerTotalFromDenominations,
+  computeMemberPaymentSummary,
   consumeGymAccessToroToken,
+  filterTransactionsForMember,
   mergeOrAddGymAccessToroPack,
 } from './accountingLogic';
-import type { AccountingTransaction } from '../types/gym';
+import type { AccountingTransaction, DailyCashClosure } from '../types/gym';
 
 test('calculateMembershipQuote applies official 44€, 115€, 10€, 25€ tariffs and 10% family/couple discount accurately', () => {
   const monthlySingle = calculateMembershipQuote({
@@ -208,3 +211,159 @@ test('buildDailyRevenueChartSeries separates cash, card, and combined totals acr
   assert.equal(chart.periodTotalEur, 159);
   assert.equal(chart.cashSharePct + chart.cardSharePct, 100);
 });
+
+test('buildCashRegisterHistoryDays groups closed Z days and open days with per-day transactions sorted newest first', () => {
+  const txs: AccountingTransaction[] = [
+    {
+      id: 'h1',
+      receiptNumber: 'FD-01',
+      dateIso: '2026-12-02',
+      timeLabel: '09:30',
+      memberId: 'uid_ana',
+      memberCode: 'FD-0010',
+      memberName: 'Ana Pérez',
+      concept: 'Cuota Mensual',
+      category: 'mensualidad',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      status: 'cobrada',
+      source: 'alta',
+      recordedByName: 'Dirección',
+      createdAtMs: 200,
+    },
+    {
+      id: 'h2',
+      receiptNumber: 'FD-02',
+      dateIso: '2026-12-01',
+      timeLabel: '18:00',
+      memberId: 'uid_luis',
+      memberCode: 'FD-0011',
+      memberName: 'Luis Gil',
+      concept: 'Cuota Trimestral',
+      category: 'trimestral',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 115,
+      discountPct: 0,
+      finalAmountEur: 115,
+      status: 'cobrada',
+      source: 'tpv',
+      recordedByName: 'Dirección',
+      createdAtMs: 100,
+    },
+  ];
+  const closures: DailyCashClosure[] = [
+    {
+      id: 'z_20261201',
+      closureNumber: 'Z-20261201-01',
+      dateIso: '2026-12-01',
+      closedAtLabel: '22:00',
+      closedAtIso: '2026-12-01T22:00:00.000Z',
+      closedByName: 'Dirección',
+      fixedFloatEur: 200,
+      cashSalesEur: 0,
+      cardSalesEur: 115,
+      totalSalesEur: 115,
+      cashCount: 0,
+      cardCount: 1,
+      expectedDrawerCashEur: 200,
+      countedDrawerCashEur: 200,
+      varianceEur: 0,
+      cashToWithdrawEur: 0,
+      paidMembersSummary: ['18:00 · Luis Gil · Cuota Trimestral · 115,00 € [Tarjeta]'],
+      emailRecipients: ['fitnessdreamsbenidorm@gmail.com'],
+      emailSent: true,
+    },
+  ];
+
+  const days = buildCashRegisterHistoryDays(txs, closures);
+  assert.equal(days.length, 2);
+  assert.equal(days[0].dateIso, '2026-12-02');
+  assert.equal(days[0].isClosed, false);
+  assert.equal(days[0].totalSalesEur, 44);
+  assert.equal(days[0].transactions.length, 1);
+
+  assert.equal(days[1].dateIso, '2026-12-01');
+  assert.equal(days[1].isClosed, true);
+  assert.equal(days[1].closure?.closureNumber, 'Z-20261201-01');
+  assert.equal(days[1].totalSalesEur, 115);
+  assert.equal(days[1].transactions[0].memberName, 'Luis Gil');
+});
+
+test('filterTransactionsForMember matches by uid, memberCode, or normalized name and computes summary', () => {
+  const txs: AccountingTransaction[] = [
+    {
+      id: 'm1',
+      receiptNumber: 'FD-101',
+      dateIso: '2026-12-02',
+      timeLabel: '10:00',
+      memberId: 'uid_alex',
+      memberCode: 'FD-0042',
+      memberName: 'Alex Navarro (@ToroAlex)',
+      concept: 'Cuota Mensual',
+      category: 'mensualidad',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      status: 'cobrada',
+      source: 'renovacion',
+      recordedByName: 'Dirección',
+      createdAtMs: 500,
+    },
+    {
+      id: 'm2',
+      receiptNumber: 'FD-090',
+      dateIso: '2026-11-02',
+      timeLabel: '09:00',
+      memberCode: 'FD-0042',
+      memberName: 'Alex Navarro',
+      concept: 'Bono Toro Boxeo',
+      category: 'bono-toro',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 40,
+      discountPct: 0,
+      finalAmountEur: 40,
+      status: 'cobrada',
+      source: 'bono',
+      recordedByName: 'Dirección',
+      createdAtMs: 300,
+    },
+    {
+      id: 'm3',
+      receiptNumber: 'FD-080',
+      dateIso: '2026-11-01',
+      timeLabel: '12:00',
+      memberId: 'uid_other',
+      memberCode: 'FD-0099',
+      memberName: 'Otro Socio',
+      concept: 'Cuota Mensual',
+      category: 'mensualidad',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      status: 'cobrada',
+      source: 'tpv',
+      recordedByName: 'Dirección',
+      createdAtMs: 200,
+    },
+  ];
+
+  const alexTxs = filterTransactionsForMember(txs, {
+    uid: 'uid_alex',
+    memberCode: 'FD-0042',
+    memberName: 'Alex Navarro',
+  });
+  assert.equal(alexTxs.length, 2);
+  assert.equal(alexTxs[0].id, 'm1');
+  assert.equal(alexTxs[1].id, 'm2');
+
+  const summary = computeMemberPaymentSummary(alexTxs);
+  assert.equal(summary.totalPaidEur, 84);
+  assert.equal(summary.paymentsCount, 2);
+  assert.equal(summary.lastPaymentDateIso, '2026-12-02');
+  assert.equal(summary.lastPaymentMethod, 'tarjeta');
+});
+

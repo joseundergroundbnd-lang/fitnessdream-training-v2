@@ -133,5 +133,9 @@ test('Club operations config, legal staff time logs, and accounting Z closures e
   );
   assert.match(rulesText, /'Acceso Sala'/);
   assert.match(rulesText, /data\.paidMembersSummary is list && data\.paidMembersSummary\.size\(\) <= 200/);
+  assert.match(
+    rulesText,
+    /'memberId' in existing\(\) && existing\(\)\.memberId == request\.auth\.uid/
+  );
 });
 

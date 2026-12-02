@@ -847,3 +847,160 @@ export function createSeedAccountingTransactions(referenceDate: Date = new Date(
 export function isValidEmailAddress(raw: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.trim());
 }
+
+export interface CashRegisterHistoryDay {
+  dateIso: string;
+  closure?: DailyCashClosure;
+  closuresCount: number;
+  transactions: AccountingTransaction[];
+  cashSalesEur: number;
+  cardSalesEur: number;
+  totalSalesEur: number;
+  cashCount: number;
+  cardCount: number;
+  activeCount: number;
+  voidedCount: number;
+  isClosed: boolean;
+  isBalanced: boolean;
+}
+
+export function buildCashRegisterHistoryDays(
+  transactions: AccountingTransaction[],
+  closures: DailyCashClosure[]
+): CashRegisterHistoryDay[] {
+  const dateSet = new Set<string>();
+  for (const tx of transactions) {
+    if (tx.dateIso) dateSet.add(tx.dateIso);
+  }
+  for (const c of closures) {
+    if (c.dateIso) dateSet.add(c.dateIso);
+  }
+
+  const sortedDates = Array.from(dateSet).sort((a, b) => b.localeCompare(a));
+
+  return sortedDates.map((dateIso) => {
+    const dayTransactions = transactions
+      .filter((t) => t.dateIso === dateIso)
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+    const dayClosures = closures
+      .filter((c) => c.dateIso === dateIso)
+      .sort((a, b) => b.closedAtIso.localeCompare(a.closedAtIso));
+
+    const latestClosure = dayClosures[0];
+    const summary = computeDailyCashSummary(
+      dayTransactions,
+      dateIso,
+      latestClosure?.fixedFloatEur ?? FIXED_CASH_FLOAT_EUR,
+      latestClosure?.countedDrawerCashEur
+    );
+
+    const useClosureFallbackTotals = dayTransactions.length === 0 && Boolean(latestClosure);
+    const cashSalesEur = useClosureFallbackTotals
+      ? latestClosure!.cashSalesEur
+      : summary.cashSalesEur;
+    const cardSalesEur = useClosureFallbackTotals
+      ? latestClosure!.cardSalesEur
+      : summary.cardSalesEur;
+    const totalSalesEur = useClosureFallbackTotals
+      ? latestClosure!.totalSalesEur
+      : summary.totalSalesEur;
+    const cashCount = useClosureFallbackTotals ? latestClosure!.cashCount : summary.cashCount;
+    const cardCount = useClosureFallbackTotals ? latestClosure!.cardCount : summary.cardCount;
+    const activeCount = useClosureFallbackTotals ? cashCount + cardCount : summary.activeCount;
+    const isBalanced = latestClosure
+      ? Math.abs(latestClosure.varianceEur) < 0.005
+      : summary.isBalanced;
+
+    return {
+      dateIso,
+      closure: latestClosure,
+      closuresCount: dayClosures.length,
+      transactions: dayTransactions,
+      cashSalesEur,
+      cardSalesEur,
+      totalSalesEur,
+      cashCount,
+      cardCount,
+      activeCount,
+      voidedCount: summary.voidedCount,
+      isClosed: Boolean(latestClosure),
+      isBalanced,
+    };
+  });
+}
+
+function normalizeIdentityText(raw?: string): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\(@[^)]+\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function filterTransactionsForMember(
+  transactions: AccountingTransaction[],
+  target: {
+    memberId?: string | null;
+    uid?: string | null;
+    memberCode?: string | null;
+    memberName?: string | null;
+  }
+): AccountingTransaction[] {
+  const idCandidates = new Set<string>();
+  for (const id of [target.memberId, target.uid]) {
+    const clean = id?.trim();
+    if (clean && clean !== 'current-user') {
+      idCandidates.add(clean);
+    }
+  }
+  const cleanCode = target.memberCode?.trim().toUpperCase() || '';
+  const cleanName = normalizeIdentityText(target.memberName ?? undefined);
+
+  if (idCandidates.size === 0 && !cleanCode && !cleanName) return [];
+
+  return transactions
+    .filter((tx) => {
+      if (tx.memberId && idCandidates.has(tx.memberId.trim())) {
+        return true;
+      }
+      if (cleanCode && tx.memberCode && tx.memberCode.trim().toUpperCase() === cleanCode) {
+        return true;
+      }
+      if (cleanName && cleanName.length >= 4) {
+        const txName = normalizeIdentityText(tx.memberName);
+        if (txName === cleanName) return true;
+      }
+      return false;
+    })
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
+export interface MemberPaymentSummary {
+  totalPaidEur: number;
+  paymentsCount: number;
+  voidedCount: number;
+  lastPaymentDateIso?: string;
+  lastPaymentMethod?: PaymentMethod;
+  lastPaymentAmountEur?: number;
+}
+
+export function computeMemberPaymentSummary(
+  transactions: AccountingTransaction[]
+): MemberPaymentSummary {
+  const sorted = [...transactions].sort((a, b) => b.createdAtMs - a.createdAtMs);
+  const active = sorted.filter((t) => t.status === 'cobrada');
+  const totalPaidEur = roundEur(active.reduce((sum, t) => sum + roundEur(t.finalAmountEur), 0));
+  const latest = active[0];
+  return {
+    totalPaidEur,
+    paymentsCount: active.length,
+    voidedCount: sorted.length - active.length,
+    lastPaymentDateIso: latest?.dateIso,
+    lastPaymentMethod: latest?.paymentMethod,
+    lastPaymentAmountEur: latest ? roundEur(latest.finalAmountEur) : undefined,
+  };
+}
+

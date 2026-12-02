@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Award,
   Camera,
@@ -7,6 +7,7 @@ import {
   CreditCard,
   Gift,
   QrCode,
+  Receipt,
   ShieldAlert,
   Ticket,
   Upload,
@@ -14,14 +15,16 @@ import {
   X,
 } from 'lucide-react';
 import { BULL_AVATAR_URL, LOYALTY_REWARDS } from '../data/seedData';
-import type { LoyaltyReward, MemberProfile } from '../types/gym';
+import type { AccountingTransaction, LoyaltyReward, MemberProfile } from '../types/gym';
 import { getDisplayAlias } from '../utils/memberExperience';
 import { formatMembershipDisplay } from '../utils/direccionLogic';
+import { computeMemberPaymentSummary, formatEur } from '../utils/accountingLogic';
 
 interface MemberProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
   profile: MemberProfile;
+  paymentHistory?: AccountingTransaction[];
   onSaveProfile: (updates: {
     name: string;
     alias: string;
@@ -44,6 +47,7 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
   isOpen,
   onClose,
   profile,
+  paymentHistory = [],
   onSaveProfile,
   onRedeemReward,
   onOpenQrPass,
@@ -57,6 +61,11 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [rewardNotice, setRewardNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const paymentSummary = useMemo(
+    () => computeMemberPaymentSummary(paymentHistory),
+    [paymentHistory]
+  );
 
   if (!isOpen) return null;
 
@@ -260,6 +269,76 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                     <p className="text-[11px] text-slate-500 truncate">{profile.email}</p>
                   </div>
                 </div>
+              </div>
+
+              {/* Member Payment History (Read-Only, synced from Reception / Gestión) */}
+              <div
+                aria-label="Historial de pagos del socio"
+                className="rounded-2xl bg-[#06080D] border border-white/12 p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Receipt className="w-4 h-4 text-[#33C1FF]" />
+                    <span className="text-xs font-bold text-white">
+                      Historial de Pagos y Recibos
+                    </span>
+                  </div>
+                  <span className="text-xs font-mono tabular-nums text-[#33C1FF] font-bold">
+                    {paymentSummary.paymentsCount}{' '}
+                    {paymentSummary.paymentsCount === 1 ? 'pago' : 'pagos'} ·{' '}
+                    {formatEur(paymentSummary.totalPaidEur)}
+                  </span>
+                </div>
+
+                {paymentHistory.length === 0 ? (
+                  <p className="text-xs text-slate-400 pt-2 border-t border-white/8">
+                    Aún no hay recibos registrados en tu cuenta. Cada vez que abones tu cuota, bono
+                    o pase en Recepción aparecerá aquí automáticamente.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-white/8 border-t border-white/8 max-h-56 overflow-y-auto">
+                    {paymentHistory.map((tx) => {
+                      const voided = tx.status === 'anulada';
+                      return (
+                        <div
+                          key={tx.id}
+                          className={`py-2.5 flex items-center justify-between gap-3 text-xs ${
+                            voided ? 'opacity-50 line-through' : ''
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-white truncate">{tx.concept}</p>
+                            <p className="text-[11px] text-slate-400 font-mono">
+                              {tx.dateIso} · {tx.timeLabel} · {tx.receiptNumber} ·{' '}
+                              <span
+                                className={
+                                  tx.paymentMethod === 'efectivo'
+                                    ? 'text-emerald-300'
+                                    : 'text-sky-300'
+                                }
+                              >
+                                {tx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'}
+                              </span>
+                              {tx.discountPct > 0 ? ` · -${tx.discountPct}%` : ''}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="font-mono font-bold tabular-nums text-white">
+                              {formatEur(tx.finalAmountEur)}
+                            </p>
+                            <p
+                              className={`text-[10px] font-semibold ${
+                                voided ? 'text-rose-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              {voided ? 'Anulado' : 'Pagado'}
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Editable Personal Info & Public Alias */}

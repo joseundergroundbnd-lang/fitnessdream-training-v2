@@ -6,7 +6,10 @@ import {
   Banknote,
   BarChart3,
   Calculator,
+  CalendarDays,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Coins,
   CreditCard,
@@ -42,6 +45,7 @@ import {
   SALE_CATEGORY_LABELS,
   TORO_MANCUERNAS_AVATAR_URL,
   WEEK_PASS_PRICE_EUR,
+  buildCashRegisterHistoryDays,
   buildDailyRevenueChartSeries,
   buildExactDenominationsForAmount,
   buildNextReceiptNumber,
@@ -61,6 +65,7 @@ import {
   downloadClosureExcel,
 } from '../utils/accountingExcel';
 import {
+  authorizeGmailSendAccess,
   hasCachedGmailSendToken,
   sendZClosureEmailWithExcel,
 } from '../services/gmailAccountingService';
@@ -71,6 +76,7 @@ interface AccountingPosPanelProps {
   directoryMembers: DirectoryMemberWithSource[];
   transactions: AccountingTransaction[];
   closures: DailyCashClosure[];
+  cloudClosureIds?: string[];
   emailRecipients: string[];
   onUpdateEmailRecipients: (next: string[]) => void;
   onRecordSale: (
@@ -116,6 +122,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   directoryMembers,
   transactions,
   closures,
+  cloudClosureIds,
   emailRecipients,
   onUpdateEmailRecipients,
   onRecordSale,
@@ -126,6 +133,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   const todayIso = useMemo(() => getLocalDateIso(), []);
   const [selectedDateIso, setSelectedDateIso] = useState<string>(todayIso);
   const [chartRangeDays, setChartRangeDays] = useState<7 | 14>(7);
+  const [expandedHistoryDateIso, setExpandedHistoryDateIso] = useState<string | null>(todayIso);
 
   // TPV / Cash Register state
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
@@ -163,6 +171,13 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   // Mandatory Gmail Send Confirmation Modal
   const [pendingConfirm, setPendingConfirm] = useState<PendingEmailConfirmation | null>(null);
   const [sendingZ, setSendingZ] = useState<boolean>(false);
+  const [sendingStep, setSendingStep] = useState<string>('');
+
+  const cloudClosureIdSet = useMemo(() => new Set(cloudClosureIds ?? []), [cloudClosureIds]);
+  const historyDays = useMemo(
+    () => buildCashRegisterHistoryDays(transactions, closures),
+    [closures, transactions]
+  );
 
   const selectedMember = useMemo(
     () => directoryMembers.find((m) => m.id === selectedMemberId) ?? null,
@@ -411,57 +426,102 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
   const handleConfirmCloseAndSend = async (sendEmail: boolean) => {
     if (!pendingConfirm) return;
+    const { closure, dayTransactions: txsForClosure, recipients, mode } = pendingConfirm;
+
+    if (sendEmail && recipients.length === 0) {
+      setClosureStatusNotice({
+        tone: 'err',
+        text: 'Añade al menos un correo destinatario para enviar el Excel por Gmail.',
+      });
+      setPendingConfirm(null);
+      return;
+    }
+
     setSendingZ(true);
     setClosureStatusNotice(null);
 
+    // Step 1: Request Gmail OAuth popup FIRST synchronously within user click gesture
+    // (awaiting Firestore first breaks user-gesture activation in Chrome/Safari and stalls popups)
+    let preAuthorizedGmailToken: string | undefined;
+    let gmailAuthErrorMsg: string | null = null;
+
+    if (sendEmail && !hasCachedGmailSendToken()) {
+      setSendingStep('Autorizando ventana de Google Gmail...');
+      try {
+        preAuthorizedGmailToken = await authorizeGmailSendAccess(authUser?.email ?? undefined);
+      } catch (authErr) {
+        gmailAuthErrorMsg =
+          authErr instanceof Error
+            ? authErr.message
+            : 'No se pudo autorizar el envío de Gmail.';
+      }
+    }
+
     try {
-      const { closure, dayTransactions: txsForClosure, recipients, mode } = pendingConfirm;
       const artifact = buildClosureExcelArtifact({
         closure,
         dayTransactions: txsForClosure,
         allClosures: closures,
       });
 
-      let savedToCloud = false;
+      // Step 2: Always persist the Z closure in Firebase Cloud first (even if Gmail popup was cancelled)
+      let savedToCloud = mode === 'resend-closure' ? cloudClosureIdSet.has(closure.id) : false;
       if (mode === 'new-closure') {
+        setSendingStep('Guardando Cierre Z en la nube (Firebase)...');
         const saveRes = await onSaveClosure(closure);
         savedToCloud = saveRes.savedToCloud;
       }
 
+      const cloudLabel = savedToCloud
+        ? 'Guardado en la nube (Firebase) ✓'
+        : 'Guardado localmente en este dispositivo';
+
       if (sendEmail) {
-        if (recipients.length === 0) {
-          throw new Error('Añade al menos un correo destinatario para enviar el Excel por Gmail.');
+        if (gmailAuthErrorMsg) {
+          downloadClosureExcel(artifact);
+          setClosureStatusNotice({
+            tone: 'warn',
+            text: `Cierre ${closure.closureNumber}: ${cloudLabel} y Excel descargado (${artifact.filename}). No se envió por Gmail: ${gmailAuthErrorMsg}`,
+          });
+        } else {
+          setSendingStep('Enviando Excel (.xlsx) por Gmail...');
+          try {
+            await sendZClosureEmailWithExcel({
+              recipients,
+              closure,
+              dayTransactions: txsForClosure,
+              excelArtifact: artifact,
+              loginHintEmail: authUser?.email ?? undefined,
+              accessToken: preAuthorizedGmailToken,
+            });
+            const sentAtIso = new Date().toISOString();
+            await onMarkClosureEmailSent(closure.id, recipients, sentAtIso);
+            downloadClosureExcel(artifact);
+            setClosureStatusNotice({
+              tone: 'ok',
+              text: `Cierre ${closure.closureNumber}: ${cloudLabel} · Excel descargado y enviado por Gmail a ${recipients.join(', ')}.`,
+            });
+          } catch (gmailErr) {
+            downloadClosureExcel(artifact);
+            const reason =
+              gmailErr instanceof Error
+                ? gmailErr.message
+                : 'No se pudo completar el envío por Gmail.';
+            setClosureStatusNotice({
+              tone: 'warn',
+              text: `Cierre ${closure.closureNumber}: ${cloudLabel} y Excel descargado (${artifact.filename}). Gmail falló: ${reason}`,
+            });
+          }
         }
-        await sendZClosureEmailWithExcel({
-          recipients,
-          closure,
-          dayTransactions: txsForClosure,
-          excelArtifact: artifact,
-          loginHintEmail: authUser?.email ?? undefined,
-        });
-        const sentAtIso = new Date().toISOString();
-        await onMarkClosureEmailSent(closure.id, recipients, sentAtIso);
-        downloadClosureExcel(artifact);
-        setClosureStatusNotice({
-          tone: 'ok',
-          text: `Cierre ${closure.closureNumber} ${
-            mode === 'new-closure'
-              ? savedToCloud
-                ? 'guardado en la nube, '
-                : 'guardado localmente, '
-              : ''
-          }Excel descargado y enviado por Gmail a ${recipients.join(', ')}.`,
-        });
       } else {
         downloadClosureExcel(artifact);
         setClosureStatusNotice({
           tone: savedToCloud ? 'ok' : 'warn',
-          text: `Cierre ${closure.closureNumber} ${
-            savedToCloud ? 'guardado en la nube' : 'guardado en este dispositivo'
-          } y Excel descargado (${artifact.filename}).`,
+          text: `Cierre ${closure.closureNumber}: ${cloudLabel} y Excel descargado (${artifact.filename}).`,
         });
       }
 
+      setExpandedHistoryDateIso(closure.dateIso);
       setPendingConfirm(null);
       setClosureNotes('');
     } catch (err) {
@@ -470,11 +530,12 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         text:
           err instanceof Error
             ? err.message
-            : 'No se pudo completar el envío de Gmail. El cierre queda guardado y puedes descargar el Excel.',
+            : 'No se pudo guardar el Cierre Z. Revisa tu conexión e inténtalo de nuevo.',
       });
       setPendingConfirm(null);
     } finally {
       setSendingZ(false);
+      setSendingStep('');
     }
   };
 
@@ -1643,186 +1704,430 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         )}
       </section>
 
-      {/* ROW 5: DIARIO DE COBROS DEL DÍA + HISTÓRICO DE CIERRES Z EN LA NUBE */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Daily Ledger */}
-        <section
-          aria-label="Diario de socios que han abonado"
-          className="lg:col-span-7 rounded-2xl bg-[#0D121B] border border-white/15 p-5 space-y-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-lg font-bold text-white">
-                Socios y Cobros del {selectedDateIso}
-              </h3>
-              <p className="text-xs text-slate-400">
-                Sincronizado con Altas, Renovaciones, Bonos Toro y TPV
-              </p>
-            </div>
-            <span className="text-xs font-mono tabular-nums text-amber-300">
-              {liveSummary.activeCount} cobros · {formatEur(liveSummary.totalSalesEur)}
+      {/* ROW 5: HISTORIAL INTERACTIVO DE CAJAS POR DÍA (CON DESGLOSE DE PAGOS Y SOCIOS) */}
+      <section
+        aria-label="Historial completo de cajas y cierres Z"
+        className="rounded-2xl bg-[#0D121B] border border-amber-400/30 p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <History className="w-5 h-5 text-amber-300" />
+              Historial de Cajas y Cierres Z (Nube)
+            </h3>
+            <p className="text-xs text-slate-400">
+              Pincha cualquier día para desplegar todos los pagos, ver qué socio abonó cada cobro,
+              comprobar si está respaldado en Firebase, descargar Excel o enviar por Gmail.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-xs font-mono text-slate-300">
+            <Cloud className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>
+              {historyDays.length} {historyDays.length === 1 ? 'jornada' : 'jornadas'} ·{' '}
+              {closures.length} {closures.length === 1 ? 'cierre Z' : 'cierres Z'}
             </span>
           </div>
+        </div>
 
-          {dayTransactions.length === 0 ? (
-            <p className="text-xs text-slate-400 py-6 text-center border-t border-white/8">
-              No hay cobros registrados en la jornada {selectedDateIso}.
-            </p>
-          ) : (
-            <div className="overflow-x-auto border-t border-white/8">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-white/10 text-[11px] text-slate-400">
-                    <th className="py-2.5 pr-3 font-semibold">Hora / Ticket</th>
-                    <th className="py-2.5 px-3 font-semibold">Socio / Concepto</th>
-                    <th className="py-2.5 px-3 font-semibold">Pago</th>
-                    <th className="py-2.5 pl-3 font-semibold text-right">Importe</th>
-                    <th className="py-2.5 pl-2 font-semibold text-right">Acción</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/8 text-xs">
-                  {dayTransactions.map((tx) => {
-                    const voided = tx.status === 'anulada';
-                    return (
-                      <tr key={tx.id} className={voided ? 'opacity-45 line-through' : ''}>
-                        <td className="py-2.5 pr-3 whitespace-nowrap">
-                          <p className="font-mono font-bold text-white">{tx.timeLabel}</p>
-                          <p className="text-[10px] font-mono text-slate-400">{tx.receiptNumber}</p>
-                        </td>
-                        <td className="py-2.5 px-3 min-w-[180px]">
-                          <p className="font-semibold text-white">
-                            {tx.memberName}{' '}
-                            {tx.memberCode && (
-                              <span className="font-mono text-[11px] text-amber-300">
-                                · {tx.memberCode}
-                              </span>
-                            )}
-                          </p>
-                          <p className="text-[11px] text-slate-400">
-                            {tx.concept} · {tx.source.toUpperCase()}
-                            {tx.discountPct > 0 ? ` · -${tx.discountPct}%` : ''}
-                          </p>
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">
-                          <span
-                            className={`font-bold ${
-                              tx.paymentMethod === 'efectivo'
-                                ? 'text-emerald-300'
-                                : 'text-sky-300'
-                            }`}
-                          >
-                            {tx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'}
+        {historyDays.length === 0 ? (
+          <p className="text-xs text-slate-400 py-6 text-center border-t border-white/8">
+            Todavía no hay jornadas ni Cierres Z registrados. Al registrar tu primer cobro o cerrar
+            la caja aparecerán aquí por fecha.
+          </p>
+        ) : (
+          <div className="space-y-2.5 border-t border-white/8 pt-3">
+            {historyDays.map((day) => {
+              const isExpanded = expandedHistoryDateIso === day.dateIso;
+              const isInCloud = day.closure ? cloudClosureIdSet.has(day.closure.id) : false;
+
+              return (
+                <div
+                  key={day.dateIso}
+                  className={`rounded-xl border transition-colors overflow-hidden ${
+                    isExpanded
+                      ? 'bg-[#06080D] border-amber-400/50'
+                      : 'bg-[#06080D]/80 border-white/10 hover:border-white/25'
+                  }`}
+                >
+                  {/* Clickable Day Summary Row */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedHistoryDateIso((prev) =>
+                        prev === day.dateIso ? null : day.dateIso
+                      )
+                    }
+                    aria-expanded={isExpanded}
+                    className="w-full p-3.5 sm:p-4 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="flex items-start sm:items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-amber-400/12 border border-amber-400/30 flex items-center justify-center shrink-0">
+                        <CalendarDays className="w-4 h-4 text-amber-300" />
+                      </div>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="text-sm font-bold font-mono text-white">
+                            {day.dateIso}
                           </span>
-                        </td>
-                        <td className="py-2.5 pl-3 text-right font-mono font-bold tabular-nums text-white whitespace-nowrap">
-                          {formatEur(tx.finalAmountEur)}
-                        </td>
-                        <td className="py-2.5 pl-2 text-right">
-                          {!voided && (
+                          {day.closure ? (
+                            <span className="text-xs font-mono font-bold text-amber-300">
+                              {day.closure.closureNumber} · Cerrada {day.closure.closedAtLabel}
+                            </span>
+                          ) : (
+                            <span className="text-xs font-semibold text-sky-300">
+                              Caja abierta (sin Cierre Z)
+                            </span>
+                          )}
+                          {day.closure && (
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                isInCloud ? 'text-emerald-400' : 'text-amber-200'
+                              }`}
+                            >
+                              · {isInCloud ? 'En la nube ✓' : 'Guardada local'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-400">
+                          {day.activeCount} {day.activeCount === 1 ? 'pago' : 'pagos'} · Metálico{' '}
+                          <span className="font-mono text-emerald-300">
+                            {formatEur(day.cashSalesEur)}
+                          </span>{' '}
+                          · Tarjeta{' '}
+                          <span className="font-mono text-sky-300">
+                            {formatEur(day.cardSalesEur)}
+                          </span>
+                          {day.closure && (
+                            <>
+                              {' '}
+                              ·{' '}
+                              <span
+                                className={day.isBalanced ? 'text-emerald-300' : 'text-rose-300'}
+                              >
+                                {day.isBalanced
+                                  ? 'Cuadrada'
+                                  : `Descuadre ${formatEur(day.closure.varianceEur)}`}
+                              </span>
+                            </>
+                          )}
+                          {day.closure?.emailSent && (
+                            <span className="text-emerald-300"> · Gmail enviado ✓</span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-12 sm:pl-0">
+                      <div className="text-left sm:text-right">
+                        <p className="text-base font-black font-mono tabular-nums text-white">
+                          {formatEur(day.totalSalesEur)}
+                        </p>
+                        <p className="text-[11px] text-amber-300/90 font-semibold">
+                          {isExpanded ? 'Ocultar desglose' : 'Ver pagos y socios'}
+                        </p>
+                      </div>
+                      {isExpanded ? (
+                        <ChevronUp className="w-4 h-4 text-amber-300 shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                      )}
+                    </div>
+                  </button>
+
+                  {/* Expanded Day Breakdown */}
+                  {isExpanded && (
+                    <div className="px-3.5 sm:px-4 pb-4 pt-3 border-t border-white/10 space-y-4">
+                      {/* Day Closure Metrics + Quick Actions */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#0D121B] border border-white/10 p-3">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
+                          {day.closure ? (
+                            <>
+                              <span>
+                                Fondo fijo:{' '}
+                                <strong className="font-mono text-white">
+                                  {formatEur(day.closure.fixedFloatEur)}
+                                </strong>
+                              </span>
+                              <span>
+                                Retirado:{' '}
+                                <strong className="font-mono text-emerald-300">
+                                  {formatEur(day.closure.cashToWithdrawEur)}
+                                </strong>
+                              </span>
+                              <span>
+                                Cerrado por:{' '}
+                                <strong className="text-white">{day.closure.closedByName}</strong>
+                              </span>
+                            </>
+                          ) : (
+                            <span>
+                              Jornada abierta · Fondo fijo{' '}
+                              <strong className="font-mono text-white">
+                                {formatEur(FIXED_CASH_FLOAT_EUR)}
+                              </strong>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedDateIso(day.dateIso)}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-[#06080D] hover:border-amber-400 border border-white/15 text-[11px] font-semibold text-white cursor-pointer"
+                          >
+                            Abrir jornada arriba
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const closureForExcel: DailyCashClosure = day.closure ?? {
+                                id: `preview_${day.dateIso}`,
+                                closureNumber: buildZClosureNumber(day.dateIso, closures),
+                                dateIso: day.dateIso,
+                                closedAtLabel: formatTimeHHmm(),
+                                closedAtIso: new Date().toISOString(),
+                                closedByName: authUser?.displayName || 'Dirección FitnessDreams',
+                                fixedFloatEur: FIXED_CASH_FLOAT_EUR,
+                                cashSalesEur: day.cashSalesEur,
+                                cardSalesEur: day.cardSalesEur,
+                                totalSalesEur: day.totalSalesEur,
+                                cashCount: day.cashCount,
+                                cardCount: day.cardCount,
+                                expectedDrawerCashEur: roundEur(
+                                  FIXED_CASH_FLOAT_EUR + day.cashSalesEur
+                                ),
+                                countedDrawerCashEur: roundEur(
+                                  FIXED_CASH_FLOAT_EUR + day.cashSalesEur
+                                ),
+                                varianceEur: 0,
+                                cashToWithdrawEur: day.cashSalesEur,
+                                paidMembersSummary: day.transactions
+                                  .filter((t) => t.status === 'cobrada')
+                                  .map(
+                                    (t) =>
+                                      `${t.timeLabel} · ${t.memberName} · ${t.concept} · ${formatEur(
+                                        t.finalAmountEur
+                                      )}`
+                                  ),
+                                emailRecipients: [...emailRecipients],
+                                emailSent: false,
+                              };
+                              const art = buildClosureExcelArtifact({
+                                closure: closureForExcel,
+                                dayTransactions: day.transactions,
+                                allClosures: closures,
+                              });
+                              downloadClosureExcel(art);
+                            }}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-[#06080D] hover:border-emerald-400 border border-white/15 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-emerald-400" />
+                            Excel (.xlsx)
+                          </button>
+                          {day.closure && (
                             <button
                               type="button"
-                              onClick={() => void onVoidSale(tx.id, 'Anulado desde TPV Gestión')}
-                              title="Anular cobro"
-                              aria-label={`Anular cobro ${tx.receiptNumber}`}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 cursor-pointer"
+                              onClick={() => handleOpenResendConfirmModal(day.closure!)}
+                              className="min-h-[32px] px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/45 text-[11px] font-bold text-amber-200 inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Mail className="w-3.5 h-3.5" />
+                              {day.closure.emailSent ? 'Reenviar Gmail' : 'Enviar Gmail'}
                             </button>
                           )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+                        </div>
+                      </div>
 
-        {/* Cloud Z Closure History */}
-        <section
-          aria-label="Histórico de Cierres Z en la nube"
-          className="lg:col-span-5 rounded-2xl bg-[#0D121B] border border-white/15 p-5 space-y-4"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                <History className="w-4 h-4 text-amber-300" />
-                Copias de Seguridad Z (Nube)
-              </h3>
-              <p className="text-xs text-slate-400">
-                Historial guardado en Firebase con descarga Excel y reenvío Gmail
-              </p>
-            </div>
-            <Cloud className="w-4 h-4 text-emerald-400 shrink-0" />
+                      {/* Full Per-Payment Breakdown Including Which Member Paid */}
+                      {day.transactions.length > 0 ? (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse">
+                            <thead>
+                              <tr className="border-b border-white/10 text-[11px] text-slate-400">
+                                <th className="py-2 pr-3 font-semibold">Hora / Ticket</th>
+                                <th className="py-2 px-3 font-semibold">Socio</th>
+                                <th className="py-2 px-3 font-semibold">Concepto</th>
+                                <th className="py-2 px-3 font-semibold">Método</th>
+                                <th className="py-2 px-3 font-semibold">Estado</th>
+                                <th className="py-2 pl-3 font-semibold text-right">Importe</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-white/8 text-xs">
+                              {day.transactions.map((tx) => {
+                                const voided = tx.status === 'anulada';
+                                return (
+                                  <tr key={tx.id} className={voided ? 'opacity-50 line-through' : ''}>
+                                    <td className="py-2.5 pr-3 whitespace-nowrap">
+                                      <p className="font-mono font-bold text-white">{tx.timeLabel}</p>
+                                      <p className="text-[10px] font-mono text-slate-400">
+                                        {tx.receiptNumber}
+                                      </p>
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      <p className="font-semibold text-white">{tx.memberName}</p>
+                                      {tx.memberCode && (
+                                        <p className="text-[10px] font-mono text-amber-300">
+                                          {tx.memberCode}
+                                        </p>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-slate-300">
+                                      <p>{tx.concept}</p>
+                                      <p className="text-[10px] text-slate-500">
+                                        {tx.source.toUpperCase()}
+                                        {tx.discountPct > 0 ? ` · Dto -${tx.discountPct}%` : ''}
+                                      </p>
+                                    </td>
+                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                      <span
+                                        className={`font-bold ${
+                                          tx.paymentMethod === 'efectivo'
+                                            ? 'text-emerald-300'
+                                            : 'text-sky-300'
+                                        }`}
+                                      >
+                                        {tx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                      <span
+                                        className={`text-[11px] font-semibold ${
+                                          voided ? 'text-rose-400' : 'text-emerald-400'
+                                        }`}
+                                      >
+                                        {voided ? 'Anulada' : 'Cobrada'}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 pl-3 text-right font-mono font-bold tabular-nums text-white whitespace-nowrap">
+                                      {formatEur(tx.finalAmountEur)}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : day.closure && day.closure.paidMembersSummary.length > 0 ? (
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-semibold text-slate-400">
+                            Resumen de socios guardado en el Cierre Z:
+                          </p>
+                          <ul className="space-y-1 text-xs text-slate-200 font-mono">
+                            {day.closure.paidMembersSummary.map((line, i) => (
+                              <li
+                                key={`${day.dateIso}-summary-${i}`}
+                                className="rounded-lg bg-[#0D121B] px-3 py-1.5 border border-white/8"
+                              >
+                                {line}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-400 py-2">
+                          Sin pagos individuales registrados en esta jornada.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
+        )}
+      </section>
 
-          {closures.length === 0 ? (
-            <p className="text-xs text-slate-400 py-6 text-center border-t border-white/8">
-              Aún no has guardado ningún Cierre Z. Al cerrar la noche aparecerá aquí respaldado en
-              la nube.
+      {/* ROW 6: DIARIO DE COBROS DE LA JORNADA ACTIVA */}
+      <section
+        aria-label="Diario de socios que han abonado en la jornada seleccionada"
+        className="rounded-2xl bg-[#0D121B] border border-white/15 p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-lg font-bold text-white">
+              Socios y Cobros de la Jornada Seleccionada ({selectedDateIso})
+            </h3>
+            <p className="text-xs text-slate-400">
+              Sincronizado con Altas, Renovaciones, Bonos Toro y TPV · Puedes anular tickets
+              erróneos aquí
             </p>
-          ) : (
-            <div className="divide-y divide-white/8 border-t border-white/8 max-h-[420px] overflow-y-auto">
-              {closures.map((c) => {
-                const balanced = Math.abs(c.varianceEur) < 0.005;
-                return (
-                  <div key={c.id} className="py-3 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-mono font-bold text-amber-300">
-                          {c.closureNumber} · {c.dateIso} ({c.closedAtLabel})
+          </div>
+          <span className="text-xs font-mono tabular-nums text-amber-300">
+            {liveSummary.activeCount} cobros · {formatEur(liveSummary.totalSalesEur)}
+          </span>
+        </div>
+
+        {dayTransactions.length === 0 ? (
+          <p className="text-xs text-slate-400 py-6 text-center border-t border-white/8">
+            No hay cobros registrados en la jornada {selectedDateIso}.
+          </p>
+        ) : (
+          <div className="overflow-x-auto border-t border-white/8">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-white/10 text-[11px] text-slate-400">
+                  <th className="py-2.5 pr-3 font-semibold">Hora / Ticket</th>
+                  <th className="py-2.5 px-3 font-semibold">Socio / Concepto</th>
+                  <th className="py-2.5 px-3 font-semibold">Pago</th>
+                  <th className="py-2.5 pl-3 font-semibold text-right">Importe</th>
+                  <th className="py-2.5 pl-2 font-semibold text-right">Acción</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/8 text-xs">
+                {dayTransactions.map((tx) => {
+                  const voided = tx.status === 'anulada';
+                  return (
+                    <tr key={tx.id} className={voided ? 'opacity-45 line-through' : ''}>
+                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                        <p className="font-mono font-bold text-white">{tx.timeLabel}</p>
+                        <p className="text-[10px] font-mono text-slate-400">{tx.receiptNumber}</p>
+                      </td>
+                      <td className="py-2.5 px-3 min-w-[180px]">
+                        <p className="font-semibold text-white">
+                          {tx.memberName}{' '}
+                          {tx.memberCode && (
+                            <span className="font-mono text-[11px] text-amber-300">
+                              · {tx.memberCode}
+                            </span>
+                          )}
                         </p>
                         <p className="text-[11px] text-slate-400">
-                          Metálico {formatEur(c.cashSalesEur)} · Tarjeta {formatEur(c.cardSalesEur)}{' '}
-                          · {balanced ? 'Cuadrada' : `Descuadre ${formatEur(c.varianceEur)}`}
+                          {tx.concept} · {tx.source.toUpperCase()}
+                          {tx.discountPct > 0 ? ` · -${tx.discountPct}%` : ''}
                         </p>
-                      </div>
-                      <span className="text-sm font-black font-mono tabular-nums text-white shrink-0">
-                        {formatEur(c.totalSalesEur)}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span className={c.emailSent ? 'text-emerald-300' : 'text-slate-400'}>
-                        {c.emailSent
-                          ? `Enviado por Gmail (${c.emailRecipients.length})`
-                          : 'Guardado sin enviar correo'}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const txs = transactions.filter((t) => t.dateIso === c.dateIso);
-                            const art = buildClosureExcelArtifact({
-                              closure: c,
-                              dayTransactions: txs,
-                              allClosures: closures,
-                            });
-                            downloadClosureExcel(art);
-                          }}
-                          className="min-h-[30px] px-2.5 rounded-lg bg-[#06080D] hover:border-amber-400 border border-white/12 text-slate-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <span
+                          className={`font-bold ${
+                            tx.paymentMethod === 'efectivo' ? 'text-emerald-300' : 'text-sky-300'
+                          }`}
                         >
-                          <Download className="w-3 h-3 text-emerald-400" />
-                          Excel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenResendConfirmModal(c)}
-                          className="min-h-[30px] px-2.5 rounded-lg bg-[#06080D] hover:border-amber-400 border border-white/12 text-amber-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Mail className="w-3 h-3" />
-                          Enviar Gmail
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      </div>
+                          {tx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 pl-3 text-right font-mono font-bold tabular-nums text-white whitespace-nowrap">
+                        {formatEur(tx.finalAmountEur)}
+                      </td>
+                      <td className="py-2.5 pl-2 text-right">
+                        {!voided && (
+                          <button
+                            type="button"
+                            onClick={() => void onVoidSale(tx.id, 'Anulado desde TPV Gestión')}
+                            title="Anular cobro"
+                            aria-label={`Anular cobro ${tx.receiptNumber}`}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* MANDATORY CONFIRMATION DIALOG BEFORE SENDING EMAIL VIA GMAIL */}
       {pendingConfirm && (
@@ -1844,10 +2149,13 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               </div>
               <button
                 type="button"
-                disabled={sendingZ}
-                onClick={() => setPendingConfirm(null)}
+                onClick={() => {
+                  setPendingConfirm(null);
+                  setSendingZ(false);
+                  setSendingStep('');
+                }}
                 aria-label="Cancelar cierre Z"
-                className="min-h-[36px] min-w-[36px] rounded-xl bg-white/10 text-white flex items-center justify-center cursor-pointer"
+                className="min-h-[36px] min-w-[36px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1909,12 +2217,12 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                 type="button"
                 disabled={sendingZ || pendingConfirm.recipients.length === 0}
                 onClick={() => void handleConfirmCloseAndSend(true)}
-                className="w-full min-h-[46px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#04070D] font-black text-sm flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full min-h-[46px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-[#04070D] font-black text-sm flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Send className="w-4 h-4" />
                 {sendingZ
-                  ? 'Guardando y enviando Gmail...'
-                  : 'Confirmar y Enviar Excel por Gmail'}
+                  ? sendingStep || 'Procesando Cierre Z y Gmail...'
+                  : 'Confirmar, Guardar en la Nube y Enviar Gmail'}
               </button>
 
               {pendingConfirm.mode === 'new-closure' && (
@@ -1922,11 +2230,18 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   type="button"
                   disabled={sendingZ}
                   onClick={() => void handleConfirmCloseAndSend(false)}
-                  className="w-full min-h-[42px] px-4 rounded-xl bg-[#131B28] hover:border-amber-400 border border-white/15 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-[#131B28] hover:border-amber-400 disabled:opacity-50 border border-white/15 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Cloud className="w-4 h-4 text-emerald-400" />
                   Solo Guardar en la Nube y Descargar Excel (sin correo)
                 </button>
+              )}
+
+              {sendingZ && (
+                <p className="text-[11px] text-center text-slate-400">
+                  Si tu navegador pregunta por ventanas emergentes de Google, pulsa «Permitir». El
+                  Cierre Z siempre se guarda en la nube aunque canceles el correo.
+                </p>
               )}
             </div>
           </div>

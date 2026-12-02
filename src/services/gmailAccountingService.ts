@@ -1,7 +1,6 @@
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
-  reauthenticateWithPopup,
   signInWithPopup,
 } from 'firebase/auth';
 import { auth } from '../firebase';
@@ -10,6 +9,8 @@ import type { ClosureExcelArtifact } from '../utils/accountingExcel';
 import { formatEur } from '../utils/accountingLogic';
 
 export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+const GMAIL_POPUP_TIMEOUT_MS = 45_000;
+const GMAIL_SEND_TIMEOUT_MS = 25_000;
 
 // In-memory ONLY OAuth token cache (never persisted to localStorage/sessionStorage)
 let cachedGmailAccessToken: string | null = null;
@@ -38,6 +39,47 @@ export function clearCachedGmailSendToken(): void {
   cachedGmailAccountEmail = null;
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: number | undefined;
+  return Promise.race([
+    promise.finally(() => {
+      if (timer !== undefined) window.clearTimeout(timer);
+    }),
+    new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error(message)), timeoutMs);
+    }),
+  ]);
+}
+
+function mapGmailAuthError(err: unknown): Error {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  if (code === 'auth/popup-blocked') {
+    return new Error(
+      'El navegador bloqueó la ventana emergente de Google. Permite las ventanas emergentes para este sitio y pulsa "Enviar Gmail" de nuevo.'
+    );
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return new Error(
+      'Se cerró la ventana de permiso de Google antes de autorizar Gmail. Puedes reintentarlo con "Enviar Gmail".'
+    );
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return new Error(
+      'Este dominio no está autorizado en Firebase Auth para abrir el permiso de Gmail.'
+    );
+  }
+  if (code === 'auth/network-request-failed') {
+    return new Error('Sin conexión al conectar con Google Gmail. Revisa tu red e inténtalo de nuevo.');
+  }
+  if (err instanceof Error && err.message) {
+    return err;
+  }
+  return new Error('No se pudo autorizar el envío por Gmail.');
+}
+
 export async function authorizeGmailSendAccess(loginHintEmail?: string): Promise<string> {
   const provider = new GoogleAuthProvider();
   provider.addScope(GMAIL_SEND_SCOPE);
@@ -46,22 +88,26 @@ export async function authorizeGmailSendAccess(loginHintEmail?: string): Promise
     ...(loginHintEmail ? { login_hint: loginHintEmail.trim().toLowerCase() } : {}),
   });
 
-  const result = auth.currentUser
-    ? await reauthenticateWithPopup(auth.currentUser, provider).catch(() =>
-        signInWithPopup(auth, provider)
-      )
-    : await signInWithPopup(auth, provider);
-
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  const accessToken = credential?.accessToken;
-  if (!accessToken) {
-    throw new Error(
-      'Google no devolvió el permiso de envío de Gmail. Acepta el permiso en la ventana emergente e inténtalo de nuevo.'
+  try {
+    const result = await withTimeout(
+      signInWithPopup(auth, provider),
+      GMAIL_POPUP_TIMEOUT_MS,
+      'La ventana de permiso de Google Gmail tardó demasiado en responder (bloqueada o cerrada en segundo plano). Permite ventanas emergentes e inténtalo de nuevo.'
     );
+
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const accessToken = credential?.accessToken;
+    if (!accessToken) {
+      throw new Error(
+        'Google no devolvió el permiso de envío de Gmail. Acepta el permiso en la ventana emergente e inténtalo de nuevo.'
+      );
+    }
+    cachedGmailAccessToken = accessToken;
+    cachedGmailAccountEmail = result.user?.email ?? null;
+    return accessToken;
+  } catch (err) {
+    throw mapGmailAuthError(err);
   }
-  cachedGmailAccessToken = accessToken;
-  cachedGmailAccountEmail = result.user?.email ?? null;
-  return accessToken;
 }
 
 function encodeBase64Utf8(text: string): string {
@@ -214,13 +260,14 @@ export async function sendZClosureEmailWithExcel(params: {
   dayTransactions: AccountingTransaction[];
   excelArtifact: ClosureExcelArtifact;
   loginHintEmail?: string;
+  accessToken?: string;
 }): Promise<{ messageId: string }> {
   const cleanRecipients = params.recipients.map((e) => e.trim()).filter(Boolean);
   if (cleanRecipients.length === 0) {
     throw new Error('Debes indicar al menos un correo destinatario válido.');
   }
 
-  let token = cachedGmailAccessToken;
+  let token = params.accessToken || cachedGmailAccessToken;
   if (!token) {
     token = await authorizeGmailSendAccess(params.loginHintEmail);
   }
@@ -253,19 +300,34 @@ export async function sendZClosureEmailWithExcel(params: {
 
   const rawPayload = toBase64Url(mimeMessage);
 
-  const doSend = async (accessToken: string) =>
-    fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ raw: rawPayload }),
-    });
+  const doSend = async (accessToken: string): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), GMAIL_SEND_TIMEOUT_MS);
+    try {
+      return await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ raw: rawPayload }),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error(
+          'El servidor de Gmail tardó demasiado en responder (tiempo agotado). Inténtalo de nuevo desde el Historial de Cajas.'
+        );
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
 
   let response = await doSend(token);
 
-  // If cached token expired (401), re-authorize once via popup and retry
+  // If cached token expired (401), clear cache and re-authorize once
   if (response.status === 401) {
     cachedGmailAccessToken = null;
     token = await authorizeGmailSendAccess(params.loginHintEmail);
@@ -282,3 +344,4 @@ export async function sendZClosureEmailWithExcel(params: {
   const data = (await response.json()) as { id?: string };
   return { messageId: data.id || 'sent' };
 }
+
