@@ -22,19 +22,30 @@ import {
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, isOwnerEmail, OperationType } from '../firebase';
 import type {
+  AccountingSaleCategory,
+  AccountingTransaction,
   ActivityPack,
+  ActivityPackDiscipline,
   ClubAnnouncement,
   ClubAnnouncementCategory,
   ClubAnnouncementMediaType,
   ClubOperationsConfig,
+  DailyCashClosure,
   FeeStatus,
   MembershipTier,
   MemberSuggestion,
   OnDutyCoachId,
+  PaymentMethod,
   PurchasePointCategory,
   StaffTimeLog,
 } from '../types/gym';
 import { evaluateTurnstileAccess } from '../utils/gymLogic';
+import {
+  TORO_MANCUERNAS_AVATAR_URL,
+  consumeGymAccessToroToken,
+  getTierBasePriceEur,
+  roundEur,
+} from '../utils/accountingLogic';
 import {
   computeShiftMinutes,
   formatSequentialMemberCode,
@@ -60,6 +71,9 @@ import {
 function normalizeMembershipTier(raw: unknown): MembershipTier {
   if (
     raw === 'Normal' ||
+    raw === 'Trimestral' ||
+    raw === 'Pase 1 Día' ||
+    raw === 'Pase 1 Semana' ||
     raw === 'Premium' ||
     raw === 'Solo Bonos' ||
     raw === 'Socio Fundador' ||
@@ -68,6 +82,31 @@ function normalizeMembershipTier(raw: unknown): MembershipTier {
     return raw;
   }
   return 'Normal';
+}
+
+function parseActivityPacksList(raw: unknown): ActivityPack[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const discipline: ActivityPackDiscipline =
+        item.discipline === 'Boxeo' ||
+        item.discipline === 'Jumping Fitness' ||
+        item.discipline === 'Acceso Sala'
+          ? item.discipline
+          : 'Jiu-Jitsu';
+      const fallbackAvatar =
+        discipline === 'Acceso Sala'
+          ? TORO_MANCUERNAS_AVATAR_URL
+          : '/avatar-jiujitsu-kimono.png';
+      return {
+        discipline,
+        packName: String(item.packName ?? 'Bono Toro'),
+        totalClasses: Number(item.totalClasses ?? 8),
+        usedClasses: Number(item.usedClasses ?? 0),
+        avatarUrl: String(item.avatarUrl ?? fallbackAvatar),
+      };
+    });
 }
 
 export interface LiveGymMember {
@@ -289,20 +328,7 @@ function mapMemberDocToLiveGymMember(
     : d.createdAt
       ? formatTimestampLabel(d.createdAt).ms
       : 0;
-  const parsedPacks: ActivityPack[] | undefined = Array.isArray(d.activityPacks)
-    ? d.activityPacks
-        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-        .map((item) => ({
-          discipline:
-            item.discipline === 'Boxeo' || item.discipline === 'Jumping Fitness'
-              ? item.discipline
-              : ('Jiu-Jitsu' as const),
-          packName: String(item.packName ?? 'Bono Toro'),
-          totalClasses: Number(item.totalClasses ?? 8),
-          usedClasses: Number(item.usedClasses ?? 0),
-          avatarUrl: String(item.avatarUrl ?? '/avatar-jiujitsu-kimono.png'),
-        }))
-    : undefined;
+  const parsedPacks = parseActivityPacksList(d.activityPacks);
 
   const member: LiveGymMember = {
     id: snap.id,
@@ -660,12 +686,8 @@ export async function createWalkInPilotMember(input: {
   const cleanTier = normalizeMembershipTier(input.tier);
   const monthlyFee =
     typeof input.monthlyFee === 'number' && Number.isFinite(input.monthlyFee)
-      ? Math.max(0, Math.min(500, input.monthlyFee))
-      : cleanTier === 'Socio Fundador'
-        ? 34.9
-        : cleanTier === 'Socio Club'
-          ? 46.9
-          : 0;
+      ? Math.max(0, Math.min(2000, roundEur(input.monthlyFee)))
+      : getTierBasePriceEur(cleanTier);
   const billingDay = Math.min(28, Math.max(1, Math.round(input.billingDay ?? 5)));
   const cleanCoach = clampText(input.assignedCoach || 'Javi Busta', 60, 'Javi Busta');
   const feeStatus = normalizeFeeStatus(input.feeStatus);
@@ -799,16 +821,12 @@ export async function updateLiveMemberReceptionSettings(
     const normalized = normalizeMembershipTier(updates.tier);
     payload.tier = normalized;
     if (typeof updates.monthlyFee === 'number') {
-      payload.monthlyFee = Math.max(0, Math.min(500, updates.monthlyFee));
-    } else if (normalized === 'Socio Club') {
-      payload.monthlyFee = 46.9;
-    } else if (normalized === 'Socio Fundador') {
-      payload.monthlyFee = 34.9;
+      payload.monthlyFee = Math.max(0, Math.min(2000, roundEur(updates.monthlyFee)));
     } else {
-      payload.monthlyFee = 0;
+      payload.monthlyFee = getTierBasePriceEur(normalized);
     }
   } else if (typeof updates.monthlyFee === 'number') {
-    payload.monthlyFee = Math.max(0, Math.min(500, updates.monthlyFee));
+    payload.monthlyFee = Math.max(0, Math.min(2000, roundEur(updates.monthlyFee)));
   }
   if (typeof updates.billingDay === 'number') {
     payload.billingDay = Math.min(28, Math.max(1, Math.round(updates.billingDay)));
@@ -1003,6 +1021,7 @@ export async function verifyAndLogTurnstileScan(params: {
             feeStatus: normalizeFeeStatus(d.feeStatus),
             monthlyFee: Number(d.monthlyFee ?? 0),
             loyaltyPoints: typeof d.loyaltyPoints === 'number' ? d.loyaltyPoints : 0,
+            activityPacks: parseActivityPacksList(d.activityPacks),
             streakDays: Number(d.streakDays ?? 0),
             totalCheckIns: Number(d.totalCheckIns ?? 0),
             lastCheckInLabel: String(d.lastCheckInLabel ?? ''),
@@ -1069,9 +1088,36 @@ export async function verifyAndLogTurnstileScan(params: {
     };
   }
 
-  const evaluation = evaluateTurnstileAccess(matchedMember.feeStatus);
+  const baseEvaluation = evaluateTurnstileAccess(matchedMember.feeStatus);
+  const currentPacks = matchedMember.activityPacks ?? [];
+  const tokenCheck = consumeGymAccessToroToken(currentPacks);
+  const isPassTier =
+    matchedMember.tier === 'Pase 1 Día' ||
+    matchedMember.tier === 'Pase 1 Semana' ||
+    matchedMember.tier === 'Solo Bonos';
 
-  // 3. Persist immutable access log & update check-in stats in Firestore when live (non-fatal so alarm ALWAYS renders)
+  let evaluation = baseEvaluation;
+  let updatedPacksAfterScan: ActivityPack[] | undefined;
+
+  if (baseEvaluation.allowed && tokenCheck.hasGymPass) {
+    if (tokenCheck.consumed) {
+      updatedPacksAfterScan = tokenCheck.updated;
+      evaluation = {
+        ...baseEvaluation,
+        message: `${baseEvaluation.message} · Descontado 1 Toro con Mancuernas (quedan ${tokenCheck.remaining}).`,
+      };
+    } else if (isPassTier) {
+      evaluation = {
+        allowed: false,
+        status: 'blocked_fee_overdue',
+        title: 'BONO TORO AGOTADO',
+        message:
+          '0 fichas Toro con Mancuernas disponibles. Renueva pase de 1 día (10 €), 1 semana (25 €) o cuota mensual (44 €) en recepción.',
+      };
+    }
+  }
+
+  // 3. Persist immutable access log & update check-in stats (and Toro con Mancuernas deduction) in Firestore
   if (cameFromFirestore && params.scannerUser && params.isLiveAdmin) {
     const logId = sanitizeId(`log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
     const scannerUid = sanitizeId(params.scannerUser.uid);
@@ -1094,14 +1140,27 @@ export async function verifyAndLogTurnstileScan(params: {
       });
 
       if (evaluation.allowed) {
-        batch.update(memberRef, {
+        const memberUpdate: Record<string, unknown> = {
           daysSinceLastVisit: 0,
           streakDays: matchedMember.streakDays + 1,
           totalCheckIns: matchedMember.totalCheckIns + 1,
           lastCheckInLabel: clampText(`Hoy ${scannedAtLabel}`, 64),
-          outreachStatus: matchedMember.outreachStatus === 'contactado' ? 'reactivado' : matchedMember.outreachStatus,
+          outreachStatus:
+            matchedMember.outreachStatus === 'contactado'
+              ? 'reactivado'
+              : matchedMember.outreachStatus,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (updatedPacksAfterScan) {
+          memberUpdate.activityPacks = updatedPacksAfterScan.slice(0, 6).map((p) => ({
+            discipline: p.discipline,
+            packName: clampText(p.packName, 80, 'Bono Toro'),
+            totalClasses: Math.max(1, Math.min(50, Math.round(p.totalClasses))),
+            usedClasses: Math.max(0, Math.min(50, Math.round(p.usedClasses))),
+            avatarUrl: clampText(p.avatarUrl, 160, TORO_MANCUERNAS_AVATAR_URL),
+          }));
+        }
+        batch.update(memberRef, memberUpdate);
       }
 
       await withCloudWriteTimeout(batch.commit(), 'registrar paso en el torno', 6000);
@@ -1319,16 +1378,18 @@ export function subscribeLiveMemberSelf(
         id: snap.id,
         uid: String(d.uid ?? snap.id),
         memberCode: String(d.memberCode ?? generateMemberCodeFromUid(cleanUid)),
+        memberNumber: typeof d.memberNumber === 'number' ? d.memberNumber : undefined,
         name: String(d.name ?? 'Socio'),
         alias: typeof d.alias === 'string' && d.alias.trim() ? d.alias.trim() : undefined,
         avatarUrl:
           typeof d.avatarUrl === 'string' && d.avatarUrl.trim() ? d.avatarUrl.trim() : undefined,
-        tier: d.tier === 'Socio Club' ? 'Socio Club' : 'Socio Fundador',
+        tier: normalizeMembershipTier(d.tier),
         goal: String(d.goal ?? ''),
         feeStatus: normalizeFeeStatus(d.feeStatus),
-        monthlyFee: Number(d.monthlyFee ?? 34.9),
+        monthlyFee: Number(d.monthlyFee ?? 44),
         billingDay: typeof d.billingDay === 'number' ? d.billingDay : 5,
         loyaltyPoints: typeof d.loyaltyPoints === 'number' ? d.loyaltyPoints : 0,
+        activityPacks: parseActivityPacksList(d.activityPacks),
         streakDays: Number(d.streakDays ?? 0),
         totalCheckIns: Number(d.totalCheckIns ?? 0),
         lastCheckInLabel: String(d.lastCheckInLabel ?? ''),
@@ -2222,4 +2283,265 @@ export async function recordLiveStaffClockEvent(params: {
 
   return { action: 'entrada', log: newLog };
 }
+
+// ---------------------------------------------------------------------------
+// 12. POS / TPV Accounting Transactions (/accountingTransactions/{txId})
+// ---------------------------------------------------------------------------
+
+function normalizeSaleCategory(raw: unknown): AccountingSaleCategory {
+  if (
+    raw === 'mensualidad' ||
+    raw === 'trimestral' ||
+    raw === 'pase-dia' ||
+    raw === 'pase-semana' ||
+    raw === 'bono-toro' ||
+    raw === 'fit-cafe-tienda' ||
+    raw === 'otro'
+  ) {
+    return raw;
+  }
+  return 'otro';
+}
+
+export function subscribeAccountingTransactions(
+  onData: (transactions: AccountingTransaction[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'accountingTransactions'), limit(400));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: AccountingTransaction[] = snapshot.docs
+        .map((snap) => {
+          const d = snap.data();
+          const ts = formatTimestampLabel(d.createdAt);
+          const method: PaymentMethod = d.paymentMethod === 'tarjeta' ? 'tarjeta' : 'efectivo';
+          const source: AccountingTransaction['source'] =
+            d.source === 'alta' || d.source === 'renovacion' || d.source === 'bono'
+              ? d.source
+              : 'tpv';
+          return {
+            id: snap.id,
+            receiptNumber: String(d.receiptNumber ?? snap.id),
+            dateIso: String(d.dateIso ?? ''),
+            timeLabel: String(d.timeLabel ?? ts.label.slice(0, 5)),
+            memberId: typeof d.memberId === 'string' && d.memberId ? d.memberId : undefined,
+            memberCode: typeof d.memberCode === 'string' && d.memberCode ? d.memberCode : undefined,
+            memberName: String(d.memberName ?? 'Cliente'),
+            concept: String(d.concept ?? 'Cobro'),
+            category: normalizeSaleCategory(d.category),
+            paymentMethod: method,
+            baseAmountEur: roundEur(Number(d.baseAmountEur ?? 0)),
+            discountPct: roundEur(Number(d.discountPct ?? 0)),
+            discountLabel:
+              typeof d.discountLabel === 'string' && d.discountLabel ? d.discountLabel : undefined,
+            finalAmountEur: roundEur(Number(d.finalAmountEur ?? 0)),
+            status: (d.status === 'anulada' ? 'anulada' : 'cobrada') as 'cobrada' | 'anulada',
+            source,
+            recordedByName: String(d.recordedByName ?? 'Dirección'),
+            notes: typeof d.notes === 'string' && d.notes ? d.notes : undefined,
+            createdAtMs: Number(d.createdAtMs ?? ts.ms),
+          };
+        })
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list);
+    },
+    (error) => {
+      console.warn('[FitnessDreams] Error suscripción accountingTransactions:', error);
+    }
+  );
+}
+
+export async function recordLiveAccountingTransaction(params: {
+  tx: AccountingTransaction;
+  recordedByUid: string;
+}): Promise<void> {
+  const txId = sanitizeId(params.tx.id);
+  const payload: Record<string, unknown> = {
+    txId,
+    receiptNumber: clampText(params.tx.receiptNumber, 40, 'FD-001'),
+    dateIso: clampText(params.tx.dateIso, 16, new Date().toISOString().slice(0, 10)),
+    timeLabel: clampText(params.tx.timeLabel, 16, '12:00'),
+    memberName: clampText(params.tx.memberName, 120, 'Cliente'),
+    concept: clampText(params.tx.concept, 160, 'Cobro TPV'),
+    category: normalizeSaleCategory(params.tx.category),
+    paymentMethod: params.tx.paymentMethod === 'tarjeta' ? 'tarjeta' : 'efectivo',
+    baseAmountEur: Math.max(0, Math.min(50000, roundEur(params.tx.baseAmountEur))),
+    discountPct: Math.max(0, Math.min(100, roundEur(params.tx.discountPct))),
+    finalAmountEur: Math.max(0, Math.min(50000, roundEur(params.tx.finalAmountEur))),
+    status: 'cobrada',
+    source: params.tx.source,
+    recordedByUid: sanitizeId(params.recordedByUid),
+    recordedByName: clampText(params.tx.recordedByName, 80, 'Dirección FitnessDreams'),
+    createdAtMs: Math.max(0, Math.round(params.tx.createdAtMs || Date.now())),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.tx.memberId?.trim()) payload.memberId = clampText(params.tx.memberId, 128);
+  if (params.tx.memberCode?.trim()) payload.memberCode = clampText(params.tx.memberCode, 32);
+  if (params.tx.discountLabel?.trim()) payload.discountLabel = clampText(params.tx.discountLabel, 80);
+  if (params.tx.notes?.trim()) payload.notes = clampText(params.tx.notes, 300);
+
+  try {
+    await withCloudWriteTimeout(
+      setDoc(doc(db, 'accountingTransactions', txId), payload),
+      'guardar el cobro en la nube'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `accountingTransactions/${txId}`);
+  }
+}
+
+export async function voidLiveAccountingTransaction(
+  txId: string,
+  reasonNote?: string
+): Promise<void> {
+  const cleanId = sanitizeId(txId);
+  const payload: Record<string, unknown> = {
+    status: 'anulada',
+    updatedAt: serverTimestamp(),
+  };
+  if (reasonNote?.trim()) {
+    payload.notes = clampText(reasonNote, 300);
+  }
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'accountingTransactions', cleanId), payload),
+      'anular el ticket en la nube'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `accountingTransactions/${cleanId}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 13. Daily Z Cash Register Closures (/dailyCashClosures/{closureId})
+// ---------------------------------------------------------------------------
+
+export function subscribeDailyCashClosures(
+  onData: (closures: DailyCashClosure[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'dailyCashClosures'), limit(120));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: DailyCashClosure[] = snapshot.docs
+        .map((snap) => {
+          const d = snap.data();
+          return {
+            id: snap.id,
+            closureNumber: String(d.closureNumber ?? snap.id),
+            dateIso: String(d.dateIso ?? ''),
+            closedAtLabel: String(d.closedAtLabel ?? '22:00'),
+            closedAtIso: String(d.closedAtIso ?? ''),
+            closedByName: String(d.closedByName ?? 'Dirección'),
+            fixedFloatEur: roundEur(Number(d.fixedFloatEur ?? 200)),
+            cashSalesEur: roundEur(Number(d.cashSalesEur ?? 0)),
+            cardSalesEur: roundEur(Number(d.cardSalesEur ?? 0)),
+            totalSalesEur: roundEur(Number(d.totalSalesEur ?? 0)),
+            cashCount: Number(d.cashCount ?? 0),
+            cardCount: Number(d.cardCount ?? 0),
+            expectedDrawerCashEur: roundEur(Number(d.expectedDrawerCashEur ?? 200)),
+            countedDrawerCashEur: roundEur(Number(d.countedDrawerCashEur ?? 200)),
+            varianceEur: roundEur(Number(d.varianceEur ?? 0)),
+            cashToWithdrawEur: roundEur(Number(d.cashToWithdrawEur ?? 0)),
+            paidMembersSummary: Array.isArray(d.paidMembersSummary)
+              ? d.paidMembersSummary.map(String)
+              : [],
+            emailRecipients: Array.isArray(d.emailRecipients) ? d.emailRecipients.map(String) : [],
+            emailSent: Boolean(d.emailSent),
+            emailSentAtIso:
+              typeof d.emailSentAtIso === 'string' && d.emailSentAtIso
+                ? d.emailSentAtIso
+                : undefined,
+            notes: typeof d.notes === 'string' && d.notes ? d.notes : undefined,
+          };
+        })
+        .sort((a, b) => b.closedAtIso.localeCompare(a.closedAtIso));
+      onData(list);
+    },
+    (error) => {
+      console.warn('[FitnessDreams] Error suscripción dailyCashClosures:', error);
+    }
+  );
+}
+
+export async function saveLiveDailyCashClosure(params: {
+  closure: DailyCashClosure;
+  closedByUid: string;
+}): Promise<void> {
+  const closureId = sanitizeId(params.closure.id);
+  const payload: Record<string, unknown> = {
+    closureId,
+    closureNumber: clampText(params.closure.closureNumber, 40, 'Z-01'),
+    dateIso: clampText(params.closure.dateIso, 16, new Date().toISOString().slice(0, 10)),
+    closedAtLabel: clampText(params.closure.closedAtLabel, 16, '22:00'),
+    closedAtIso: clampText(params.closure.closedAtIso, 40, new Date().toISOString()),
+    closedByUid: sanitizeId(params.closedByUid),
+    closedByName: clampText(params.closure.closedByName, 80, 'Dirección FitnessDreams'),
+    fixedFloatEur: Math.max(0, Math.min(10000, roundEur(params.closure.fixedFloatEur))),
+    cashSalesEur: Math.max(0, Math.min(500000, roundEur(params.closure.cashSalesEur))),
+    cardSalesEur: Math.max(0, Math.min(500000, roundEur(params.closure.cardSalesEur))),
+    totalSalesEur: Math.max(0, Math.min(1000000, roundEur(params.closure.totalSalesEur))),
+    cashCount: Math.max(0, Math.min(5000, Math.round(params.closure.cashCount))),
+    cardCount: Math.max(0, Math.min(5000, Math.round(params.closure.cardCount))),
+    expectedDrawerCashEur: Math.max(
+      0,
+      Math.min(500000, roundEur(params.closure.expectedDrawerCashEur))
+    ),
+    countedDrawerCashEur: Math.max(
+      0,
+      Math.min(500000, roundEur(params.closure.countedDrawerCashEur))
+    ),
+    varianceEur: Math.max(-100000, Math.min(100000, roundEur(params.closure.varianceEur))),
+    cashToWithdrawEur: Math.max(0, Math.min(500000, roundEur(params.closure.cashToWithdrawEur))),
+    paidMembersSummary: params.closure.paidMembersSummary
+      .slice(0, 200)
+      .map((line) => clampText(line, 240)),
+    emailRecipients: params.closure.emailRecipients
+      .slice(0, 15)
+      .map((email) => clampText(email, 160)),
+    emailSent: Boolean(params.closure.emailSent),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.closure.emailSentAtIso) {
+    payload.emailSentAtIso = clampText(params.closure.emailSentAtIso, 40);
+  }
+  if (params.closure.notes?.trim()) {
+    payload.notes = clampText(params.closure.notes, 500);
+  }
+
+  try {
+    await withCloudWriteTimeout(
+      setDoc(doc(db, 'dailyCashClosures', closureId), payload),
+      'guardar el Cierre Z en la nube'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `dailyCashClosures/${closureId}`);
+  }
+}
+
+export async function markLiveClosureEmailSent(params: {
+  closureId: string;
+  recipients: string[];
+  sentAtIso: string;
+}): Promise<void> {
+  const cleanId = sanitizeId(params.closureId);
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'dailyCashClosures', cleanId), {
+        emailRecipients: params.recipients.slice(0, 15).map((e) => clampText(e, 160)),
+        emailSent: true,
+        emailSentAtIso: clampText(params.sentAtIso, 40),
+        updatedAt: serverTimestamp(),
+      }),
+      'registrar el envío de correo del Cierre Z'
+    );
+  } catch (error) {
+    console.warn('[FitnessDreams] Aviso actualizando estado de envío email Cierre Z:', error);
+  }
+}
+
 

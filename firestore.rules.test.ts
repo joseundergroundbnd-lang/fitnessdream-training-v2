@@ -84,6 +84,8 @@ test('Every collection in firebase-blueprint.json has an explicit match block in
     'workoutLogs',
     'clubConfig',
     'staffTimeLogs',
+    'accountingTransactions',
+    'dailyCashClosures',
   ];
   for (const col of expectedMatches) {
     assert.ok(rulesText.includes(`match /${col}/`), `Missing match block for collection /${col}/`);
@@ -115,12 +117,21 @@ test('Class bookings and workout logs enforce owner/admin isolation, array bound
   assert.match(rulesText, /data\.muscleGroups is list && data\.muscleGroups\.size\(\) >= 1 && data\.muscleGroups\.size\(\) <= 10/);
 });
 
-test('Club operations config & legal staff time logs enforce admin-only writes and immutable clock-in audit trail', () => {
+test('Club operations config, legal staff time logs, and accounting Z closures enforce admin-only writes and audit trails', () => {
   assert.match(rulesText, /function isValidClubOperationsConfig\(data\)/);
   assert.match(rulesText, /function isValidStaffTimeLog\(data\)/);
+  assert.match(rulesText, /function isValidAccountingTransaction\(data\)/);
+  assert.match(rulesText, /function isValidDailyCashClosure\(data\)/);
   assert.match(rulesText, /match \/clubConfig\/\{configId\}/);
   assert.match(rulesText, /match \/staffTimeLogs\/\{logId\}/);
+  assert.match(rulesText, /match \/accountingTransactions\/\{txId\}/);
+  assert.match(rulesText, /match \/dailyCashClosures\/\{closureId\}/);
   assert.match(rulesText, /incoming\(\)\.clockInIso == existing\(\)\.clockInIso/);
-  assert.match(rulesText, /data\.tier in \['Normal', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club'\]/);
+  assert.match(
+    rulesText,
+    /data\.tier in \['Normal', 'Trimestral', 'Pase 1 Día', 'Pase 1 Semana', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club'\]/
+  );
+  assert.match(rulesText, /'Acceso Sala'/);
+  assert.match(rulesText, /data\.paidMembersSummary is list && data\.paidMembersSummary\.size\(\) <= 200/);
 });
 

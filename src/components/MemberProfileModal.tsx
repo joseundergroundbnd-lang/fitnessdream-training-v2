@@ -391,11 +391,12 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
             <div className="space-y-4">
               <div>
                 <h3 className="text-base font-bold text-white">
-                  Tus Bonos de Sala Multifunción
+                  Tus Bonos Toro (Clases y Pases Toro con Mancuernas)
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Cada vez que reservas y asistes se gasta una ficha Toro (pasa a blanco y negro).
-                  Si anulas tu plaza a tiempo, tu ficha vuelve a color automáticamente.
+                  Cada vez que reservas una clase o entras al gimnasio con un pase de 1 día (10 €)
+                  o 1 semana (25 €) se descuenta una ficha Toro (pasa a blanco y negro). Las fichas
+                  en color son las que te quedan disponibles.
                 </p>
               </div>
 

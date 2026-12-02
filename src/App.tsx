@@ -55,19 +55,24 @@ import {
   deleteLiveClubAnnouncement,
   fetchAllLiveMembersFromServer,
   logLiveWorkoutSession,
+  markLiveClosureEmailSent,
   publishClubAnnouncement,
   publishLiveRoutine,
+  recordLiveAccountingTransaction,
   recordLiveStaffClockEvent,
   removeAuthorizedStaffEmail,
   replyToLiveMemberSuggestion,
   saveClubOperationsConfig,
+  saveLiveDailyCashClosure,
   sendLiveMessage,
   setLiveMemberFeeStatus,
   submitLiveMemberSuggestion,
+  subscribeAccountingTransactions,
   subscribeAllLiveMembers,
   subscribeAuthorizedStaff,
   subscribeClubAnnouncements,
   subscribeClubOperationsConfig,
+  subscribeDailyCashClosures,
   subscribeLiveAccessLogs,
   subscribeLiveClassBookings,
   subscribeLiveMemberSelf,
@@ -80,6 +85,7 @@ import {
   updateLiveClubAnnouncement,
   updateLiveMemberReceptionSettings,
   upsertSignedInMemberProfile,
+  voidLiveAccountingTransaction,
   type LiveAccessLog,
   type LiveClassBookingDoc,
   type LiveCoachRoutineDoc,
@@ -143,6 +149,7 @@ import {
 } from './data/seedData';
 import { getMachineByCode } from './data/teljuCatalog';
 import type {
+  AccountingTransaction,
   ActiveExercise,
   ActivityPack,
   AppWorkspaceMode,
@@ -156,6 +163,7 @@ import type {
   ClubOperationsConfig,
   CoachRoutine,
   CompletedWorkout,
+  DailyCashClosure,
   DirectMessage,
   FeeStatus,
   GuestPass,
@@ -209,6 +217,16 @@ import {
   resolveStandaloneAppId,
   type StandaloneAppId,
 } from './utils/appIdentity';
+import {
+  buildNextReceiptNumber,
+  consumeGymAccessToroToken,
+  createSeedAccountingTransactions,
+  formatTimeHHmm,
+  getLocalDateIso,
+  getTierBasePriceEur,
+  mapTierToSaleCategory,
+  mergeOrAddGymAccessToroPack,
+} from './utils/accountingLogic';
 
 const DEFAULT_CLUB_OPERATIONS_CONFIG: ClubOperationsConfig = {
   configId: 'operations',
@@ -219,9 +237,7 @@ const DEFAULT_CLUB_OPERATIONS_CONFIG: ClubOperationsConfig = {
 };
 
 function getDefaultMonthlyFeeForTier(tier: MembershipTier): number {
-  if (tier === 'Socio Fundador') return 34.9;
-  if (tier === 'Socio Club') return 46.9;
-  return 0;
+  return getTierBasePriceEur(tier);
 }
 
 function getTodayIsoDate(d: Date = new Date()): string {
@@ -262,6 +278,9 @@ interface PersistedState {
   clubOperationsConfig: ClubOperationsConfig;
   staffEmployees: StaffEmployee[];
   staffTimeLogs: StaffTimeLog[];
+  accountingTransactions: AccountingTransaction[];
+  dailyCashClosures: DailyCashClosure[];
+  accountingEmailRecipients: string[];
 }
 
 function getInitialWorkspaceMode(): AppWorkspaceMode {
@@ -327,6 +346,9 @@ function loadInitialState(): PersistedState {
     clubOperationsConfig: DEFAULT_CLUB_OPERATIONS_CONFIG,
     staffEmployees: INITIAL_STAFF_EMPLOYEES,
     staffTimeLogs: INITIAL_STAFF_TIME_LOGS,
+    accountingTransactions: createSeedAccountingTransactions(),
+    dailyCashClosures: [],
+    accountingEmailRecipients: [OFFICIAL_GYM_EMAIL, BOOTSTRAPPED_OWNER_EMAIL],
   };
 
   try {
@@ -429,6 +451,17 @@ function loadInitialState(): PersistedState {
         Array.isArray(parsed.staffTimeLogs) && parsed.staffTimeLogs.length > 0
           ? parsed.staffTimeLogs
           : defaults.staffTimeLogs,
+      accountingTransactions:
+        Array.isArray(parsed.accountingTransactions) && parsed.accountingTransactions.length > 0
+          ? parsed.accountingTransactions
+          : defaults.accountingTransactions,
+      dailyCashClosures: Array.isArray(parsed.dailyCashClosures)
+        ? parsed.dailyCashClosures
+        : defaults.dailyCashClosures,
+      accountingEmailRecipients:
+        Array.isArray(parsed.accountingEmailRecipients) && parsed.accountingEmailRecipients.length > 0
+          ? parsed.accountingEmailRecipients
+          : defaults.accountingEmailRecipients,
     };
   } catch {
     return defaults;
@@ -482,6 +515,10 @@ export default function App() {
     null
   );
   const [liveStaffTimeLogs, setLiveStaffTimeLogs] = useState<StaffTimeLog[]>([]);
+  const [liveAccountingTransactions, setLiveAccountingTransactions] = useState<
+    AccountingTransaction[]
+  >([]);
+  const [liveDailyCashClosures, setLiveDailyCashClosures] = useState<DailyCashClosure[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<{
     tone: 'success' | 'warning' | 'info';
@@ -581,6 +618,15 @@ export default function App() {
           memberSuggestions: Array.isArray(incoming.memberSuggestions)
             ? incoming.memberSuggestions
             : prev.memberSuggestions,
+          accountingTransactions: Array.isArray(incoming.accountingTransactions)
+            ? incoming.accountingTransactions
+            : prev.accountingTransactions,
+          dailyCashClosures: Array.isArray(incoming.dailyCashClosures)
+            ? incoming.dailyCashClosures
+            : prev.dailyCashClosures,
+          accountingEmailRecipients: Array.isArray(incoming.accountingEmailRecipients)
+            ? incoming.accountingEmailRecipients
+            : prev.accountingEmailRecipients,
         }));
       } catch {
         // Ignore malformed external storage payloads
@@ -646,6 +692,8 @@ export default function App() {
         setLiveRoutines([]);
         setLiveMessages([]);
         setLiveAuthorizedStaff([]);
+        setLiveAccountingTransactions([]);
+        setLiveDailyCashClosures([]);
         return;
       }
       setAuthError(null);
@@ -932,6 +980,8 @@ export default function App() {
       );
       unsubs.push(subscribeAuthorizedStaff(setLiveAuthorizedStaff));
       unsubs.push(subscribeStaffTimeLogs(setLiveStaffTimeLogs));
+      unsubs.push(subscribeAccountingTransactions(setLiveAccountingTransactions));
+      unsubs.push(subscribeDailyCashClosures(setLiveDailyCashClosures));
     }
 
     return () => {
@@ -1090,6 +1140,24 @@ export default function App() {
     const liveIds = new Set(liveSuggestions.map((s) => s.id));
     return [...liveSuggestions, ...state.memberSuggestions.filter((s) => !liveIds.has(s.id))];
   }, [liveSuggestions, state.memberSuggestions]);
+
+  const mergedAccountingTransactions = useMemo<AccountingTransaction[]>(() => {
+    if (liveAccountingTransactions.length === 0) return state.accountingTransactions;
+    const liveIds = new Set(liveAccountingTransactions.map((tx) => tx.id));
+    const localOnly = state.accountingTransactions.filter((tx) => !liveIds.has(tx.id));
+    return [...liveAccountingTransactions, ...localOnly].sort(
+      (a, b) => b.createdAtMs - a.createdAtMs
+    );
+  }, [liveAccountingTransactions, state.accountingTransactions]);
+
+  const mergedDailyCashClosures = useMemo<DailyCashClosure[]>(() => {
+    if (liveDailyCashClosures.length === 0) return state.dailyCashClosures;
+    const liveIds = new Set(liveDailyCashClosures.map((c) => c.id));
+    const localOnly = state.dailyCashClosures.filter((c) => !liveIds.has(c.id));
+    return [...liveDailyCashClosures, ...localOnly].sort((a, b) =>
+      b.closedAtIso.localeCompare(a.closedAtIso)
+    );
+  }, [liveDailyCashClosures, state.dailyCashClosures]);
 
   // Unified list of authorized gym & coach Google accounts (Official Gym + Bootstrapped Owner + Firestore cloud + local fallback)
   const mergedAuthorizedStaff = useMemo<AuthorizedStaffRecord[]>(() => {
@@ -1713,6 +1781,157 @@ export default function App() {
     });
   };
 
+  const handleUpdateAccountingEmailRecipients = (next: string[]) => {
+    setState((prev) => ({
+      ...prev,
+      accountingEmailRecipients: next,
+    }));
+  };
+
+  const handleRecordAccountingSale = async (
+    tx: AccountingTransaction,
+    grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' }
+  ): Promise<{ savedToCloud: boolean }> => {
+    let savedToCloud = false;
+    const enrichedTx: AccountingTransaction = {
+      ...tx,
+      recordedByName:
+        authUser?.displayName || authUser?.email || tx.recordedByName || 'Dirección FitnessDreams',
+      createdAtMs: tx.createdAtMs || Date.now(),
+    };
+
+    if (authUser && isLiveAdmin) {
+      try {
+        await recordLiveAccountingTransaction({
+          tx: enrichedTx,
+          recordedByUid: authUser.uid,
+        });
+        savedToCloud = true;
+        setLiveAccountingTransactions((prev) => [
+          enrichedTx,
+          ...prev.filter((item) => item.id !== enrichedTx.id),
+        ]);
+      } catch {
+        savedToCloud = false;
+      }
+    }
+
+    setState((prev) => ({
+      ...prev,
+      accountingTransactions: [
+        enrichedTx,
+        ...prev.accountingTransactions.filter((item) => item.id !== enrichedTx.id),
+      ],
+    }));
+
+    if (grantGymPass) {
+      const memberRecord = [...liveMembers, ...localDemoMembers].find(
+        (m) => m.id === grantGymPass.memberId
+      );
+      const nextPacks = mergeOrAddGymAccessToroPack(
+        memberRecord?.activityPacks ?? [],
+        grantGymPass.passType
+      );
+      const nextTier: MembershipTier =
+        grantGymPass.passType === 'pase-dia' ? 'Pase 1 Día' : 'Pase 1 Semana';
+      await handleUpdateMemberReceptionSettings(grantGymPass.memberId, {
+        tier: nextTier,
+        activityPacks: nextPacks,
+      });
+    }
+
+    return { savedToCloud };
+  };
+
+  const handleVoidAccountingSale = async (txId: string, reason: string): Promise<void> => {
+    const cleanReason = reason.trim() || 'Anulada desde caja';
+    setState((prev) => ({
+      ...prev,
+      accountingTransactions: prev.accountingTransactions.map((tx) =>
+        tx.id === txId ? { ...tx, status: 'anulada', notes: cleanReason } : tx
+      ),
+    }));
+    setLiveAccountingTransactions((prev) =>
+      prev.map((tx) =>
+        tx.id === txId ? { ...tx, status: 'anulada', notes: cleanReason } : tx
+      )
+    );
+    if (authUser && isLiveAdmin) {
+      try {
+        await voidLiveAccountingTransaction(txId, cleanReason);
+      } catch {
+        // Keep local void status if transaction was local-only
+      }
+    }
+  };
+
+  const handleSaveDailyCashClosure = async (
+    closure: DailyCashClosure
+  ): Promise<{ savedToCloud: boolean }> => {
+    let savedToCloud = false;
+    const enriched: DailyCashClosure = {
+      ...closure,
+      closedByName:
+        authUser?.displayName || authUser?.email || closure.closedByName || 'Dirección FitnessDreams',
+    };
+    if (authUser && isLiveAdmin) {
+      try {
+        await saveLiveDailyCashClosure({
+          closure: enriched,
+          closedByUid: authUser.uid,
+        });
+        savedToCloud = true;
+        setLiveDailyCashClosures((prev) => [
+          enriched,
+          ...prev.filter((item) => item.id !== enriched.id),
+        ]);
+      } catch {
+        savedToCloud = false;
+      }
+    }
+    setState((prev) => ({
+      ...prev,
+      dailyCashClosures: [
+        enriched,
+        ...prev.dailyCashClosures.filter((item) => item.id !== enriched.id),
+      ],
+    }));
+    return { savedToCloud };
+  };
+
+  const handleMarkClosureEmailSent = async (
+    closureId: string,
+    recipients: string[],
+    sentAtIso: string
+  ): Promise<void> => {
+    setState((prev) => ({
+      ...prev,
+      dailyCashClosures: prev.dailyCashClosures.map((c) =>
+        c.id === closureId
+          ? { ...c, emailSent: true, emailSentAtIso: sentAtIso, emailRecipients: recipients }
+          : c
+      ),
+    }));
+    setLiveDailyCashClosures((prev) =>
+      prev.map((c) =>
+        c.id === closureId
+          ? { ...c, emailSent: true, emailSentAtIso: sentAtIso, emailRecipients: recipients }
+          : c
+      )
+    );
+    if (authUser && isLiveAdmin) {
+      try {
+        await markLiveClosureEmailSent({
+          closureId,
+          recipients,
+          sentAtIso,
+        });
+      } catch {
+        // Keep local emailSent flag if offline
+      }
+    }
+  };
+
   const handleRefreshLiveMembers = async (): Promise<{ count: number; error?: string }> => {
     if (!authUser) {
       return {
@@ -1790,6 +2009,54 @@ export default function App() {
       }
     };
 
+    const recordAutoAccountingSaleForAlta = (createdMember: LiveGymMember) => {
+      if (input.feeStatus !== 'al-dia') return;
+      const baseAmount =
+        typeof input.monthlyFee === 'number' && input.monthlyFee > 0
+          ? input.monthlyFee
+          : getDefaultMonthlyFeeForTier(input.tier);
+      const finalAmount =
+        typeof input.initialPaidAmountEur === 'number' && input.initialPaidAmountEur > 0
+          ? input.initialPaidAmountEur
+          : baseAmount;
+      if (finalAmount <= 0) return;
+
+      const now = new Date();
+      const dateIso = getLocalDateIso(now);
+      const discountPct = input.isFamilyOrCouple ? 10 : 0;
+      const packsCount = (input.activityPacks ?? []).filter(
+        (p) => p.discipline !== 'Acceso Sala'
+      ).length;
+      const conceptLabel =
+        packsCount > 0
+          ? `Alta ${input.tier} + ${packsCount} Bono(s) Toro`
+          : `Alta socio · ${input.tier}${input.isFamilyOrCouple ? ' (-10% Pareja/Familia)' : ''}`;
+
+      const autoTx: AccountingTransaction = {
+        id: `tx_alta_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        receiptNumber: buildNextReceiptNumber(dateIso, mergedAccountingTransactions),
+        dateIso,
+        timeLabel: formatTimeHHmm(now),
+        memberId: createdMember.id,
+        memberCode: createdMember.memberCode,
+        memberName: createdMember.name,
+        category: mapTierToSaleCategory(input.tier),
+        concept: conceptLabel,
+        paymentMethod: input.paymentMethod ?? 'tarjeta',
+        baseAmountEur: baseAmount > 0 ? baseAmount : finalAmount,
+        discountPct,
+        discountLabel: input.isFamilyOrCouple ? 'Pareja / Familia -10%' : undefined,
+        finalAmountEur: finalAmount,
+        status: 'cobrada',
+        source: 'alta',
+        recordedByName:
+          authUser?.displayName || authUser?.email || 'Dirección FitnessDreams',
+        notes: `Cobro automático al dar de alta socio #${String(assignedNumber).padStart(3, '0')}`,
+        createdAtMs: now.getTime(),
+      };
+      void handleRecordAccountingSale(autoTx);
+    };
+
     const effectiveAdmin = Boolean(
       authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
     );
@@ -1803,6 +2070,8 @@ export default function App() {
         await advanceCounter();
         // Optimistically prepend so Reception PC and Coach Javi show the new member immediately
         setLiveMembers((prev) => [created, ...prev.filter((m) => m.id !== created.id)]);
+        // Auto-sync Alta payment straight into Gestión accounting ledger
+        recordAutoAccountingSaleForAlta(created);
         // Verify full list from Firebase server in background
         void fetchAllLiveMembersFromServer()
           .then((serverMembers) => {
@@ -1823,6 +2092,12 @@ export default function App() {
       }
     }
     const localId = `local_pilot_${Date.now()}`;
+    const resolvedFee =
+      typeof input.initialPaidAmountEur === 'number' && input.initialPaidAmountEur > 0
+        ? input.initialPaidAmountEur
+        : typeof input.monthlyFee === 'number' && input.monthlyFee > 0
+          ? input.monthlyFee
+          : getDefaultMonthlyFeeForTier(input.tier);
     const created: LiveGymMember = {
       id: localId,
       uid: localId,
@@ -1833,7 +2108,7 @@ export default function App() {
       tier: input.tier,
       goal: 'Alta en recepción',
       feeStatus: input.feeStatus,
-      monthlyFee: getDefaultMonthlyFeeForTier(input.tier),
+      monthlyFee: resolvedFee,
       billingDay: input.billingDay ?? 5,
       loyaltyPoints: 0,
       activityPacks: input.activityPacks ?? [],
@@ -1855,6 +2130,7 @@ export default function App() {
         nextMemberNumber: assignedNumber + 1,
       },
     }));
+    recordAutoAccountingSaleForAlta(created);
     return { savedToCloud: false, member: created };
   };
 
@@ -2134,11 +2410,13 @@ export default function App() {
       const nextSlot = nextDays.findIndex((d) => !d);
       if (nextSlot !== -1) nextDays[nextSlot] = true;
       const incremented = incrementConstancyCounters(prev.profile);
+      const toroAccessRes = consumeGymAccessToroToken(prev.profile.activityPacks);
 
       return {
         ...prev,
         profile: {
           ...incremented,
+          activityPacks: toroAccessRes.consumed ? toroAccessRes.updated : prev.profile.activityPacks,
           checkedInToday: true,
           lastCheckInTime: formatted,
           streakDays: prev.profile.streakDays + 1,
@@ -3255,11 +3533,11 @@ export default function App() {
             )}
           </div>
 
-          {/* Zone 2: 5 concise single-line nav links (desktop, App Socio ONLY) */}
+          {/* Zone 2: 5 concise single-line nav links (desktop >= 1024px, App Socio ONLY) */}
           {workspaceMode === 'socio' && (
             <nav
               aria-label="Navegación principal"
-              className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium"
+              className="hidden lg:flex items-center gap-5 xl:gap-7 text-sm font-medium shrink-0"
             >
               {NAV_ITEMS.map((item) => {
                 const isActive = activeTab === item.id;
@@ -3490,7 +3768,7 @@ export default function App() {
       )}
 
       {/* Main Content Container */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-24 md:pb-12 space-y-6">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-24 lg:pb-12 space-y-6">
         {/* Clean 1-tap notification activation for App Socio ONLY when browser permission isn't granted yet */}
         {workspaceMode === 'socio' &&
           notificationPermission !== 'granted' &&
@@ -3709,6 +3987,14 @@ export default function App() {
             onUpdateAnnouncement={handleUpdateAnnouncement}
             onDeleteAnnouncement={handleDeleteAnnouncement}
             onReplySuggestion={handleReplySuggestion}
+            accountingTransactions={mergedAccountingTransactions}
+            dailyCashClosures={mergedDailyCashClosures}
+            accountingEmailRecipients={state.accountingEmailRecipients}
+            onUpdateAccountingEmailRecipients={handleUpdateAccountingEmailRecipients}
+            onRecordAccountingSale={handleRecordAccountingSale}
+            onVoidAccountingSale={handleVoidAccountingSale}
+            onSaveDailyCashClosure={handleSaveDailyCashClosure}
+            onMarkClosureEmailSent={handleMarkClosureEmailSent}
           />
         ) : (
           <>
@@ -3806,18 +4092,18 @@ export default function App() {
       </main>
 
       {/* Quiet Desktop Footer */}
-      <footer className="hidden md:block border-t border-white/8 py-6">
+      <footer className="hidden lg:block border-t border-white/8 py-6">
         <div className="max-w-7xl mx-auto px-6 flex items-center justify-between text-xs text-slate-500">
           <span>FitnessDreams Benidorm · Work Your Dreams · Fuerza de voluntad y constancia</span>
           <span>Equipamiento oficial Telju Fitness · Sala Multifunción · Fit Café Disco 20 kg</span>
         </div>
       </footer>
 
-      {/* Mobile Ergonomic Bottom Navigation Bar (only on App Socio) */}
+      {/* Mobile & Tablet Ergonomic Bottom Navigation Bar (only on App Socio) */}
       {workspaceMode === 'socio' && (
         <nav
           aria-label="Navegación móvil"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#06080D]/95 backdrop-blur-md border-t border-[#00A8FF]/25"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#06080D]/95 backdrop-blur-md border-t border-[#00A8FF]/25"
         >
           <div className="grid grid-cols-5 h-full">
             {NAV_ITEMS.map((item) => {

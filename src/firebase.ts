@@ -20,10 +20,13 @@ import {
 export { BOOTSTRAPPED_ADMIN_EMAILS, BOOTSTRAPPED_OWNER_EMAIL, OFFICIAL_GYM_EMAIL };
 
 const app = initializeApp(firebaseConfig);
+const configuredDatabaseId = (
+  firebaseConfig as { firestoreDatabaseId?: string }
+).firestoreDatabaseId;
 export const db = initializeFirestore(
   app,
   { experimentalAutoDetectLongPolling: true },
-  firebaseConfig.firestoreDatabaseId
+  configuredDatabaseId || '(default)'
 );
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();

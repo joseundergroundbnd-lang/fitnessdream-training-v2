@@ -9,34 +9,58 @@ import type {
 } from '../types/gym';
 
 export interface MembershipPlanOption {
-  tier: 'Normal' | 'Premium' | 'Solo Bonos';
+  tier: 'Normal' | 'Trimestral' | 'Pase 1 Día' | 'Pase 1 Semana' | 'Premium' | 'Solo Bonos';
   label: string;
   priceLabel: string;
   defaultMonthlyFee: number;
   summary: string;
+  grantsToroMancuernasTokens?: number;
 }
 
 export const MEMBERSHIP_PLAN_CATALOG: MembershipPlanOption[] = [
   {
     tier: 'Normal',
-    label: 'Membresía Normal',
-    priceLabel: 'Precio por definir',
-    defaultMonthlyFee: 0,
-    summary: 'Acceso libre a sala de musculación Telju, zona cardio y vestuarios.',
+    label: 'Cuota Mensual',
+    priceLabel: '44,00 € / mes',
+    defaultMonthlyFee: 44,
+    summary: 'Acceso libre sala Telju, cardio y vestuarios (-10% Pareja/Familia).',
+  },
+  {
+    tier: 'Trimestral',
+    label: 'Cuota Trimestral',
+    priceLabel: '115,00 € / 3 meses',
+    defaultMonthlyFee: 115,
+    summary: '3 meses completos con ahorro directo (-10% Pareja/Familia).',
+  },
+  {
+    tier: 'Pase 1 Día',
+    label: 'Pase 1 Día · Toro Mancuernas',
+    priceLabel: '10,00 € · 1 acceso',
+    defaultMonthlyFee: 10,
+    summary: '1 ficha Toro con Mancuernas · se descuenta al pasar por el torno QR.',
+    grantsToroMancuernasTokens: 1,
+  },
+  {
+    tier: 'Pase 1 Semana',
+    label: 'Pase 1 Semana · Toro Mancuernas',
+    priceLabel: '25,00 € · 7 accesos',
+    defaultMonthlyFee: 25,
+    summary: '7 fichas Toro con Mancuernas · descuenta 1 ficha cada día que entra.',
+    grantsToroMancuernasTokens: 7,
   },
   {
     tier: 'Premium',
     label: 'Membresía Premium',
     priceLabel: 'Precio por definir',
-    defaultMonthlyFee: 0,
+    defaultMonthlyFee: 44,
     summary: 'Acceso total al gym + 3 clases dirigidas a elegir a la semana.',
   },
   {
     tier: 'Solo Bonos',
     label: 'Solo Bonos Toro',
-    priceLabel: 'Precio por definir',
+    priceLabel: 'Pago por bono',
     defaultMonthlyFee: 0,
-    summary: 'Sin cuota mensual fija · acceso mediante bonos de clases Toro.',
+    summary: 'Sin cuota fija · acceso mediante bonos de clases Toro.',
   },
 ];
 
@@ -145,7 +169,29 @@ export function formatMembershipDisplay(tier: MembershipTier, monthlyFee: number
   priceText: string;
   includesClassesLabel: string;
 } {
-  const priceText = monthlyFee > 0 ? `${monthlyFee.toFixed(2).replace('.', ',')} €/mes` : 'Precio por definir';
+  const formattedEuro = `${monthlyFee.toFixed(2).replace('.', ',')} €`;
+  const priceText = monthlyFee > 0 ? `${formattedEuro}/mes` : 'Precio por definir';
+  if (tier === 'Trimestral') {
+    return {
+      planLabel: 'Cuota Trimestral',
+      priceText: monthlyFee > 0 ? `${formattedEuro} / trimestre` : '115,00 € / trimestre',
+      includesClassesLabel: '3 meses acceso completo sala Telju y cardio',
+    };
+  }
+  if (tier === 'Pase 1 Día') {
+    return {
+      planLabel: 'Pase 1 Día',
+      priceText: monthlyFee > 0 ? formattedEuro : '10,00 €',
+      includesClassesLabel: '1 ficha Toro con Mancuernas (descuenta al entrar)',
+    };
+  }
+  if (tier === 'Pase 1 Semana') {
+    return {
+      planLabel: 'Pase 1 Semana',
+      priceText: monthlyFee > 0 ? formattedEuro : '25,00 €',
+      includesClassesLabel: '7 fichas Toro con Mancuernas (1 por entrada)',
+    };
+  }
   if (tier === 'Premium') {
     return {
       planLabel: 'Membresía Premium',
@@ -162,8 +208,8 @@ export function formatMembershipDisplay(tier: MembershipTier, monthlyFee: number
   }
   if (tier === 'Normal') {
     return {
-      planLabel: 'Membresía Normal',
-      priceText,
+      planLabel: 'Cuota Mensual',
+      priceText: monthlyFee > 0 ? priceText : '44,00 €/mes',
       includesClassesLabel: 'Acceso sala Telju y zona cardio',
     };
   }

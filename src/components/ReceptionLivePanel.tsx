@@ -34,9 +34,16 @@ import type {
   GymClassSession,
   MembershipTier,
   OnDutyCoachId,
+  PaymentMethod,
 } from '../types/gym';
 import { buildTurnstileScannerUrl, resolveDirectPublicUrl } from '../utils/pwaUtils';
 import { buildMemberQrPayload } from '../utils/qrPass';
+import {
+  buildGymAccessToroPack,
+  formatEur,
+  getTierBasePriceEur,
+  roundEur,
+} from '../utils/accountingLogic';
 import {
   buildClubOperationalAlerts,
   buildToroActivityPack,
@@ -61,11 +68,15 @@ export interface WalkInMemberCreateInput {
   phone: string;
   email?: string;
   tier: MembershipTier;
+  monthlyFee?: number;
   feeStatus: FeeStatus;
   billingDay?: number;
   assignedCoach: string;
   activityPacks?: ActivityPack[];
   memberNumber?: number;
+  paymentMethod?: PaymentMethod;
+  isFamilyOrCouple?: boolean;
+  initialPaidAmountEur?: number;
 }
 
 interface ReceptionLivePanelProps {
@@ -124,9 +135,13 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   const [alias, setAlias] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [selectedTier, setSelectedTier] = useState<'Normal' | 'Premium' | 'Solo Bonos'>('Premium');
+  const [selectedTier, setSelectedTier] = useState<
+    'Normal' | 'Trimestral' | 'Pase 1 Día' | 'Pase 1 Semana' | 'Premium' | 'Solo Bonos'
+  >('Normal');
   const [billingDay, setBillingDay] = useState<number>(5);
   const [feeStatus, setFeeStatus] = useState<FeeStatus>('al-dia');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('tarjeta');
+  const [isFamilyOrCouple, setIsFamilyOrCouple] = useState<boolean>(false);
   const [selectedPacks, setSelectedPacks] = useState<
     Record<ClassDiscipline, { enabled: boolean; count: number }>
   >({
@@ -134,6 +149,12 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
     Boxeo: { enabled: false, count: 8 },
     'Jumping Fitness': { enabled: false, count: 8 },
   });
+
+  const altaBasePriceEur = useMemo(() => getTierBasePriceEur(selectedTier), [selectedTier]);
+  const altaFinalPriceEur = useMemo(() => {
+    if (altaBasePriceEur <= 0) return 0;
+    return isFamilyOrCouple ? roundEur(altaBasePriceEur * 0.9) : altaBasePriceEur;
+  }, [altaBasePriceEur, isFamilyOrCouple]);
 
   const [creating, setCreating] = useState(false);
   const [formNotice, setFormNotice] = useState<{
@@ -228,6 +249,12 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       .filter(([, cfg]) => cfg.enabled)
       .map(([discipline, cfg]) => buildToroActivityPack(discipline, cfg.count));
 
+    if (selectedTier === 'Pase 1 Día') {
+      activePacks.unshift(buildGymAccessToroPack('pase-dia'));
+    } else if (selectedTier === 'Pase 1 Semana') {
+      activePacks.unshift(buildGymAccessToroPack('pase-semana'));
+    }
+
     const assignedCoachName =
       clubOperationsConfig.onDutyCoachId === 'coach-joel' ? 'Joel' : 'Javi Busta';
 
@@ -240,23 +267,34 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
         phone: phone.trim() || '600 000 000',
         email: email.trim() || undefined,
         tier: selectedTier,
+        monthlyFee: altaFinalPriceEur,
         feeStatus,
         billingDay,
         assignedCoach: assignedCoachName,
         activityPacks: activePacks,
         memberNumber: nextMemberNumber,
+        paymentMethod,
+        isFamilyOrCouple,
+        initialPaidAmountEur: feeStatus === 'al-dia' ? altaFinalPriceEur : 0,
       });
+
+      const paymentSummary =
+        feeStatus === 'al-dia' && altaFinalPriceEur > 0
+          ? ` · Cobro ${formatEur(altaFinalPriceEur)} (${
+              paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'
+            }) enviado a Gestión`
+          : '';
 
       setFormNotice({
         tone: result.savedToCloud ? 'ok' : 'warn',
         text: result.savedToCloud
           ? `Alta completada: ${fullName} · Nº Socio ${result.member.memberCode} (${formatMembershipDisplay(
               selectedTier,
-              0
+              altaFinalPriceEur
             ).planLabel}${
               activePacks.length > 0 ? ` + ${activePacks.length} bono(s) Toro` : ''
-            }). Sincronizado en la nube con Coaches y Torno QR.`
-          : `Alta guardada localmente: ${fullName} · Nº Socio ${result.member.memberCode}. Conecta Google arriba para sincronizarlo en la nube.`,
+            })${paymentSummary}. Sincronizado con Gestión, Coaches y Torno QR.`
+          : `Alta guardada localmente: ${fullName} · Nº Socio ${result.member.memberCode}${paymentSummary}.`,
         createdMember: result.member,
       });
 
@@ -624,13 +662,24 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
               </label>
             </div>
 
-            {/* Membresía Selector (Normal / Premium / Solo Bonos) */}
+            {/* Membresía Selector (Mensual 44€ / Trimestral 115€ / 1 Día 10€ / 1 Semana 25€ / Premium / Solo Bonos) */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                  Tipo de Membresía
+                  Tarifa / Membresía (se sincroniza con Gestión)
                 </span>
-                <span className="text-[11px] text-slate-400">Precios pendientes de definir</span>
+                <button
+                  type="button"
+                  aria-pressed={isFamilyOrCouple}
+                  onClick={() => setIsFamilyOrCouple((v) => !v)}
+                  className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                    isFamilyOrCouple
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                      : 'bg-[#06080D] border-white/15 text-slate-300'
+                  }`}
+                >
+                  {isFamilyOrCouple ? '✓ Pareja / Familia -10%' : 'Aplicar -10% Pareja/Familia'}
+                </button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -740,41 +789,79 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
               </div>
             </div>
 
-            {/* Cobro + Estado + Submit */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <select
-                  value={billingDay}
-                  onChange={(e) => setBillingDay(Number(e.target.value))}
-                  aria-label="Día de cobro mensual"
-                  className="min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
-                >
-                  {[1, 5, 10, 15, 20, 25].map((d) => (
-                    <option key={d} value={d}>
-                      Cobro día {d}
-                    </option>
-                  ))}
-                </select>
+            {/* Cobro (Metálico / Tarjeta) + Estado + Submit */}
+            <div className="space-y-3 pt-2 border-t border-white/10">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    aria-pressed={paymentMethod === 'efectivo'}
+                    onClick={() => setPaymentMethod('efectivo')}
+                    className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                      paymentMethod === 'efectivo'
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                        : 'bg-[#06080D] border-white/15 text-slate-300'
+                    }`}
+                  >
+                    Cobro Metálico
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={paymentMethod === 'tarjeta'}
+                    onClick={() => setPaymentMethod('tarjeta')}
+                    className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                      paymentMethod === 'tarjeta'
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                        : 'bg-[#06080D] border-white/15 text-slate-300'
+                    }`}
+                  >
+                    Cobro Tarjeta
+                  </button>
+                </div>
 
-                <select
-                  value={feeStatus}
-                  onChange={(e) => setFeeStatus(e.target.value as FeeStatus)}
-                  aria-label="Estado inicial de cuota"
-                  className="min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
-                >
-                  <option value="al-dia">Cuota al día (Acceso OK)</option>
-                  <option value="pendiente">Cuota pendiente (Bloqueado)</option>
-                </select>
+                <span className="text-xs font-mono font-bold tabular-nums text-amber-300">
+                  Importe alta: {formatEur(altaFinalPriceEur)}
+                  {isFamilyOrCouple && altaBasePriceEur > 0 ? ' (-10%)' : ''}
+                </span>
               </div>
 
-              <button
-                type="submit"
-                disabled={creating}
-                className="min-h-[46px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#04070D] text-sm font-black flex items-center gap-2 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                {creating ? 'Registrando alta...' : `Dar de Alta (${nextMemberCode})`}
-              </button>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <select
+                    value={billingDay}
+                    onChange={(e) => setBillingDay(Number(e.target.value))}
+                    aria-label="Día de cobro mensual"
+                    className="min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
+                  >
+                    {[1, 5, 10, 15, 20, 25].map((d) => (
+                      <option key={d} value={d}>
+                        Cobro día {d}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={feeStatus}
+                    onChange={(e) => setFeeStatus(e.target.value as FeeStatus)}
+                    aria-label="Estado inicial de cuota"
+                    className="min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+                  >
+                    <option value="al-dia">Cuota al día (Registra cobro en Gestión)</option>
+                    <option value="pendiente">Cuota pendiente (Sin cobro aún)</option>
+                  </select>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="min-h-[46px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#04070D] text-sm font-black flex items-center gap-2 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  {creating
+                    ? 'Registrando alta...'
+                    : `Dar de Alta (${nextMemberCode}${altaFinalPriceEur > 0 && feeStatus === 'al-dia' ? ` · ${formatEur(altaFinalPriceEur)}` : ''})`}
+                </button>
+              </div>
             </div>
 
             {formNotice && (

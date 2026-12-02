@@ -164,6 +164,8 @@ export interface CoachRoutine {
 
 export type ClassDiscipline = 'Jiu-Jitsu' | 'Boxeo' | 'Jumping Fitness';
 
+export type ActivityPackDiscipline = ClassDiscipline | 'Acceso Sala';
+
 export interface GymClassSession {
   id: string;
   discipline: ClassDiscipline;
@@ -251,7 +253,7 @@ export type FeeStatus = 'al-dia' | 'pendiente';
 export type ConstancyPeriod = 'semanal' | 'mensual' | 'anual';
 
 export interface ActivityPack {
-  discipline: ClassDiscipline;
+  discipline: ActivityPackDiscipline;
   packName: string;
   totalClasses: number;
   usedClasses: number;
@@ -294,6 +296,9 @@ export interface ClassCancellationRecord {
 
 export type MembershipTier =
   | 'Normal'
+  | 'Trimestral'
+  | 'Pase 1 Día'
+  | 'Pase 1 Semana'
   | 'Premium'
   | 'Solo Bonos'
   | 'Socio Fundador'
@@ -553,6 +558,79 @@ export interface MemberSuggestion {
   repliedByName?: string;
   repliedAtLabel?: string;
   createdAtLabel: string;
+}
+
+// ---------------------------------------------------------------------------
+// Contabilidad, TPV y Cierre de Caja Z (App Dirección -> Gestión)
+// ---------------------------------------------------------------------------
+
+export type PaymentMethod = 'efectivo' | 'tarjeta';
+
+export type AccountingSaleCategory =
+  | 'mensualidad'
+  | 'trimestral'
+  | 'pase-dia'
+  | 'pase-semana'
+  | 'bono-toro'
+  | 'fit-cafe-tienda'
+  | 'otro';
+
+export interface AccountingTransaction {
+  id: string;
+  receiptNumber: string;
+  dateIso: string; // YYYY-MM-DD
+  timeLabel: string; // HH:mm
+  memberId?: string;
+  memberCode?: string;
+  memberName: string;
+  concept: string;
+  category: AccountingSaleCategory;
+  paymentMethod: PaymentMethod;
+  baseAmountEur: number;
+  discountPct: number;
+  discountLabel?: string;
+  finalAmountEur: number;
+  status: 'cobrada' | 'anulada';
+  source: 'alta' | 'renovacion' | 'bono' | 'tpv';
+  recordedByName: string;
+  notes?: string;
+  createdAtMs: number;
+}
+
+export interface CashDenominationCounts {
+  d50: number;
+  d20: number;
+  d10: number;
+  d5: number;
+  d2: number;
+  d1: number;
+  d050: number;
+  d020: number;
+  d010: number;
+}
+
+export interface DailyCashClosure {
+  id: string;
+  closureNumber: string; // Z-YYYYMMDD-01
+  dateIso: string; // YYYY-MM-DD
+  closedAtLabel: string; // HH:mm
+  closedAtIso: string;
+  closedByName: string;
+  fixedFloatEur: number; // Always 200 € kept in drawer
+  cashSalesEur: number;
+  cardSalesEur: number;
+  totalSalesEur: number; // Z = cash + card
+  cashCount: number;
+  cardCount: number;
+  expectedDrawerCashEur: number; // 200 + cashSales
+  countedDrawerCashEur: number; // Physical count
+  varianceEur: number; // counted - expected
+  cashToWithdrawEur: number; // max(0, counted - 200)
+  paidMembersSummary: string[];
+  emailRecipients: string[];
+  emailSent: boolean;
+  emailSentAtIso?: string;
+  notes?: string;
 }
 
 

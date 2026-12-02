@@ -138,10 +138,10 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('alias' in data) || (data.alias is string && data.alias.size() <= 40))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 120000))
-        && data.tier in ['Normal', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club']
+        && data.tier in ['Normal', 'Trimestral', 'Pase 1 Día', 'Pase 1 Semana', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club']
         && data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 120
         && data.feeStatus in ['al-dia', 'pendiente']
-        && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 500
+        && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 2000
         && (!('billingDay' in data) || (data.billingDay is number && data.billingDay >= 1 && data.billingDay <= 28))
         && (!('loyaltyPoints' in data) || (data.loyaltyPoints is number && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000))
         && (!('activityPacks' in data) || (
@@ -149,7 +149,7 @@ service cloud.firestore {
           && data.activityPacks.size() <= 6
           && (data.activityPacks.size() == 0 || (
             data.activityPacks[0] is map
-            && data.activityPacks[0].discipline in ['Jiu-Jitsu', 'Boxeo', 'Jumping Fitness']
+            && data.activityPacks[0].discipline in ['Jiu-Jitsu', 'Boxeo', 'Jumping Fitness', 'Acceso Sala']
             && data.activityPacks[0].packName is string
             && data.activityPacks[0].packName.size() <= 80
             && data.activityPacks[0].totalClasses is number
@@ -654,6 +654,154 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAccountingTransaction(data) {
+      return data.keys().hasAll([
+          'txId',
+          'receiptNumber',
+          'dateIso',
+          'timeLabel',
+          'memberName',
+          'concept',
+          'category',
+          'paymentMethod',
+          'baseAmountEur',
+          'discountPct',
+          'finalAmountEur',
+          'status',
+          'source',
+          'recordedByUid',
+          'recordedByName',
+          'createdAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'txId',
+          'receiptNumber',
+          'dateIso',
+          'timeLabel',
+          'memberId',
+          'memberCode',
+          'memberName',
+          'concept',
+          'category',
+          'paymentMethod',
+          'baseAmountEur',
+          'discountPct',
+          'discountLabel',
+          'finalAmountEur',
+          'status',
+          'source',
+          'recordedByUid',
+          'recordedByName',
+          'notes',
+          'createdAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.txId)
+        && data.receiptNumber is string && data.receiptNumber.size() >= 3 && data.receiptNumber.size() <= 40
+        && data.dateIso is string && data.dateIso.size() >= 8 && data.dateIso.size() <= 16
+        && data.timeLabel is string && data.timeLabel.size() >= 3 && data.timeLabel.size() <= 16
+        && (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 128))
+        && (!('memberCode' in data) || (data.memberCode is string && data.memberCode.size() <= 32))
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120
+        && data.concept is string && data.concept.size() >= 1 && data.concept.size() <= 160
+        && data.category in ['mensualidad', 'trimestral', 'pase-dia', 'pase-semana', 'bono-toro', 'fit-cafe-tienda', 'otro']
+        && data.paymentMethod in ['efectivo', 'tarjeta']
+        && data.baseAmountEur is number && data.baseAmountEur >= 0 && data.baseAmountEur <= 50000
+        && data.discountPct is number && data.discountPct >= 0 && data.discountPct <= 100
+        && (!('discountLabel' in data) || (data.discountLabel is string && data.discountLabel.size() <= 80))
+        && data.finalAmountEur is number && data.finalAmountEur >= 0 && data.finalAmountEur <= 50000
+        && data.status in ['cobrada', 'anulada']
+        && data.source in ['alta', 'renovacion', 'bono', 'tpv']
+        && isValidId(data.recordedByUid)
+        && data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 80
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdAtMs is number && data.createdAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyCashClosure(data) {
+      return data.keys().hasAll([
+          'closureId',
+          'closureNumber',
+          'dateIso',
+          'closedAtLabel',
+          'closedAtIso',
+          'closedByUid',
+          'closedByName',
+          'fixedFloatEur',
+          'cashSalesEur',
+          'cardSalesEur',
+          'totalSalesEur',
+          'cashCount',
+          'cardCount',
+          'expectedDrawerCashEur',
+          'countedDrawerCashEur',
+          'varianceEur',
+          'cashToWithdrawEur',
+          'paidMembersSummary',
+          'emailRecipients',
+          'emailSent',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'closureId',
+          'closureNumber',
+          'dateIso',
+          'closedAtLabel',
+          'closedAtIso',
+          'closedByUid',
+          'closedByName',
+          'fixedFloatEur',
+          'cashSalesEur',
+          'cardSalesEur',
+          'totalSalesEur',
+          'cashCount',
+          'cardCount',
+          'expectedDrawerCashEur',
+          'countedDrawerCashEur',
+          'varianceEur',
+          'cashToWithdrawEur',
+          'paidMembersSummary',
+          'emailRecipients',
+          'emailSent',
+          'emailSentAtIso',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.closureId)
+        && data.closureNumber is string && data.closureNumber.size() >= 4 && data.closureNumber.size() <= 40
+        && data.dateIso is string && data.dateIso.size() >= 8 && data.dateIso.size() <= 16
+        && data.closedAtLabel is string && data.closedAtLabel.size() >= 3 && data.closedAtLabel.size() <= 16
+        && data.closedAtIso is string && data.closedAtIso.size() >= 10 && data.closedAtIso.size() <= 40
+        && isValidId(data.closedByUid)
+        && data.closedByName is string && data.closedByName.size() >= 1 && data.closedByName.size() <= 80
+        && data.fixedFloatEur is number && data.fixedFloatEur >= 0 && data.fixedFloatEur <= 10000
+        && data.cashSalesEur is number && data.cashSalesEur >= 0 && data.cashSalesEur <= 500000
+        && data.cardSalesEur is number && data.cardSalesEur >= 0 && data.cardSalesEur <= 500000
+        && data.totalSalesEur is number && data.totalSalesEur >= 0 && data.totalSalesEur <= 1000000
+        && data.cashCount is number && data.cashCount >= 0 && data.cashCount <= 5000
+        && data.cardCount is number && data.cardCount >= 0 && data.cardCount <= 5000
+        && data.expectedDrawerCashEur is number && data.expectedDrawerCashEur >= 0 && data.expectedDrawerCashEur <= 500000
+        && data.countedDrawerCashEur is number && data.countedDrawerCashEur >= 0 && data.countedDrawerCashEur <= 500000
+        && data.varianceEur is number && data.varianceEur >= -100000 && data.varianceEur <= 100000
+        && data.cashToWithdrawEur is number && data.cashToWithdrawEur >= 0 && data.cashToWithdrawEur <= 500000
+        && data.paidMembersSummary is list && data.paidMembersSummary.size() <= 200
+        && (data.paidMembersSummary.size() == 0 || (data.paidMembersSummary[0] is string && data.paidMembersSummary[0].size() <= 240))
+        && data.emailRecipients is list && data.emailRecipients.size() <= 15
+        && (data.emailRecipients.size() == 0 || (data.emailRecipients[0] is string && data.emailRecipients[0].size() <= 160))
+        && data.emailSent is bool
+        && (!('emailSentAtIso' in data) || (data.emailSentAtIso is string && data.emailSentAtIso.size() <= 40))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // 1. Authorized Staff & Scanner Operators (/admins/{adminUid})
     // ---------------------------------------------------------
@@ -1097,6 +1245,65 @@ service cloud.firestore {
           'recordedByUid',
           'updatedAt'
         ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 12. POS / TPV Accounting Transactions (/accountingTransactions/{txId})
+    // ---------------------------------------------------------
+    match /accountingTransactions/{txId} {
+      allow get: if isValidId(txId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(txId)
+        && isVerified()
+        && isValidAccountingTransaction(incoming())
+        && incoming().txId == txId
+        && incoming().recordedByUid == request.auth.uid
+        && incoming().status == 'cobrada'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(txId)
+        && isVerified()
+        && isValidAccountingTransaction(incoming())
+        && incoming().txId == existing().txId
+        && incoming().receiptNumber == existing().receiptNumber
+        && incoming().dateIso == existing().dateIso
+        && incoming().finalAmountEur == existing().finalAmountEur
+        && incoming().recordedByUid == existing().recordedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 13. Daily Z Cash Register Closures (/dailyCashClosures/{closureId})
+    // ---------------------------------------------------------
+    match /dailyCashClosures/{closureId} {
+      allow get: if isValidId(closureId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(closureId)
+        && isVerified()
+        && isValidDailyCashClosure(incoming())
+        && incoming().closureId == closureId
+        && incoming().closedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(closureId)
+        && isVerified()
+        && isValidDailyCashClosure(incoming())
+        && incoming().closureId == existing().closureId
+        && incoming().closureNumber == existing().closureNumber
+        && incoming().dateIso == existing().dateIso
+        && incoming().totalSalesEur == existing().totalSalesEur
+        && incoming().closedByUid == existing().closedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['emailRecipients', 'emailSent', 'emailSentAtIso', 'notes', 'updatedAt'])
         && isAdmin();
       allow delete: if false;
     }

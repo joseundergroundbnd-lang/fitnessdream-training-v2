@@ -1,0 +1,849 @@
+import type {
+  AccountingSaleCategory,
+  AccountingTransaction,
+  ActivityPack,
+  CashDenominationCounts,
+  DailyCashClosure,
+  MembershipTier,
+  PaymentMethod,
+} from '../types/gym';
+
+export const FIXED_CASH_FLOAT_EUR = 200;
+export const MEMBERSHIP_PRICE_MONTHLY_EUR = 44;
+export const MEMBERSHIP_PRICE_QUARTERLY_EUR = 115;
+export const DAY_PASS_PRICE_EUR = 10;
+export const WEEK_PASS_PRICE_EUR = 25;
+export const FAMILY_COUPLE_DISCOUNT_PCT = 10;
+
+export const TORO_MANCUERNAS_AVATAR_URL =
+  '/src/assets/images/toro_avatar_mancuernas_1796163008018.jpg';
+
+export type CalculatorPlanId = 'mensual' | 'trimestral' | 'pase-dia' | 'pase-semana';
+
+export interface CalculatorPlanSpec {
+  id: CalculatorPlanId;
+  tier: MembershipTier;
+  category: AccountingSaleCategory;
+  label: string;
+  shortLabel: string;
+  basePriceEur: number;
+  detail: string;
+  toroMancuernasTokens: number;
+}
+
+export const OFFICIAL_GYM_TARIFFS: CalculatorPlanSpec[] = [
+  {
+    id: 'mensual',
+    tier: 'Normal',
+    category: 'mensualidad',
+    label: 'Cuota Mensual',
+    shortLabel: 'Mensual',
+    basePriceEur: MEMBERSHIP_PRICE_MONTHLY_EUR,
+    detail: 'Acceso completo mensual · Sala Telju y Cardio',
+    toroMancuernasTokens: 0,
+  },
+  {
+    id: 'trimestral',
+    tier: 'Trimestral',
+    category: 'trimestral',
+    label: 'Cuota Trimestral',
+    shortLabel: 'Trimestral (3 meses)',
+    basePriceEur: MEMBERSHIP_PRICE_QUARTERLY_EUR,
+    detail: '3 meses completos (ahorro frente a mensual)',
+    toroMancuernasTokens: 0,
+  },
+  {
+    id: 'pase-dia',
+    tier: 'Pase 1 Día',
+    category: 'pase-dia',
+    label: 'Pase 1 Día',
+    shortLabel: '1 Día (1 Toro)',
+    basePriceEur: DAY_PASS_PRICE_EUR,
+    detail: '1 acceso Toro con Mancuernas (se descuenta al entrar)',
+    toroMancuernasTokens: 1,
+  },
+  {
+    id: 'pase-semana',
+    tier: 'Pase 1 Semana',
+    category: 'pase-semana',
+    label: 'Pase 1 Semana',
+    shortLabel: '1 Semana (7 Toros)',
+    basePriceEur: WEEK_PASS_PRICE_EUR,
+    detail: '7 accesos Toro con Mancuernas (1 token por entrada)',
+    toroMancuernasTokens: 7,
+  },
+];
+
+export function roundEur(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+export function formatEur(amount: number): string {
+  const safe = roundEur(amount);
+  const sign = safe < 0 ? '-' : '';
+  const abs = Math.abs(safe).toFixed(2).replace('.', ',');
+  return `${sign}${abs} €`;
+}
+
+export function getLocalDateIso(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function formatTimeHHmm(date: Date = new Date()): string {
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
+export function buildGymAccessToroPack(passType: 'pase-dia' | 'pase-semana'): ActivityPack {
+  if (passType === 'pase-semana') {
+    return {
+      discipline: 'Acceso Sala',
+      packName: 'Bono Toro con Mancuernas (1 Semana · 7 accesos)',
+      totalClasses: 7,
+      usedClasses: 0,
+      avatarUrl: TORO_MANCUERNAS_AVATAR_URL,
+    };
+  }
+  return {
+    discipline: 'Acceso Sala',
+    packName: 'Bono Toro con Mancuernas (1 Día · 1 acceso)',
+    totalClasses: 1,
+    usedClasses: 0,
+    avatarUrl: TORO_MANCUERNAS_AVATAR_URL,
+  };
+}
+
+export function mergeOrAddGymAccessToroPack(
+  existingPacks: ActivityPack[],
+  passType: 'pase-dia' | 'pase-semana'
+): ActivityPack[] {
+  const granted = buildGymAccessToroPack(passType);
+  const idx = existingPacks.findIndex((p) => p.discipline === 'Acceso Sala');
+  if (idx < 0) {
+    return [...existingPacks, granted];
+  }
+  const current = existingPacks[idx];
+  const remaining = Math.max(0, current.totalClasses - current.usedClasses);
+  const nextTotal = Math.min(50, remaining + granted.totalClasses);
+  const nextPack: ActivityPack = {
+    discipline: 'Acceso Sala',
+    packName: `Bono Toro con Mancuernas (${nextTotal} ${nextTotal === 1 ? 'acceso' : 'accesos'})`,
+    totalClasses: nextTotal,
+    usedClasses: 0,
+    avatarUrl: TORO_MANCUERNAS_AVATAR_URL,
+  };
+  return existingPacks.map((p, i) => (i === idx ? nextPack : p));
+}
+
+export function consumeGymAccessToroToken(packs: ActivityPack[]): {
+  updated: ActivityPack[];
+  hasGymPass: boolean;
+  consumed: boolean;
+  remaining: number;
+} {
+  const target = packs.find((p) => p.discipline === 'Acceso Sala');
+  if (!target) {
+    return { updated: packs, hasGymPass: false, consumed: false, remaining: 0 };
+  }
+  const currentRemaining = Math.max(0, target.totalClasses - target.usedClasses);
+  if (currentRemaining <= 0) {
+    return { updated: packs, hasGymPass: true, consumed: false, remaining: 0 };
+  }
+  const nextUsed = Math.min(target.totalClasses, target.usedClasses + 1);
+  const remaining = Math.max(0, target.totalClasses - nextUsed);
+  const updated = packs.map((p) =>
+    p.discipline === 'Acceso Sala' ? { ...p, usedClasses: nextUsed } : p
+  );
+  return { updated, hasGymPass: true, consumed: true, remaining };
+}
+
+export interface MembershipQuoteInput {
+  planId: CalculatorPlanId;
+  peopleCount: number;
+  isFamilyOrCouple: boolean;
+  extraDiscountPct?: number;
+  extraAddonEur?: number;
+}
+
+export interface MembershipQuoteResult {
+  plan: CalculatorPlanSpec;
+  peopleCount: number;
+  unitBaseEur: number;
+  subtotalEur: number;
+  appliedDiscountPct: number;
+  discountLabel: string;
+  discountAmountEur: number;
+  extraAddonEur: number;
+  totalEur: number;
+  perPersonEur: number;
+  tokensGrantedTotal: number;
+}
+
+export function calculateMembershipQuote(input: MembershipQuoteInput): MembershipQuoteResult {
+  const plan =
+    OFFICIAL_GYM_TARIFFS.find((p) => p.id === input.planId) ?? OFFICIAL_GYM_TARIFFS[0];
+  const peopleCount = Math.max(1, Math.min(20, Math.round(input.peopleCount || 1)));
+  const familyPct = input.isFamilyOrCouple ? FAMILY_COUPLE_DISCOUNT_PCT : 0;
+  const manualPct = Math.max(0, Math.min(50, Number(input.extraDiscountPct) || 0));
+  const appliedDiscountPct = Math.min(50, roundEur(familyPct + manualPct));
+  const extraAddonEur = Math.max(0, roundEur(Number(input.extraAddonEur) || 0));
+
+  const unitBaseEur = plan.basePriceEur;
+  const subtotalEur = roundEur(unitBaseEur * peopleCount);
+  const discountAmountEur = roundEur(subtotalEur * (appliedDiscountPct / 100));
+  const totalEur = roundEur(Math.max(0, subtotalEur - discountAmountEur) + extraAddonEur);
+  const perPersonEur = roundEur(totalEur / peopleCount);
+
+  const labelParts: string[] = [];
+  if (input.isFamilyOrCouple) labelParts.push('Pareja / Familia -10%');
+  if (manualPct > 0) labelParts.push(`Extra -${manualPct}%`);
+
+  return {
+    plan,
+    peopleCount,
+    unitBaseEur,
+    subtotalEur,
+    appliedDiscountPct,
+    discountLabel: labelParts.length > 0 ? labelParts.join(' + ') : 'Sin descuento',
+    discountAmountEur,
+    extraAddonEur,
+    totalEur,
+    perPersonEur,
+    tokensGrantedTotal: plan.toroMancuernasTokens * peopleCount,
+  };
+}
+
+export const EMPTY_DENOMINATIONS: CashDenominationCounts = {
+  d50: 0,
+  d20: 0,
+  d10: 0,
+  d5: 0,
+  d2: 0,
+  d1: 0,
+  d050: 0,
+  d020: 0,
+  d010: 0,
+};
+
+export function computeDrawerTotalFromDenominations(counts: CashDenominationCounts): number {
+  const total =
+    (counts.d50 || 0) * 50 +
+    (counts.d20 || 0) * 20 +
+    (counts.d10 || 0) * 10 +
+    (counts.d5 || 0) * 5 +
+    (counts.d2 || 0) * 2 +
+    (counts.d1 || 0) * 1 +
+    (counts.d050 || 0) * 0.5 +
+    (counts.d020 || 0) * 0.2 +
+    (counts.d010 || 0) * 0.1;
+  return roundEur(Math.max(0, total));
+}
+
+export function buildExactDenominationsForAmount(targetEur: number): CashDenominationCounts {
+  let cents = Math.max(0, Math.round(targetEur * 100));
+  const take = (unitCents: number) => {
+    const qty = Math.floor(cents / unitCents);
+    cents -= qty * unitCents;
+    return qty;
+  };
+  return {
+    d50: take(5000),
+    d20: take(2000),
+    d10: take(1000),
+    d5: take(500),
+    d2: take(200),
+    d1: take(100),
+    d050: take(50),
+    d020: take(20),
+    d010: take(10),
+  };
+}
+
+export interface DailyCashSummary {
+  dateIso: string;
+  fixedFloatEur: number;
+  cashSalesEur: number;
+  cardSalesEur: number;
+  totalSalesEur: number;
+  cashCount: number;
+  cardCount: number;
+  activeCount: number;
+  voidedCount: number;
+  expectedDrawerCashEur: number;
+  countedDrawerCashEur: number;
+  varianceEur: number;
+  isBalanced: boolean;
+  cashToWithdrawEur: number;
+  byCategory: Record<AccountingSaleCategory, number>;
+  paidMembersSummary: string[];
+}
+
+export function computeDailyCashSummary(
+  transactions: AccountingTransaction[],
+  dateIso: string,
+  fixedFloatEur: number = FIXED_CASH_FLOAT_EUR,
+  countedDrawerCashEur?: number
+): DailyCashSummary {
+  const dayAll = transactions.filter((t) => t.dateIso === dateIso);
+  const active = dayAll.filter((t) => t.status === 'cobrada');
+  const voidedCount = dayAll.length - active.length;
+
+  let cashSalesEur = 0;
+  let cardSalesEur = 0;
+  let cashCount = 0;
+  let cardCount = 0;
+
+  const byCategory: Record<AccountingSaleCategory, number> = {
+    mensualidad: 0,
+    trimestral: 0,
+    'pase-dia': 0,
+    'pase-semana': 0,
+    'bono-toro': 0,
+    'fit-cafe-tienda': 0,
+    otro: 0,
+  };
+
+  for (const tx of active) {
+    const amt = roundEur(tx.finalAmountEur);
+    if (tx.paymentMethod === 'efectivo') {
+      cashSalesEur = roundEur(cashSalesEur + amt);
+      cashCount += 1;
+    } else {
+      cardSalesEur = roundEur(cardSalesEur + amt);
+      cardCount += 1;
+    }
+    byCategory[tx.category] = roundEur((byCategory[tx.category] ?? 0) + amt);
+  }
+
+  const totalSalesEur = roundEur(cashSalesEur + cardSalesEur);
+  const expectedDrawerCashEur = roundEur(fixedFloatEur + cashSalesEur);
+  const effectiveCounted =
+    typeof countedDrawerCashEur === 'number' && Number.isFinite(countedDrawerCashEur)
+      ? roundEur(countedDrawerCashEur)
+      : expectedDrawerCashEur;
+  const varianceEur = roundEur(effectiveCounted - expectedDrawerCashEur);
+  const isBalanced = Math.abs(varianceEur) < 0.005;
+  const cashToWithdrawEur = roundEur(Math.max(0, effectiveCounted - fixedFloatEur));
+
+  const paidMembersSummary = active.slice(0, 150).map((tx) => {
+    const methodLabel = tx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta';
+    const codePart = tx.memberCode ? ` (${tx.memberCode})` : '';
+    return `${tx.timeLabel} · ${tx.memberName}${codePart} · ${tx.concept} · ${formatEur(tx.finalAmountEur)} [${methodLabel}]`;
+  });
+
+  return {
+    dateIso,
+    fixedFloatEur: roundEur(fixedFloatEur),
+    cashSalesEur,
+    cardSalesEur,
+    totalSalesEur,
+    cashCount,
+    cardCount,
+    activeCount: active.length,
+    voidedCount,
+    expectedDrawerCashEur,
+    countedDrawerCashEur: effectiveCounted,
+    varianceEur,
+    isBalanced,
+    cashToWithdrawEur,
+    byCategory,
+    paidMembersSummary,
+  };
+}
+
+export interface DailyChartPoint {
+  dateIso: string;
+  shortLabel: string;
+  cashEur: number;
+  cardEur: number;
+  totalEur: number;
+  count: number;
+}
+
+export interface RevenueChartDataset {
+  days: DailyChartPoint[];
+  periodCashEur: number;
+  periodCardEur: number;
+  periodTotalEur: number;
+  cashSharePct: number;
+  cardSharePct: number;
+  maxDayTotalEur: number;
+  maxDayCashEur: number;
+  maxDayCardEur: number;
+  categoryTotals: Array<{
+    category: AccountingSaleCategory;
+    label: string;
+    amountEur: number;
+    pct: number;
+  }>;
+}
+
+export const SALE_CATEGORY_LABELS: Record<AccountingSaleCategory, string> = {
+  mensualidad: 'Mensualidades (44 €)',
+  trimestral: 'Trimestrales (115 €)',
+  'pase-dia': 'Pases 1 Día (10 €)',
+  'pase-semana': 'Pases 1 Semana (25 €)',
+  'bono-toro': 'Bonos Clases Toro',
+  'fit-cafe-tienda': 'Fit Café y Tienda',
+  otro: 'Otros cobros',
+};
+
+const SHORT_WEEKDAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+
+export function buildDailyRevenueChartSeries(
+  transactions: AccountingTransaction[],
+  numDays: number = 7,
+  referenceDate: Date = new Date()
+): RevenueChartDataset {
+  const safeDays = Math.max(3, Math.min(31, Math.round(numDays)));
+  const dayDates: Array<{ dateIso: string; shortLabel: string }> = [];
+  const base = new Date(
+    referenceDate.getFullYear(),
+    referenceDate.getMonth(),
+    referenceDate.getDate()
+  );
+
+  for (let i = safeDays - 1; i >= 0; i--) {
+    const d = new Date(base);
+    d.setDate(base.getDate() - i);
+    const iso = getLocalDateIso(d);
+    const wd = SHORT_WEEKDAYS[d.getDay()];
+    const dayNum = String(d.getDate()).padStart(2, '0');
+    dayDates.push({ dateIso: iso, shortLabel: `${wd} ${dayNum}` });
+  }
+
+  const daySet = new Set(dayDates.map((d) => d.dateIso));
+  const map = new Map<string, DailyChartPoint>();
+  for (const d of dayDates) {
+    map.set(d.dateIso, {
+      dateIso: d.dateIso,
+      shortLabel: d.shortLabel,
+      cashEur: 0,
+      cardEur: 0,
+      totalEur: 0,
+      count: 0,
+    });
+  }
+
+  const catTotals: Record<AccountingSaleCategory, number> = {
+    mensualidad: 0,
+    trimestral: 0,
+    'pase-dia': 0,
+    'pase-semana': 0,
+    'bono-toro': 0,
+    'fit-cafe-tienda': 0,
+    otro: 0,
+  };
+
+  let periodCashEur = 0;
+  let periodCardEur = 0;
+
+  for (const tx of transactions) {
+    if (tx.status !== 'cobrada') continue;
+    if (!daySet.has(tx.dateIso)) continue;
+    const entry = map.get(tx.dateIso);
+    if (!entry) continue;
+    const amt = roundEur(tx.finalAmountEur);
+    if (tx.paymentMethod === 'efectivo') {
+      entry.cashEur = roundEur(entry.cashEur + amt);
+      periodCashEur = roundEur(periodCashEur + amt);
+    } else {
+      entry.cardEur = roundEur(entry.cardEur + amt);
+      periodCardEur = roundEur(periodCardEur + amt);
+    }
+    entry.totalEur = roundEur(entry.cashEur + entry.cardEur);
+    entry.count += 1;
+    catTotals[tx.category] = roundEur((catTotals[tx.category] ?? 0) + amt);
+  }
+
+  const days = dayDates.map((d) => map.get(d.dateIso)!);
+  const periodTotalEur = roundEur(periodCashEur + periodCardEur);
+  const cashSharePct = periodTotalEur > 0 ? Math.round((periodCashEur / periodTotalEur) * 100) : 0;
+  const cardSharePct = periodTotalEur > 0 ? 100 - cashSharePct : 0;
+
+  const maxDayTotalEur = Math.max(50, ...days.map((d) => d.totalEur));
+  const maxDayCashEur = Math.max(50, ...days.map((d) => d.cashEur));
+  const maxDayCardEur = Math.max(50, ...days.map((d) => d.cardEur));
+
+  const categoryTotals = (Object.keys(SALE_CATEGORY_LABELS) as AccountingSaleCategory[])
+    .map((category) => ({
+      category,
+      label: SALE_CATEGORY_LABELS[category],
+      amountEur: catTotals[category],
+      pct: periodTotalEur > 0 ? Math.round((catTotals[category] / periodTotalEur) * 100) : 0,
+    }))
+    .filter((c) => c.amountEur > 0)
+    .sort((a, b) => b.amountEur - a.amountEur);
+
+  return {
+    days,
+    periodCashEur,
+    periodCardEur,
+    periodTotalEur,
+    cashSharePct,
+    cardSharePct,
+    maxDayTotalEur,
+    maxDayCashEur,
+    maxDayCardEur,
+    categoryTotals,
+  };
+}
+
+export function buildZClosureNumber(dateIso: string, existingClosures: DailyCashClosure[]): string {
+  const compact = dateIso.replace(/-/g, '');
+  const sameDayCount = existingClosures.filter((c) => c.dateIso === dateIso).length;
+  return `Z-${compact}-${String(sameDayCount + 1).padStart(2, '0')}`;
+}
+
+export function buildNextReceiptNumber(dateIso: string, existingTransactions: AccountingTransaction[]): string {
+  const compact = dateIso.replace(/-/g, '').slice(2);
+  const sameDayCount = existingTransactions.filter((t) => t.dateIso === dateIso).length;
+  return `FD-${compact}-${String(sameDayCount + 1).padStart(3, '0')}`;
+}
+
+export function getTierBasePriceEur(tier: MembershipTier): number {
+  switch (tier) {
+    case 'Trimestral':
+      return MEMBERSHIP_PRICE_QUARTERLY_EUR;
+    case 'Pase 1 Día':
+      return DAY_PASS_PRICE_EUR;
+    case 'Pase 1 Semana':
+      return WEEK_PASS_PRICE_EUR;
+    case 'Solo Bonos':
+      return 0;
+    case 'Normal':
+    case 'Premium':
+    case 'Socio Fundador':
+    case 'Socio Club':
+    default:
+      return MEMBERSHIP_PRICE_MONTHLY_EUR;
+  }
+}
+
+export function mapTierToSaleCategory(tier: MembershipTier): AccountingSaleCategory {
+  switch (tier) {
+    case 'Trimestral':
+      return 'trimestral';
+    case 'Pase 1 Día':
+      return 'pase-dia';
+    case 'Pase 1 Semana':
+      return 'pase-semana';
+    case 'Solo Bonos':
+      return 'bono-toro';
+    default:
+      return 'mensualidad';
+  }
+}
+
+export function createSeedAccountingTransactions(referenceDate: Date = new Date()): AccountingTransaction[] {
+  const makeDateIso = (daysAgo: number) => {
+    const d = new Date(
+      referenceDate.getFullYear(),
+      referenceDate.getMonth(),
+      referenceDate.getDate() - daysAgo
+    );
+    return getLocalDateIso(d);
+  };
+
+  const today = makeDateIso(0);
+  const d1 = makeDateIso(1);
+  const d2 = makeDateIso(2);
+  const d3 = makeDateIso(3);
+  const d4 = makeDateIso(4);
+  const d5 = makeDateIso(5);
+  const baseMs = referenceDate.getTime();
+
+  const rows: Array<
+    Omit<AccountingTransaction, 'id' | 'receiptNumber' | 'status' | 'recordedByName' | 'createdAtMs'> & {
+      offsetHours: number;
+    }
+  > = [
+    // Today
+    {
+      dateIso: today,
+      timeLabel: '08:45',
+      memberId: 'demo_alex',
+      memberCode: 'FD-0042',
+      memberName: 'Alex Navarro (@ToroAlex)',
+      concept: 'Renovación Cuota Mensual',
+      category: 'mensualidad',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      source: 'renovacion',
+      offsetHours: 4,
+    },
+    {
+      dateIso: today,
+      timeLabel: '10:15',
+      memberId: 'demo_marta',
+      memberCode: 'FD-0058',
+      memberName: 'Marta & Carlos Soler',
+      concept: 'Cuota Mensual ×2 (Pareja -10%)',
+      category: 'mensualidad',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 88,
+      discountPct: 10,
+      discountLabel: 'Pareja / Familia -10%',
+      finalAmountEur: 79.2,
+      source: 'alta',
+      offsetHours: 3,
+    },
+    {
+      dateIso: today,
+      timeLabel: '11:30',
+      memberCode: 'FD-0074',
+      memberName: 'David Serrano',
+      concept: 'Cuota Trimestral (3 meses)',
+      category: 'trimestral',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 115,
+      discountPct: 0,
+      finalAmountEur: 115,
+      source: 'alta',
+      offsetHours: 2,
+    },
+    {
+      dateIso: today,
+      timeLabel: '12:20',
+      memberCode: 'FD-0075',
+      memberName: 'Liam Walker (Turista)',
+      concept: 'Pase 1 Semana · 7 fichas Toro con Mancuernas',
+      category: 'pase-semana',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 25,
+      discountPct: 0,
+      finalAmountEur: 25,
+      source: 'tpv',
+      offsetHours: 1,
+    },
+    {
+      dateIso: today,
+      timeLabel: '13:05',
+      memberCode: 'FD-0076',
+      memberName: 'Elena Ruiz',
+      concept: 'Pase 1 Día · 1 ficha Toro con Mancuernas',
+      category: 'pase-dia',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 10,
+      discountPct: 0,
+      finalAmountEur: 10,
+      source: 'tpv',
+      offsetHours: 0.5,
+    },
+    // Previous 5 days for rich charts
+    {
+      dateIso: d1,
+      timeLabel: '10:00',
+      memberCode: 'FD-0061',
+      memberName: 'Sergio Benítez',
+      concept: 'Cuota Trimestral (3 meses)',
+      category: 'trimestral',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 115,
+      discountPct: 0,
+      finalAmountEur: 115,
+      source: 'alta',
+      offsetHours: 24,
+    },
+    {
+      dateIso: d1,
+      timeLabel: '17:40',
+      memberCode: 'FD-0062',
+      memberName: 'Laura & Iván Pérez',
+      concept: 'Cuota Trimestral ×2 (Pareja -10%)',
+      category: 'trimestral',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 230,
+      discountPct: 10,
+      discountLabel: 'Pareja / Familia -10%',
+      finalAmountEur: 207,
+      source: 'alta',
+      offsetHours: 26,
+    },
+    {
+      dateIso: d1,
+      timeLabel: '19:15',
+      memberCode: 'FD-0063',
+      memberName: 'Óscar Molina',
+      concept: 'Cuota Mensual + Bono Toro Boxeo',
+      category: 'mensualidad',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 84,
+      discountPct: 0,
+      finalAmountEur: 84,
+      source: 'alta',
+      offsetHours: 27,
+    },
+    {
+      dateIso: d2,
+      timeLabel: '09:30',
+      memberCode: 'FD-0055',
+      memberName: 'Nuria Campos',
+      concept: 'Cuota Mensual',
+      category: 'mensualidad',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      source: 'renovacion',
+      offsetHours: 48,
+    },
+    {
+      dateIso: d2,
+      timeLabel: '12:00',
+      memberCode: 'FD-0056',
+      memberName: 'Tomás Vidal',
+      concept: 'Cuota Trimestral',
+      category: 'trimestral',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 115,
+      discountPct: 0,
+      finalAmountEur: 115,
+      source: 'alta',
+      offsetHours: 50,
+    },
+    {
+      dateIso: d2,
+      timeLabel: '18:20',
+      memberCode: 'FD-0057',
+      memberName: 'Sonia Delgado',
+      concept: 'Pase 1 Semana · Toro con Mancuernas',
+      category: 'pase-semana',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 25,
+      discountPct: 0,
+      finalAmountEur: 25,
+      source: 'tpv',
+      offsetHours: 52,
+    },
+    {
+      dateIso: d3,
+      timeLabel: '11:10',
+      memberCode: 'FD-0051',
+      memberName: 'Pablo Martín',
+      concept: 'Cuota Mensual',
+      category: 'mensualidad',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      source: 'renovacion',
+      offsetHours: 72,
+    },
+    {
+      dateIso: d3,
+      timeLabel: '16:45',
+      memberCode: 'FD-0052',
+      memberName: 'Familia Gómez (×3)',
+      concept: 'Cuota Mensual ×3 (Familia -10%)',
+      category: 'mensualidad',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 132,
+      discountPct: 10,
+      discountLabel: 'Pareja / Familia -10%',
+      finalAmountEur: 118.8,
+      source: 'alta',
+      offsetHours: 74,
+    },
+    {
+      dateIso: d3,
+      timeLabel: '19:00',
+      memberCode: 'FD-0053',
+      memberName: 'Kevin Torres',
+      concept: 'Bono Toro Jiu-Jitsu (8 clases)',
+      category: 'bono-toro',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 55,
+      discountPct: 0,
+      finalAmountEur: 55,
+      source: 'bono',
+      offsetHours: 76,
+    },
+    {
+      dateIso: d4,
+      timeLabel: '10:30',
+      memberCode: 'FD-0048',
+      memberName: 'Raúl Expósito',
+      concept: 'Cuota Mensual',
+      category: 'mensualidad',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      source: 'renovacion',
+      offsetHours: 96,
+    },
+    {
+      dateIso: d4,
+      timeLabel: '17:00',
+      memberCode: 'FD-0049',
+      memberName: 'Clara Jiménez',
+      concept: 'Cuota Trimestral',
+      category: 'trimestral',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 115,
+      discountPct: 0,
+      finalAmountEur: 115,
+      source: 'alta',
+      offsetHours: 98,
+    },
+    {
+      dateIso: d5,
+      timeLabel: '09:15',
+      memberCode: 'FD-0045',
+      memberName: 'Andrés Ibáñez',
+      concept: 'Cuota Mensual',
+      category: 'mensualidad',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      source: 'renovacion',
+      offsetHours: 120,
+    },
+    {
+      dateIso: d5,
+      timeLabel: '18:30',
+      memberCode: 'FD-0046',
+      memberName: 'Marcos Llorente',
+      concept: 'Pase 1 Día ×2 + Fit Café',
+      category: 'pase-dia',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 28,
+      discountPct: 0,
+      finalAmountEur: 28,
+      source: 'tpv',
+      offsetHours: 122,
+    },
+  ];
+
+  return rows.map((row, idx) => ({
+    id: `seed_tx_${idx + 1}`,
+    receiptNumber: `FD-${row.dateIso.replace(/-/g, '').slice(2)}-${String(idx + 1).padStart(3, '0')}`,
+    dateIso: row.dateIso,
+    timeLabel: row.timeLabel,
+    memberId: row.memberId,
+    memberCode: row.memberCode,
+    memberName: row.memberName,
+    concept: row.concept,
+    category: row.category,
+    paymentMethod: row.paymentMethod,
+    baseAmountEur: row.baseAmountEur,
+    discountPct: row.discountPct,
+    discountLabel: row.discountLabel,
+    finalAmountEur: row.finalAmountEur,
+    status: 'cobrada',
+    source: row.source,
+    recordedByName: 'Dirección FitnessDreams',
+    createdAtMs: baseMs - Math.round(row.offsetHours * 3600000),
+  }));
+}
+
+export function isValidEmailAddress(raw: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.trim());
+}

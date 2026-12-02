@@ -2,16 +2,19 @@ import React, { useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
+  Banknote,
   BarChart3,
   Camera,
   Check,
   Clock,
+  CreditCard,
   Eye,
   Flame,
   Megaphone,
   MessageSquare,
   Plus,
   QrCode,
+  Receipt,
   Search,
   Send,
   Ticket,
@@ -27,6 +30,7 @@ import {
   TELJU_LOGO_URL,
 } from '../data/seedData';
 import type {
+  AccountingTransaction,
   ActivityPack,
   ChallengeAttempt,
   ClassDiscipline,
@@ -36,6 +40,7 @@ import type {
   ClubMemberRecord,
   ClubOperationsConfig,
   CoachRoutine,
+  DailyCashClosure,
   DirectMessage,
   FeeStatus,
   GymClassSession,
@@ -45,6 +50,7 @@ import type {
   MonthlyChallengeCategory,
   MonthlyClubChallenge,
   OnDutyCoachId,
+  PaymentMethod,
   StaffEmployee,
   StaffTimeLog,
   StrengthLiftAttempt,
@@ -54,6 +60,15 @@ import {
   computeClassOccupancyMetrics,
   getAtRiskMembers,
 } from '../utils/gymLogic';
+import {
+  buildNextReceiptNumber,
+  formatEur,
+  formatTimeHHmm,
+  getLocalDateIso,
+  getTierBasePriceEur,
+  mapTierToSaleCategory,
+  mergeOrAddGymAccessToroPack,
+} from '../utils/accountingLogic';
 import {
   buildToroActivityPack,
   formatMembershipDisplay,
@@ -72,6 +87,7 @@ import type {
 import type { AuthorizedStaffRecord, AuthorizedStaffRole } from '../utils/staffAuth';
 import type { NotificationPermissionState } from '../utils/notifications';
 import { buildMemberQrPayload } from '../utils/qrPass';
+import { AccountingPosPanel } from './AccountingPosPanel';
 import { CoachMemberDossierCard } from './CoachMemberDossierCard';
 import { CoachMessageThread, type SendDirectMessageResult } from './CoachMessageThread';
 import { ClubBulletinBoardPanel } from './ClubBulletinBoardPanel';
@@ -81,6 +97,7 @@ import { StaffTimeClockPanel } from './StaffTimeClockPanel';
 
 export type DireccionSubtab =
   | 'recepcion'
+  | 'gestion'
   | 'usuarios'
   | 'fichajes'
   | 'tablon'
@@ -176,6 +193,21 @@ interface AdminDashboardViewProps {
     replyText: string,
     repliedByName: string
   ) => Promise<void> | void;
+  accountingTransactions: AccountingTransaction[];
+  dailyCashClosures: DailyCashClosure[];
+  accountingEmailRecipients: string[];
+  onUpdateAccountingEmailRecipients: (next: string[]) => void;
+  onRecordAccountingSale: (
+    tx: AccountingTransaction,
+    grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' }
+  ) => Promise<{ savedToCloud: boolean }>;
+  onVoidAccountingSale: (txId: string, reason: string) => Promise<void>;
+  onSaveDailyCashClosure: (closure: DailyCashClosure) => Promise<{ savedToCloud: boolean }>;
+  onMarkClosureEmailSent: (
+    closureId: string,
+    recipients: string[],
+    sentAtIso: string
+  ) => Promise<void>;
 }
 
 const CHALLENGE_CATEGORIES: MonthlyChallengeCategory[] = [
@@ -237,6 +269,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onUpdateAnnouncement,
   onDeleteAnnouncement,
   onReplySuggestion,
+  accountingTransactions,
+  dailyCashClosures,
+  accountingEmailRecipients,
+  onUpdateAccountingEmailRecipients,
+  onRecordAccountingSale,
+  onVoidAccountingSale,
+  onSaveDailyCashClosure,
+  onMarkClosureEmailSent,
 }) => {
   const [subtab, setSubtab] = useState<DireccionSubtab>('recepcion');
 
@@ -406,6 +446,113 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       currentPacks.push(newPack);
     }
     await handleUpdateActiveMemberSettings({ activityPacks: currentPacks });
+    const now = new Date();
+    const todayIso = getLocalDateIso(now);
+    await onRecordAccountingSale({
+      id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      receiptNumber: buildNextReceiptNumber(todayIso, accountingTransactions),
+      dateIso: todayIso,
+      timeLabel: formatTimeHHmm(now),
+      memberId: activeDirectoryMember?.id,
+      memberCode: activeDirectoryMember?.memberCode,
+      memberName: activeDirectoryMember?.name ?? 'Socio',
+      concept: `Bono Toro ${discipline} (+8 clases)`,
+      category: 'bono-toro',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 45,
+      discountPct: 0,
+      finalAmountEur: 45,
+      status: 'cobrada',
+      source: 'bono',
+      recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
+      createdAtMs: now.getTime(),
+    });
+  };
+
+  const handleQuickCollectMemberFee = async (method: PaymentMethod) => {
+    if (!activeDirectoryMember) return;
+    setBusyUserAction(true);
+    try {
+      const amount =
+        activeDirectoryMember.monthlyFee > 0
+          ? activeDirectoryMember.monthlyFee
+          : getTierBasePriceEur(activeDirectoryMember.tier) || 44;
+      const now = new Date();
+      const todayIso = getLocalDateIso(now);
+      if (activeDirectoryMember.feeStatus === 'pendiente') {
+        await onToggleLiveMemberFee(activeDirectoryMember.id, 'al-dia');
+      }
+      await onRecordAccountingSale({
+        id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        receiptNumber: buildNextReceiptNumber(todayIso, accountingTransactions),
+        dateIso: todayIso,
+        timeLabel: formatTimeHHmm(now),
+        memberId: activeDirectoryMember.id,
+        memberCode: activeDirectoryMember.memberCode,
+        memberName: activeDirectoryMember.name,
+        concept: `Cobro ${formatMembershipDisplay(activeDirectoryMember.tier, amount).planLabel}`,
+        category: mapTierToSaleCategory(activeDirectoryMember.tier),
+        paymentMethod: method,
+        baseAmountEur: amount,
+        discountPct: 0,
+        finalAmountEur: amount,
+        status: 'cobrada',
+        source: 'renovacion',
+        recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
+        createdAtMs: now.getTime(),
+      });
+      setUserActionNotice(
+        `Cobro de ${formatEur(amount)} (${
+          method === 'efectivo' ? 'Metálico' : 'Tarjeta'
+        }) registrado en Gestión y cuota al día para ${activeDirectoryMember.name}.`
+      );
+      window.setTimeout(() => setUserActionNotice(null), 4000);
+    } finally {
+      setBusyUserAction(false);
+    }
+  };
+
+  const handleGrantToroMancuernasPass = async (
+    passType: 'pase-dia' | 'pase-semana',
+    method: PaymentMethod
+  ) => {
+    if (!activeDirectoryMember || !activeMemberDossier) return;
+    setBusyUserAction(true);
+    try {
+      const updatedPacks = mergeOrAddGymAccessToroPack(activeMemberDossier.activityPacks, passType);
+      await handleUpdateActiveMemberSettings({ activityPacks: updatedPacks });
+      const amount = passType === 'pase-semana' ? 25 : 10;
+      const now = new Date();
+      const todayIso = getLocalDateIso(now);
+      await onRecordAccountingSale({
+        id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        receiptNumber: buildNextReceiptNumber(todayIso, accountingTransactions),
+        dateIso: todayIso,
+        timeLabel: formatTimeHHmm(now),
+        memberId: activeDirectoryMember.id,
+        memberCode: activeDirectoryMember.memberCode,
+        memberName: activeDirectoryMember.name,
+        concept:
+          passType === 'pase-semana'
+            ? 'Pase 1 Semana · 7 fichas Toro con Mancuernas'
+            : 'Pase 1 Día · 1 ficha Toro con Mancuernas',
+        category: passType,
+        paymentMethod: method,
+        baseAmountEur: amount,
+        discountPct: 0,
+        finalAmountEur: amount,
+        status: 'cobrada',
+        source: 'bono',
+        recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
+        createdAtMs: now.getTime(),
+      });
+      setUserActionNotice(
+        `Añadido ${passType === 'pase-semana' ? 'Pase 1 Semana (7 Toros)' : 'Pase 1 Día (1 Toro)'} y cobrado ${formatEur(amount)} en Gestión.`
+      );
+      window.setTimeout(() => setUserActionNotice(null), 4000);
+    } finally {
+      setBusyUserAction(false);
+    }
   };
 
   const handleAdjustActiveMemberPack = async (packIndex: number, deltaUsed: number) => {
@@ -492,6 +639,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         {(
           [
             { id: 'recepcion', label: 'Recepción y Altas', icon: UserCheck },
+            { id: 'gestion', label: 'Gestión', icon: Receipt },
             {
               id: 'usuarios',
               label: `Usuarios y Chat (${directoryMembers.length})`,
@@ -568,6 +716,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           isRefreshingMembers={isRefreshingMembers}
           onOpenTurnstileScanner={onOpenTurnstileScanner}
           onNavigateTab={(target) => setSubtab(target)}
+        />
+      )}
+
+      {/* TAB 1B: GESTIÓN — CONTABILIDAD, TPV, GRÁFICAS, ARQUEO 200 € Y CIERRE Z CON GMAIL */}
+      {subtab === 'gestion' && (
+        <AccountingPosPanel
+          authUser={authUser}
+          isLiveAdmin={isLiveAdmin}
+          directoryMembers={directoryMembers}
+          transactions={accountingTransactions}
+          closures={dailyCashClosures}
+          emailRecipients={accountingEmailRecipients}
+          onUpdateEmailRecipients={onUpdateAccountingEmailRecipients}
+          onRecordSale={onRecordAccountingSale}
+          onVoidSale={onVoidAccountingSale}
+          onSaveClosure={onSaveDailyCashClosure}
+          onMarkClosureEmailSent={onMarkClosureEmailSent}
         />
       )}
 
@@ -719,8 +884,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               }
                               className="min-h-[38px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs font-semibold text-white focus:outline-none focus:border-amber-400"
                             >
-                              <option value="Normal">Membresía Normal (Por definir)</option>
-                              <option value="Premium">Premium + 3 clases/sem (Por definir)</option>
+                              <option value="Normal">Cuota Mensual (44,00 €)</option>
+                              <option value="Trimestral">Cuota Trimestral (115,00 €)</option>
+                              <option value="Pase 1 Día">Pase 1 Día · 1 Toro Mancuernas (10 €)</option>
+                              <option value="Pase 1 Semana">Pase 1 Semana · 7 Toros Mancuernas (25 €)</option>
+                              <option value="Premium">Premium + 3 clases/sem</option>
                               <option value="Solo Bonos">Solo Bonos Toro</option>
                               <option value="Socio Fundador">Socio Fundador (34,90 €)</option>
                               <option value="Socio Club">Socio Club (46,90 €)</option>
@@ -753,6 +921,49 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         >
                           <QrCode className="w-3.5 h-3.5 text-amber-300" />
                           Ver QR Socio
+                        </button>
+                      </div>
+
+                      {/* Quick Cobro -> Gestión */}
+                      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/8">
+                        <span className="text-[11px] font-semibold text-slate-400 mr-1">
+                          Cobrar cuota en Gestión:
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busyUserAction}
+                          onClick={() => void handleQuickCollectMemberFee('efectivo')}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/45 text-[11px] font-bold text-emerald-200 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Banknote className="w-3.5 h-3.5" />
+                          Cobrar Metálico
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyUserAction}
+                          onClick={() => void handleQuickCollectMemberFee('tarjeta')}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/45 text-[11px] font-bold text-sky-200 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <CreditCard className="w-3.5 h-3.5" />
+                          Cobrar Tarjeta
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyUserAction}
+                          onClick={() => void handleGrantToroMancuernasPass('pase-dia', 'efectivo')}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-bold text-amber-200 cursor-pointer"
+                        >
+                          + 1 Día (10 € · 1 Toro)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyUserAction}
+                          onClick={() =>
+                            void handleGrantToroMancuernasPass('pase-semana', 'efectivo')
+                          }
+                          className="min-h-[32px] px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-bold text-amber-200 cursor-pointer"
+                        >
+                          + 1 Semana (25 € · 7 Toros)
                         </button>
                       </div>
 
