@@ -79,6 +79,7 @@ import {
 } from '../utils/pwaUtils';
 import { buildCoachChatContacts } from '../utils/messaging';
 import { mergeCoachDirectoryMembers } from '../utils/memberSync';
+import { matchesMemberSearchQuery } from '../utils/accountingLogic';
 import type { NotificationPermissionState } from '../utils/notifications';
 import { buildMemberDossierSummary } from '../utils/coachInsights';
 import { ClubBulletinBoardPanel } from './ClubBulletinBoardPanel';
@@ -290,13 +291,13 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
   }, [chatContacts, selectedChatThreadId, selectedRecipientId]);
 
   const filteredChatContacts = useMemo(() => {
-    const q = memberSearch.trim().toLowerCase();
+    const q = memberSearch.trim();
     if (!q) return chatContacts;
+    const qLower = q.toLowerCase();
     return chatContacts.filter(
       (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.subtitle.toLowerCase().includes(q) ||
-        (c.memberCode && c.memberCode.toLowerCase().includes(q))
+        matchesMemberSearchQuery({ name: c.name, memberCode: c.memberCode }, q) ||
+        c.subtitle.toLowerCase().includes(qLower)
     );
   }, [chatContacts, memberSearch]);
 
@@ -523,14 +524,14 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
   }, [classes, liveClassBookings]);
 
   const filteredDirectoryMembers = useMemo(() => {
-    const q = memberSearch.trim().toLowerCase();
+    const q = memberSearch.trim();
     if (!q) return allDirectoryMembers;
+    const qLower = q.toLowerCase();
     return allDirectoryMembers.filter(
       (m) =>
-        m.name.toLowerCase().includes(q) ||
-        m.memberCode.toLowerCase().includes(q) ||
-        m.goal.toLowerCase().includes(q) ||
-        m.assignedCoach.toLowerCase().includes(q)
+        matchesMemberSearchQuery(m, q) ||
+        m.goal.toLowerCase().includes(qLower) ||
+        m.assignedCoach.toLowerCase().includes(qLower)
     );
   }, [allDirectoryMembers, memberSearch]);
 

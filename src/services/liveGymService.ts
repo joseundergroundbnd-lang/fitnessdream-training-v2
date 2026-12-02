@@ -1599,6 +1599,38 @@ export function subscribeLiveMessages(
   );
 }
 
+export async function fetchLiveMessagesFromServer(
+  isAdminUser: boolean,
+  uid: string
+): Promise<LiveDirectMessageDoc[]> {
+  const path = 'directMessages';
+  const q = isAdminUser
+    ? query(collection(db, path), limit(150))
+    : query(collection(db, path), where('memberId', '==', sanitizeId(uid)), limit(100));
+  const snapshot = await getDocsFromServer(q);
+  return snapshot.docs
+    .map((snap) => {
+      const d = snap.data();
+      const ts = formatTimestampLabel(d.createdAt);
+      return {
+        id: snap.id,
+        coachId: String(d.coachId ?? 'coach-javi'),
+        memberId: String(d.memberId ?? ''),
+        senderRole: (d.senderRole === 'coach' ? 'coach' : 'socio') as 'socio' | 'coach',
+        senderName: String(d.senderName ?? 'Socio'),
+        kind: (d.kind === 'audio' ? 'audio' : 'text') as 'text' | 'audio',
+        text: typeof d.text === 'string' ? d.text : undefined,
+        audioDataUrl: typeof d.audioDataUrl === 'string' ? d.audioDataUrl : undefined,
+        audioDurationSec:
+          typeof d.audioDurationSec === 'number' ? d.audioDurationSec : undefined,
+        authorUid: String(d.authorUid ?? ''),
+        timestampLabel: `Hoy, ${ts.label.slice(0, 5)}`,
+        createdAtMs: ts.ms,
+      };
+    })
+    .sort((a, b) => a.createdAtMs - b.createdAtMs);
+}
+
 export function subscribeClubAnnouncements(
   isAdminUser: boolean,
   onData: (announcements: ClubAnnouncement[]) => void
@@ -2103,6 +2135,42 @@ export function subscribeLiveWorkoutLogs(
 // 10. Club Operations Config (On-Duty Coach & Sequential Member Number)
 // ---------------------------------------------------------------------------
 
+function mapClubOperationsConfigDoc(d: DocumentData): ClubOperationsConfig {
+  const rawCoach = d.onDutyCoachId;
+  const onDutyCoachId: OnDutyCoachId =
+    rawCoach === 'coach-javi' ||
+    rawCoach === 'coach-joel' ||
+    rawCoach === 'ambos' ||
+    rawCoach === 'ninguno'
+      ? rawCoach
+      : 'coach-javi';
+  const ts = formatTimestampLabel(d.updatedAt);
+  return {
+    configId: 'operations',
+    onDutyCoachId,
+    onDutyCoachLabel: String(d.onDutyCoachLabel ?? getOnDutyCoachDisplayLabel(onDutyCoachId)),
+    shiftNote: typeof d.shiftNote === 'string' && d.shiftNote ? d.shiftNote : undefined,
+    nextMemberNumber: Math.max(1, Number(d.nextMemberNumber ?? 1)),
+    cashOpeningDateIso:
+      typeof d.cashOpeningDateIso === 'string' && d.cashOpeningDateIso
+        ? d.cashOpeningDateIso
+        : undefined,
+    cashOpeningAtMs:
+      typeof d.cashOpeningAtMs === 'number' && Number.isFinite(d.cashOpeningAtMs)
+        ? d.cashOpeningAtMs
+        : undefined,
+    cashOpeningByName:
+      typeof d.cashOpeningByName === 'string' && d.cashOpeningByName
+        ? d.cashOpeningByName
+        : undefined,
+    cashFloatEur:
+      typeof d.cashFloatEur === 'number' && Number.isFinite(d.cashFloatEur)
+        ? roundEur(d.cashFloatEur)
+        : undefined,
+    updatedAtLabel: ts.label.slice(0, 5),
+  };
+}
+
 export function subscribeClubOperationsConfig(
   onData: (config: ClubOperationsConfig) => void
 ): Unsubscribe {
@@ -2111,24 +2179,7 @@ export function subscribeClubOperationsConfig(
     ref,
     (snap) => {
       if (!snap.exists()) return;
-      const d = snap.data();
-      const rawCoach = d.onDutyCoachId;
-      const onDutyCoachId: OnDutyCoachId =
-        rawCoach === 'coach-javi' ||
-        rawCoach === 'coach-joel' ||
-        rawCoach === 'ambos' ||
-        rawCoach === 'ninguno'
-          ? rawCoach
-          : 'coach-javi';
-      const ts = formatTimestampLabel(d.updatedAt);
-      onData({
-        configId: 'operations',
-        onDutyCoachId,
-        onDutyCoachLabel: String(d.onDutyCoachLabel ?? getOnDutyCoachDisplayLabel(onDutyCoachId)),
-        shiftNote: typeof d.shiftNote === 'string' && d.shiftNote ? d.shiftNote : undefined,
-        nextMemberNumber: Math.max(1, Number(d.nextMemberNumber ?? 1)),
-        updatedAtLabel: ts.label.slice(0, 5),
-      });
+      onData(mapClubOperationsConfigDoc(snap.data()));
     },
     (error) => {
       console.warn('[FitnessDreams] Error suscripción clubConfig/operations:', error);
@@ -2136,11 +2187,22 @@ export function subscribeClubOperationsConfig(
   );
 }
 
+export async function fetchClubOperationsConfigFromServer(): Promise<ClubOperationsConfig | null> {
+  const ref = doc(db, 'clubConfig', 'operations');
+  const snap = await getDocFromServer(ref);
+  if (!snap.exists()) return null;
+  return mapClubOperationsConfigDoc(snap.data());
+}
+
 export async function saveClubOperationsConfig(params: {
   updatedByUid: string;
   onDutyCoachId: OnDutyCoachId;
   shiftNote?: string;
   nextMemberNumber: number;
+  cashOpeningDateIso?: string;
+  cashOpeningAtMs?: number;
+  cashOpeningByName?: string;
+  cashFloatEur?: number;
 }): Promise<void> {
   const ref = doc(db, 'clubConfig', 'operations');
   const payload: Record<string, unknown> = {
@@ -2153,6 +2215,18 @@ export async function saveClubOperationsConfig(params: {
   };
   if (params.shiftNote?.trim()) {
     payload.shiftNote = clampText(params.shiftNote, 200);
+  }
+  if (params.cashOpeningDateIso?.trim()) {
+    payload.cashOpeningDateIso = clampText(params.cashOpeningDateIso, 16);
+  }
+  if (typeof params.cashOpeningAtMs === 'number' && Number.isFinite(params.cashOpeningAtMs) && params.cashOpeningAtMs >= 0) {
+    payload.cashOpeningAtMs = Math.round(params.cashOpeningAtMs);
+  }
+  if (params.cashOpeningByName?.trim()) {
+    payload.cashOpeningByName = clampText(params.cashOpeningByName, 80);
+  }
+  if (typeof params.cashFloatEur === 'number' && Number.isFinite(params.cashFloatEur) && params.cashFloatEur >= 0) {
+    payload.cashFloatEur = Math.min(10000, roundEur(params.cashFloatEur));
   }
   try {
     await withCloudWriteTimeout(
@@ -2347,7 +2421,8 @@ function mapAccountingTransactionDoc(
 }
 
 export function subscribeAccountingTransactions(
-  onData: (transactions: AccountingTransaction[]) => void
+  onData: (transactions: AccountingTransaction[]) => void,
+  onError?: (errorMessage: string) => void
 ): Unsubscribe {
   const q = query(collection(db, 'accountingTransactions'), limit(400));
   return onSnapshot(
@@ -2360,8 +2435,17 @@ export function subscribeAccountingTransactions(
     },
     (error) => {
       console.warn('[FitnessDreams] Error suscripción accountingTransactions:', error);
+      onError?.(formatFirestoreErrorMessage(error, 'sincronizar los cobros de caja'));
     }
   );
+}
+
+export async function fetchAccountingTransactionsFromServer(): Promise<AccountingTransaction[]> {
+  const q = query(collection(db, 'accountingTransactions'), limit(400));
+  const snapshot = await getDocsFromServer(q);
+  return snapshot.docs
+    .map(mapAccountingTransactionDoc)
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
 }
 
 export function subscribeMemberOwnPayments(
@@ -2455,52 +2539,62 @@ export async function voidLiveAccountingTransaction(
 // 13. Daily Z Cash Register Closures (/dailyCashClosures/{closureId})
 // ---------------------------------------------------------------------------
 
+function mapDailyCashClosureDoc(snap: QueryDocumentSnapshot<DocumentData>): DailyCashClosure {
+  const d = snap.data();
+  return {
+    id: snap.id,
+    closureNumber: String(d.closureNumber ?? snap.id),
+    dateIso: String(d.dateIso ?? ''),
+    closedAtLabel: String(d.closedAtLabel ?? '22:00'),
+    closedAtIso: String(d.closedAtIso ?? ''),
+    closedByName: String(d.closedByName ?? 'Dirección'),
+    fixedFloatEur: roundEur(Number(d.fixedFloatEur ?? 100)),
+    cashSalesEur: roundEur(Number(d.cashSalesEur ?? 0)),
+    cardSalesEur: roundEur(Number(d.cardSalesEur ?? 0)),
+    totalSalesEur: roundEur(Number(d.totalSalesEur ?? 0)),
+    cashCount: Number(d.cashCount ?? 0),
+    cardCount: Number(d.cardCount ?? 0),
+    expectedDrawerCashEur: roundEur(Number(d.expectedDrawerCashEur ?? 100)),
+    countedDrawerCashEur: roundEur(Number(d.countedDrawerCashEur ?? 100)),
+    varianceEur: roundEur(Number(d.varianceEur ?? 0)),
+    cashToWithdrawEur: roundEur(Number(d.cashToWithdrawEur ?? 0)),
+    paidMembersSummary: Array.isArray(d.paidMembersSummary)
+      ? d.paidMembersSummary.map(String)
+      : [],
+    emailRecipients: Array.isArray(d.emailRecipients) ? d.emailRecipients.map(String) : [],
+    emailSent: Boolean(d.emailSent),
+    emailSentAtIso:
+      typeof d.emailSentAtIso === 'string' && d.emailSentAtIso ? d.emailSentAtIso : undefined,
+    notes: typeof d.notes === 'string' && d.notes ? d.notes : undefined,
+  };
+}
+
 export function subscribeDailyCashClosures(
-  onData: (closures: DailyCashClosure[]) => void
+  onData: (closures: DailyCashClosure[]) => void,
+  onError?: (errorMessage: string) => void
 ): Unsubscribe {
   const q = query(collection(db, 'dailyCashClosures'), limit(120));
   return onSnapshot(
     q,
     (snapshot) => {
       const list: DailyCashClosure[] = snapshot.docs
-        .map((snap) => {
-          const d = snap.data();
-          return {
-            id: snap.id,
-            closureNumber: String(d.closureNumber ?? snap.id),
-            dateIso: String(d.dateIso ?? ''),
-            closedAtLabel: String(d.closedAtLabel ?? '22:00'),
-            closedAtIso: String(d.closedAtIso ?? ''),
-            closedByName: String(d.closedByName ?? 'Dirección'),
-            fixedFloatEur: roundEur(Number(d.fixedFloatEur ?? 200)),
-            cashSalesEur: roundEur(Number(d.cashSalesEur ?? 0)),
-            cardSalesEur: roundEur(Number(d.cardSalesEur ?? 0)),
-            totalSalesEur: roundEur(Number(d.totalSalesEur ?? 0)),
-            cashCount: Number(d.cashCount ?? 0),
-            cardCount: Number(d.cardCount ?? 0),
-            expectedDrawerCashEur: roundEur(Number(d.expectedDrawerCashEur ?? 200)),
-            countedDrawerCashEur: roundEur(Number(d.countedDrawerCashEur ?? 200)),
-            varianceEur: roundEur(Number(d.varianceEur ?? 0)),
-            cashToWithdrawEur: roundEur(Number(d.cashToWithdrawEur ?? 0)),
-            paidMembersSummary: Array.isArray(d.paidMembersSummary)
-              ? d.paidMembersSummary.map(String)
-              : [],
-            emailRecipients: Array.isArray(d.emailRecipients) ? d.emailRecipients.map(String) : [],
-            emailSent: Boolean(d.emailSent),
-            emailSentAtIso:
-              typeof d.emailSentAtIso === 'string' && d.emailSentAtIso
-                ? d.emailSentAtIso
-                : undefined,
-            notes: typeof d.notes === 'string' && d.notes ? d.notes : undefined,
-          };
-        })
+        .map(mapDailyCashClosureDoc)
         .sort((a, b) => b.closedAtIso.localeCompare(a.closedAtIso));
       onData(list);
     },
     (error) => {
       console.warn('[FitnessDreams] Error suscripción dailyCashClosures:', error);
+      onError?.(formatFirestoreErrorMessage(error, 'sincronizar los cierres de caja Z'));
     }
   );
+}
+
+export async function fetchDailyCashClosuresFromServer(): Promise<DailyCashClosure[]> {
+  const q = query(collection(db, 'dailyCashClosures'), limit(120));
+  const snapshot = await getDocsFromServer(q);
+  return snapshot.docs
+    .map(mapDailyCashClosureDoc)
+    .sort((a, b) => b.closedAtIso.localeCompare(a.closedAtIso));
 }
 
 export async function saveLiveDailyCashClosure(params: {
@@ -2690,6 +2784,94 @@ export async function updateLiveMemberFullProfile(
     }
   } catch (error) {
     throw new Error(formatFirestoreErrorMessage(error, 'actualizar la ficha del socio'));
+  }
+}
+
+/**
+ * Ensures a member document exists in Firestore (/members/{memberId}) by updating it if present
+ * or creating it if it only existed as a local seeded real member. Guarantees cross-PC cloud sync.
+ */
+export async function upsertLiveMemberRecord(member: LiveGymMember): Promise<LiveGymMember> {
+  const memberId = sanitizeId(member.id);
+  const memberRef = doc(db, 'members', memberId);
+  const existing = await getDocFromServer(memberRef).catch(() => null);
+  const cleanTier = normalizeMembershipTier(member.tier);
+
+  if (existing && existing.exists()) {
+    await updateLiveMemberFullProfile(memberId, {
+      name: member.name,
+      alias: member.alias,
+      avatarUrl: member.avatarUrl,
+      phone: member.phone,
+      email: member.email,
+      goal: member.goal,
+      assignedCoach: member.assignedCoach,
+      tier: cleanTier,
+      monthlyFee: member.monthlyFee,
+      billingDay: member.billingDay ?? 1,
+      feeStatus: member.feeStatus,
+    });
+    if (
+      typeof member.loyaltyPoints === 'number' ||
+      (Array.isArray(member.activityPacks) && member.activityPacks.length > 0)
+    ) {
+      await updateLiveMemberReceptionSettings(memberId, {
+        loyaltyPoints: member.loyaltyPoints,
+        activityPacks: member.activityPacks,
+      });
+    }
+    return { ...member, id: memberId, uid: memberId, tier: cleanTier };
+  }
+
+  const payload: Record<string, unknown> = {
+    uid: memberId,
+    memberCode: member.memberCode || generateMemberCodeFromUid(memberId),
+    name: clampText(member.name, 100, 'Socio'),
+    tier: cleanTier,
+    goal: clampText(member.goal || 'Sala general', 120, 'Sala general'),
+    feeStatus: normalizeFeeStatus(member.feeStatus),
+    monthlyFee: Math.max(0, Math.min(2000, roundEur(member.monthlyFee))),
+    billingDay: Math.min(28, Math.max(1, Math.round(member.billingDay ?? 1))),
+    loyaltyPoints: Math.max(0, Math.round(member.loyaltyPoints ?? 0)),
+    completedChallengesCount: 0,
+    streakDays: Math.max(0, Math.round(member.streakDays ?? 0)),
+    totalCheckIns: Math.max(0, Math.round(member.totalCheckIns ?? 0)),
+    lastCheckInLabel: clampText(member.lastCheckInLabel || 'Listo en la nube', 64),
+    daysSinceLastVisit: Math.max(0, Math.round(member.daysSinceLastVisit ?? 0)),
+    outreachStatus: member.outreachStatus || 'pendiente',
+    assignedCoach: clampText(member.assignedCoach || 'Javi Busta', 60, 'Javi Busta'),
+    isRealMember: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (member.memberNumber && member.memberNumber >= 1) payload.memberNumber = member.memberNumber;
+  if (member.alias?.trim()) payload.alias = clampText(member.alias, 40);
+  if (member.avatarUrl?.trim() && member.avatarUrl.trim().length <= 120000) {
+    payload.avatarUrl = member.avatarUrl.trim();
+  }
+  if (Array.isArray(member.activityPacks) && member.activityPacks.length > 0) {
+    payload.activityPacks = member.activityPacks.slice(0, 6).map((p) => ({
+      discipline: p.discipline,
+      packName: clampText(p.packName, 80),
+      totalClasses: Math.max(1, Math.min(50, Math.round(p.totalClasses))),
+      usedClasses: Math.max(0, Math.min(50, Math.round(p.usedClasses))),
+      avatarUrl: clampText(p.avatarUrl || '', 240),
+    }));
+  }
+
+  try {
+    await withCloudWriteTimeout(setDoc(memberRef, payload), `guardar a ${member.name} en la nube`);
+    if (member.email || member.phone) {
+      await setDoc(doc(db, 'members', memberId, 'private', 'contact'), {
+        uid: memberId,
+        email: clampText(member.email ?? '', 160),
+        phone: clampText(member.phone ?? '', 32),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+    return { ...member, id: memberId, uid: memberId, tier: cleanTier };
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, `guardar a ${member.name} en la nube`));
   }
 }
 

@@ -595,6 +595,10 @@ service cloud.firestore {
           'onDutyCoachLabel',
           'shiftNote',
           'nextMemberNumber',
+          'cashOpeningDateIso',
+          'cashOpeningAtMs',
+          'cashOpeningByName',
+          'cashFloatEur',
           'updatedByUid',
           'updatedAt'
         ])
@@ -603,6 +607,10 @@ service cloud.firestore {
         && data.onDutyCoachLabel is string && data.onDutyCoachLabel.size() >= 1 && data.onDutyCoachLabel.size() <= 80
         && (!('shiftNote' in data) || (data.shiftNote is string && data.shiftNote.size() <= 200))
         && data.nextMemberNumber is number && data.nextMemberNumber >= 1 && data.nextMemberNumber <= 999999
+        && (!('cashOpeningDateIso' in data) || (data.cashOpeningDateIso is string && data.cashOpeningDateIso.size() <= 16))
+        && (!('cashOpeningAtMs' in data) || (data.cashOpeningAtMs is number && data.cashOpeningAtMs >= 0))
+        && (!('cashOpeningByName' in data) || (data.cashOpeningByName is string && data.cashOpeningByName.size() <= 80))
+        && (!('cashFloatEur' in data) || (data.cashFloatEur is number && data.cashFloatEur >= 0 && data.cashFloatEur <= 10000))
         && isValidId(data.updatedByUid)
         && data.updatedAt is timestamp;
     }

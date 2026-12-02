@@ -8,7 +8,7 @@ import type {
   PaymentMethod,
 } from '../types/gym';
 
-export const FIXED_CASH_FLOAT_EUR = 200;
+export const FIXED_CASH_FLOAT_EUR = 100;
 export const MEMBERSHIP_PRICE_MONTHLY_EUR = 44;
 export const MEMBERSHIP_PRICE_QUARTERLY_EUR = 115;
 export const DAY_PASS_PRICE_EUR = 10;
@@ -285,9 +285,14 @@ export function computeDailyCashSummary(
   transactions: AccountingTransaction[],
   dateIso: string,
   fixedFloatEur: number = FIXED_CASH_FLOAT_EUR,
-  countedDrawerCashEur?: number
+  countedDrawerCashEur?: number,
+  shiftStartMs?: number
 ): DailyCashSummary {
-  const dayAll = transactions.filter((t) => t.dateIso === dateIso);
+  const dayAll = transactions.filter(
+    (t) =>
+      t.dateIso === dateIso &&
+      (typeof shiftStartMs !== 'number' || shiftStartMs <= 0 || t.createdAtMs >= shiftStartMs)
+  );
   const active = dayAll.filter((t) => t.status === 'cobrada');
   const voidedCount = dayAll.length - active.length;
 
@@ -1002,5 +1007,64 @@ export function computeMemberPaymentSummary(
     lastPaymentMethod: latest?.paymentMethod,
     lastPaymentAmountEur: latest ? roundEur(latest.finalAmountEur) : undefined,
   };
+}
+
+/**
+ * Matches a member by full name, alias, phone, email, full memberCode (e.g. FD-0007),
+ * or plain member number (e.g. "7", "07", "007", "0007", "#7").
+ */
+export function matchesMemberSearchQuery(
+  member: {
+    name?: string | null;
+    alias?: string | null;
+    memberCode?: string | null;
+    memberNumber?: number | null;
+    phone?: string | null;
+    email?: string | null;
+  },
+  rawQuery: string
+): boolean {
+  const trimmed = rawQuery.trim().toLowerCase();
+  if (!trimmed) return true;
+
+  const stripAccents = (s: string) =>
+    s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+  const qNorm = stripAccents(trimmed);
+  const nameNorm = stripAccents((member.name ?? '').toLowerCase());
+  const aliasNorm = stripAccents((member.alias ?? '').toLowerCase());
+  const codeLower = (member.memberCode ?? '').trim().toLowerCase();
+  const phoneClean = (member.phone ?? '').replace(/\s+/g, '').toLowerCase();
+  const emailLower = (member.email ?? '').trim().toLowerCase();
+
+  if (
+    nameNorm.includes(qNorm) ||
+    aliasNorm.includes(qNorm.replace(/^@/, '')) ||
+    codeLower.includes(qNorm) ||
+    (phoneClean && phoneClean.includes(qNorm.replace(/\s+/g, ''))) ||
+    (emailLower && emailLower.includes(qNorm))
+  ) {
+    return true;
+  }
+
+  // Numeric member number search: "1", "01", "001", "0001", "#1", "nº 1", "fd-1"
+  const digitsOnly = trimmed.replace(/^#|^n[º°o.]?\s*|^fd[\-\s]?/i, '').replace(/\s+/g, '');
+  if (/^\d+$/.test(digitsOnly)) {
+    const targetNum = Number.parseInt(digitsOnly, 10);
+    if (Number.isFinite(targetNum)) {
+      if (typeof member.memberNumber === 'number' && member.memberNumber === targetNum) {
+        return true;
+      }
+      const codeDigitsMatch = codeLower.match(/(\d+)/);
+      if (codeDigitsMatch) {
+        const codeNum = Number.parseInt(codeDigitsMatch[1], 10);
+        if (codeNum === targetNum || codeDigitsMatch[1].includes(digitsOnly)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
 }
 

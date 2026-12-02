@@ -864,6 +864,20 @@
         "nextMemberNumber": {
           "type": "number"
         },
+        "cashOpeningDateIso": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "cashOpeningAtMs": {
+          "type": "number"
+        },
+        "cashOpeningByName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "cashFloatEur": {
+          "type": "number"
+        },
         "updatedByUid": {
           "type": "string",
           "minLength": 1,
@@ -1094,7 +1108,7 @@
     },
     "DailyCashClosure": {
       "title": "DailyCashClosure",
-      "description": "Immutable nightly Z cash register closure stored as cloud backup with Cash/Card totals, fixed 200 EUR float reconciliation, paid member list, and email audit.",
+      "description": "Immutable nightly Z cash register closure stored as cloud backup with Cash/Card totals, fixed 100 EUR float reconciliation, paid member list, and email audit.",
       "type": "object",
       "properties": {
         "closureId": {
@@ -1337,7 +1351,7 @@
     },
     "/dailyCashClosures/{closureId}": {
       "schema": { "$ref": "#/entities/DailyCashClosure" },
-      "description": "Nightly Z cash register closures persisted in the cloud with fixed 200 EUR float reconciliation and email delivery audit."
+      "description": "Nightly Z cash register closures persisted in the cloud with fixed 100 EUR float reconciliation and email delivery audit."
     },
     "/photoCaptureSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/PhotoCaptureSession" },

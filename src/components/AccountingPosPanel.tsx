@@ -16,13 +16,17 @@ import {
   Download,
   FileSpreadsheet,
   History,
+  Lock,
   Mail,
   Plus,
   Receipt,
+  RefreshCw,
   RotateCcw,
+  Search,
   Send,
   ShieldCheck,
   Sparkles,
+  Sunrise,
   Trash2,
   Users,
   X,
@@ -31,6 +35,7 @@ import type {
   AccountingSaleCategory,
   AccountingTransaction,
   CashDenominationCounts,
+  ClubOperationsConfig,
   DailyCashClosure,
   PaymentMethod,
 } from '../types/gym';
@@ -42,7 +47,6 @@ import {
   MEMBERSHIP_PRICE_MONTHLY_EUR,
   MEMBERSHIP_PRICE_QUARTERLY_EUR,
   OFFICIAL_GYM_TARIFFS,
-  SALE_CATEGORY_LABELS,
   TORO_MANCUERNAS_AVATAR_URL,
   WEEK_PASS_PRICE_EUR,
   buildCashRegisterHistoryDays,
@@ -57,6 +61,7 @@ import {
   formatTimeHHmm,
   getLocalDateIso,
   isValidEmailAddress,
+  matchesMemberSearchQuery,
   roundEur,
   type CalculatorPlanId,
 } from '../utils/accountingLogic';
@@ -78,19 +83,29 @@ interface AccountingPosPanelProps {
   transactions: AccountingTransaction[];
   closures: DailyCashClosure[];
   cloudClosureIds?: string[];
+  clubOperationsConfig?: ClubOperationsConfig;
   emailRecipients: string[];
   onUpdateEmailRecipients: (next: string[]) => void;
   onRecordSale: (
     tx: AccountingTransaction,
     grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' }
-  ) => Promise<{ savedToCloud: boolean }>;
+  ) => Promise<{ savedToCloud: boolean; error?: string }>;
   onVoidSale: (txId: string, reason: string) => Promise<void>;
-  onSaveClosure: (closure: DailyCashClosure) => Promise<{ savedToCloud: boolean }>;
+  onSaveClosure: (closure: DailyCashClosure) => Promise<{ savedToCloud: boolean; error?: string }>;
   onMarkClosureEmailSent: (
     closureId: string,
     recipients: string[],
     sentAtIso: string
   ) => Promise<void>;
+  onOpenMorningCashRegister?: () => Promise<{
+    savedToCloud: boolean;
+    openedAtLabel: string;
+    dateIso: string;
+    error?: string;
+  }>;
+  onRefreshCloudSync?: () => Promise<{ count: number; error?: string }>;
+  isRefreshingCloud?: boolean;
+  onSignInGoogle?: (loginHintEmail?: string) => Promise<void>;
 }
 
 interface PendingEmailConfirmation {
@@ -124,19 +139,33 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   transactions,
   closures,
   cloudClosureIds,
+  clubOperationsConfig,
   emailRecipients,
   onUpdateEmailRecipients,
   onRecordSale,
   onVoidSale,
   onSaveClosure,
   onMarkClosureEmailSent,
+  onOpenMorningCashRegister,
+  onRefreshCloudSync,
+  isRefreshingCloud = false,
+  onSignInGoogle,
 }) => {
   const todayIso = useMemo(() => getLocalDateIso(), []);
   const [selectedDateIso, setSelectedDateIso] = useState<string>(todayIso);
   const [chartRangeDays, setChartRangeDays] = useState<7 | 14>(7);
   const [expandedHistoryDateIso, setExpandedHistoryDateIso] = useState<string | null>(todayIso);
 
+  // Morning cash register opening + Cloud sync notice
+  const [confirmMorningOpen, setConfirmMorningOpen] = useState(false);
+  const [openingCashBusy, setOpeningCashBusy] = useState(false);
+  const [topBannerNotice, setTopBannerNotice] = useState<{
+    tone: 'ok' | 'warn' | 'err';
+    text: string;
+  } | null>(null);
+
   // TPV / Cash Register state
+  const [memberSearchQuery, setMemberSearchQuery] = useState<string>('');
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
   const [walkInName, setWalkInName] = useState<string>('');
   const [posConcept, setPosConcept] = useState<string>('Cuota Mensual');
@@ -146,6 +175,8 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   const [posDiscountLabel, setPosDiscountLabel] = useState<string>('');
   const [posNotes, setPosNotes] = useState<string>('');
   const [charging, setCharging] = useState(false);
+  const [voidingLocked, setVoidingLocked] = useState(false);
+  const [lastChargedTxId, setLastChargedTxId] = useState<string | null>(null);
   const [posNotice, setPosNotice] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(
     null
   );
@@ -180,6 +211,12 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     [closures, transactions]
   );
 
+  const filteredPosMembers = useMemo(() => {
+    const q = memberSearchQuery.trim();
+    if (!q) return directoryMembers;
+    return directoryMembers.filter((m) => matchesMemberSearchQuery(m, q));
+  }, [directoryMembers, memberSearchQuery]);
+
   const selectedMember = useMemo(
     () => directoryMembers.find((m) => m.id === selectedMemberId) ?? null,
     [directoryMembers, selectedMemberId]
@@ -204,17 +241,69 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     );
   };
 
+  // Active morning shift opening timestamp (only applies to the date where Apertura de Caja was pressed)
+  const activeShiftStartMs = useMemo(() => {
+    if (
+      clubOperationsConfig?.cashOpeningDateIso === selectedDateIso &&
+      typeof clubOperationsConfig.cashOpeningAtMs === 'number' &&
+      clubOperationsConfig.cashOpeningAtMs > 0
+    ) {
+      return clubOperationsConfig.cashOpeningAtMs;
+    }
+    return undefined;
+  }, [clubOperationsConfig?.cashOpeningAtMs, clubOperationsConfig?.cashOpeningDateIso, selectedDateIso]);
+
+  const morningOpeningLabel = useMemo(() => {
+    if (!activeShiftStartMs) return null;
+    return formatTimeHHmm(new Date(activeShiftStartMs));
+  }, [activeShiftStartMs]);
+
   const dayTransactions = useMemo(
     () =>
       transactions
-        .filter((t) => t.dateIso === selectedDateIso)
+        .filter((t) => {
+          if (t.dateIso !== selectedDateIso) return false;
+          if (typeof activeShiftStartMs === 'number' && t.createdAtMs < activeShiftStartMs) {
+            return false;
+          }
+          return true;
+        })
         .sort((a, b) => b.createdAtMs - a.createdAtMs),
-    [selectedDateIso, transactions]
+    [activeShiftStartMs, selectedDateIso, transactions]
   );
 
+  // Double-charge protection: lock payment buttons when just charged OR when this member already paid this category today
+  const lockedPaidTx = useMemo<AccountingTransaction | null>(() => {
+    if (lastChargedTxId) {
+      const recent = transactions.find(
+        (t) => t.id === lastChargedTxId && t.status === 'cobrada'
+      );
+      if (recent) return recent;
+    }
+    if (selectedMember) {
+      const existingToday = dayTransactions.find(
+        (t) =>
+          t.status === 'cobrada' &&
+          t.category === posCategory &&
+          ((t.memberId &&
+            (t.memberId === selectedMember.id || t.memberId === selectedMember.uid)) ||
+            (selectedMember.memberCode && t.memberCode === selectedMember.memberCode))
+      );
+      if (existingToday) return existingToday;
+    }
+    return null;
+  }, [dayTransactions, lastChargedTxId, posCategory, selectedMember, transactions]);
+
   const baseSummary = useMemo(
-    () => computeDailyCashSummary(transactions, selectedDateIso, FIXED_CASH_FLOAT_EUR),
-    [selectedDateIso, transactions]
+    () =>
+      computeDailyCashSummary(
+        transactions,
+        selectedDateIso,
+        FIXED_CASH_FLOAT_EUR,
+        undefined,
+        activeShiftStartMs
+      ),
+    [activeShiftStartMs, selectedDateIso, transactions]
   );
 
   // Sync default cash drawer count to expected amount whenever expected cash changes (unless user already counted manually)
@@ -238,9 +327,10 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         transactions,
         selectedDateIso,
         FIXED_CASH_FLOAT_EUR,
-        countedDrawerEur
+        countedDrawerEur,
+        activeShiftStartMs
       ),
-    [countedDrawerEur, selectedDateIso, transactions]
+    [activeShiftStartMs, countedDrawerEur, selectedDateIso, transactions]
   );
 
   const chartData = useMemo(
@@ -280,6 +370,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     setPosBaseEur(String(preset.priceEur));
     setPosDiscountPct(0);
     setPosDiscountLabel('');
+    setLastChargedTxId(null);
     setPosNotice(null);
   };
 
@@ -292,13 +383,102 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     setPosBaseEur(String(roundEur(quote.subtotalEur + quote.extraAddonEur)));
     setPosDiscountPct(quote.appliedDiscountPct);
     setPosDiscountLabel(quote.appliedDiscountPct > 0 ? quote.discountLabel : '');
+    setLastChargedTxId(null);
     setPosNotice({
       tone: 'ok',
       text: `Presupuesto cargado en el TPV: ${formatEur(quote.totalEur)}. Pulsa Metálico o Tarjeta para cobrar.`,
     });
   };
 
+  const handleOpenMorningShift = async () => {
+    if (!onOpenMorningCashRegister) return;
+    setOpeningCashBusy(true);
+    setTopBannerNotice(null);
+    try {
+      const res = await onOpenMorningCashRegister();
+      setSelectedDateIso(res.dateIso);
+      setLastChargedTxId(null);
+      setConfirmMorningOpen(false);
+      setTopBannerNotice({
+        tone: res.savedToCloud ? 'ok' : 'warn',
+        text: res.savedToCloud
+          ? `Apertura de caja realizada a las ${res.openedAtLabel} · Turno a 0,00 € con ${formatEur(
+              FIXED_CASH_FLOAT_EUR
+            )} de cambio inicial (sincronizado en la nube).`
+          : `Apertura de caja realizada a las ${res.openedAtLabel} en modo local (${
+              res.error || 'conecta Google para sincronizar con el otro ordenador'
+            }).`,
+      });
+    } catch (err) {
+      setTopBannerNotice({
+        tone: 'err',
+        text:
+          err instanceof Error ? err.message : 'No se pudo completar la apertura de caja.',
+      });
+    } finally {
+      setOpeningCashBusy(false);
+    }
+  };
+
+  const handleManualCloudRefresh = async () => {
+    if (!onRefreshCloudSync) return;
+    const res = await onRefreshCloudSync();
+    if (res.error) {
+      setTopBannerNotice({ tone: 'err', text: res.error });
+    } else {
+      setTopBannerNotice({
+        tone: 'ok',
+        text: `Sincronización completada en tiempo real (${res.count} socios, cobros y caja actualizados desde la nube).`,
+      });
+    }
+  };
+
+  const handleVoidLockedCharge = async () => {
+    if (!lockedPaidTx) return;
+    setVoidingLocked(true);
+    try {
+      await onVoidSale(lockedPaidTx.id, 'Borrado por error desde TPV');
+      const receipt = lockedPaidTx.receiptNumber;
+      const amountText = formatEur(lockedPaidTx.finalAmountEur);
+      const memberLabel = lockedPaidTx.memberName;
+      setLastChargedTxId(null);
+      setPosNotice({
+        tone: 'warn',
+        text: `Cobro borrado (${receipt} · ${amountText} de ${memberLabel}). Los botones de Metálico y Tarjeta vuelven a estar activos.`,
+      });
+    } catch (err) {
+      setPosNotice({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'No se pudo borrar el cobro.',
+      });
+    } finally {
+      setVoidingLocked(false);
+    }
+  };
+
+  const handlePrepareNextSale = () => {
+    setLastChargedTxId(null);
+    setSelectedMemberId('');
+    setMemberSearchQuery('');
+    setWalkInName('');
+    setPosNotes('');
+    setPosNotice(null);
+  };
+
   const handleChargePos = async (method: PaymentMethod) => {
+    // Hard double-charge guard: if already charged, alert and block duplicate payment
+    if (lockedPaidTx) {
+      const paidMethodLabel =
+        lockedPaidTx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta';
+      setPosNotice({
+        tone: 'err',
+        text: `¡AVISO: Ya cobrado! Ticket ${lockedPaidTx.receiptNumber} (${formatEur(
+          lockedPaidTx.finalAmountEur
+        )} en ${paidMethodLabel}) para ${lockedPaidTx.memberName} ya está registrado. No se ha duplicado el cobro. Si te equivocaste, pulsa «Borrar cobro».`,
+      });
+      return;
+    }
+
     if (posFinalEur <= 0) {
       setPosNotice({
         tone: 'err',
@@ -345,18 +525,22 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     setPosNotice(null);
     try {
       const res = await onRecordSale(tx, grantGymPass);
+      setLastChargedTxId(tx.id);
       const tokenNote = grantGymPass
         ? ` · Añadido Bono Toro con Mancuernas (${
             grantGymPass.passType === 'pase-semana' ? '7 fichas' : '1 ficha'
           }) a ${selectedMember?.name}.`
         : '';
+      const cloudNote = res.savedToCloud
+        ? ' Sincronizado en la nube.'
+        : res.error
+          ? ` Guardado local (${res.error}).`
+          : ' Guardado en modo local (conecta Google arriba para sincronizar con el otro ordenador).';
       setPosNotice({
         tone: res.savedToCloud ? 'ok' : 'warn',
-        text: `Cobro registrado (${tx.receiptNumber}) · ${formatEur(tx.finalAmountEur)} en ${
+        text: `COBRADO (${tx.receiptNumber}) · ${formatEur(tx.finalAmountEur)} en ${
           method === 'efectivo' ? 'Metálico' : 'Tarjeta'
-        } para ${memberDisplayName}.${tokenNote}${
-          res.savedToCloud ? ' Guardado en la nube.' : ' Guardado en modo local.'
-        }`,
+        } para ${memberDisplayName}.${tokenNote}${cloudNote}`,
       });
       setWalkInName('');
       setPosNotes('');
@@ -581,61 +765,192 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* TOP BAR: DATE SELECTOR + CLOUD STATUS + QUICK EXCEL */}
-      <div className="rounded-2xl bg-[#0D121B] border border-amber-400/30 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <p className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-            <Receipt className="w-4 h-4" />
-            Contabilidad, TPV y Caja Registradora · FitnessDreams
-          </p>
-          <h2 className="text-xl sm:text-2xl font-bold text-white">
-            Gestión de Cobros, Cuadre Diario (Z) y Copia en la Nube
-          </h2>
-          <p className="text-xs text-slate-400">
-            Todas las altas, cuotas, bonos Toro y pases diarios se registran aquí automáticamente.
-            Fondo fijo diario en caja:{' '}
-            <strong className="font-mono tabular-nums text-amber-200">
-              {formatEur(FIXED_CASH_FLOAT_EUR)}
-            </strong>
-            .
-          </p>
+      {/* TOP BAR: APERTURA DE CAJA + CLOUD SYNC + DATE SELECTOR + EXCEL + CIERRE Z */}
+      <div className="rounded-2xl bg-[#0D121B] border-2 border-amber-400/35 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+              <Receipt className="w-4 h-4" />
+              Contabilidad, TPV y Caja Registradora · FitnessDreams
+            </p>
+            <h2 className="text-xl sm:text-2xl font-bold text-white">
+              Gestión de Cobros, Apertura Mañana y Cierre Diario (Z)
+            </h2>
+            <p className="text-xs text-slate-400">
+              Cambio inicial fijo en caja:{' '}
+              <strong className="font-mono tabular-nums text-amber-200">
+                {formatEur(FIXED_CASH_FLOAT_EUR)}
+              </strong>
+              {morningOpeningLabel ? (
+                <span className="text-emerald-300 font-semibold">
+                  {' '}
+                  · Caja abierta hoy a las {morningOpeningLabel}
+                  {clubOperationsConfig?.cashOpeningByName
+                    ? ` (${clubOperationsConfig.cashOpeningByName})`
+                    : ''}
+                </span>
+              ) : (
+                <span> · Pulsa «Apertura de Caja» al abrir por la mañana para empezar a 0,00 €.</span>
+              )}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <label className="flex items-center gap-2 rounded-xl bg-[#06080D] border-2 border-white/15 px-3 min-h-[44px] text-xs text-slate-300">
+              <span>Jornada:</span>
+              <input
+                type="date"
+                value={selectedDateIso}
+                onChange={(e) => {
+                  setSelectedDateIso(e.target.value || todayIso);
+                  setLastChargedTxId(null);
+                }}
+                aria-label="Seleccionar fecha contable"
+                className="bg-transparent font-mono font-bold text-white focus:outline-none"
+              />
+            </label>
+
+            {onOpenMorningCashRegister && (
+              <button
+                type="button"
+                onClick={() => setConfirmMorningOpen((prev) => !prev)}
+                className="min-h-[44px] px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border-2 border-emerald-400/60 text-xs font-black text-emerald-200 flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
+              >
+                <Sunrise className="w-4 h-4 text-emerald-300" />
+                Apertura de Caja
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleDownloadCurrentExcel}
+              className="min-h-[44px] px-3.5 rounded-xl bg-[#131B28] hover:border-amber-400 border-2 border-white/15 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+              Excel Día
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenCloseZConfirmModal}
+              className="min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 border-2 border-amber-300 text-[#04070D] text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
+            >
+              <Send className="w-4 h-4" />
+              Cerrar Caja Z
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <label className="flex items-center gap-2 rounded-xl bg-[#06080D] border border-white/15 px-3 min-h-[42px] text-xs text-slate-300">
-            <span>Jornada:</span>
-            <input
-              type="date"
-              value={selectedDateIso}
-              onChange={(e) => setSelectedDateIso(e.target.value || todayIso)}
-              aria-label="Seleccionar fecha contable"
-              className="bg-transparent font-mono font-bold text-white focus:outline-none"
-            />
-          </label>
+        {/* Cloud Sync Status Bar so both PCs verify live cloud sync at a glance */}
+        <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          {isLiveAdmin && authUser ? (
+            <div className="flex items-center gap-2 text-emerald-300 font-semibold">
+              <Cloud className="w-4 h-4 shrink-0" />
+              <span>
+                Sincronización en la nube activa ·{' '}
+                <strong className="font-mono text-white">{authUser.email}</strong>
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-amber-200 font-semibold">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                Modo local: inicia sesión con Google para sincronizar socios y cobros entre
+                ordenadores.
+              </span>
+            </div>
+          )}
 
-          <button
-            type="button"
-            onClick={handleDownloadCurrentExcel}
-            className="min-h-[42px] px-3.5 rounded-xl bg-[#131B28] hover:border-amber-400 border border-white/15 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-            Excel Día (.xlsx)
-          </button>
-
-          <button
-            type="button"
-            onClick={handleOpenCloseZConfirmModal}
-            className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black flex items-center gap-1.5 cursor-pointer"
-          >
-            <Send className="w-4 h-4" />
-            Cerrar Caja Z
-          </button>
+          <div className="flex items-center gap-2">
+            {!isLiveAdmin && onSignInGoogle && (
+              <button
+                type="button"
+                onClick={() => void onSignInGoogle()}
+                className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black cursor-pointer"
+              >
+                Conectar Google (Nube)
+              </button>
+            )}
+            {onRefreshCloudSync && (
+              <button
+                type="button"
+                disabled={isRefreshingCloud}
+                onClick={() => void handleManualCloudRefresh()}
+                className="min-h-[34px] px-3 rounded-lg bg-[#06080D] hover:border-amber-400 border border-white/20 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-amber-300 ${isRefreshingCloud ? 'animate-spin' : ''}`}
+                />
+                {isRefreshingCloud ? 'Sincronizando...' : 'Sincronizar ahora'}
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Confirmation Panel for Morning Apertura de Caja */}
+        {confirmMorningOpen && (
+          <div className="rounded-xl bg-emerald-950/35 border-2 border-emerald-400/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5 text-xs">
+              <p className="font-black text-emerald-200 flex items-center gap-1.5">
+                <Sunrise className="w-4 h-4" />
+                Confirmar Apertura de Caja de Mañana
+              </p>
+              <p className="text-slate-200">
+                Pondrá el turno de hoy a <strong className="font-mono text-white">0,00 €</strong> en
+                ventas y dejará el cambio inicial en{' '}
+                <strong className="font-mono text-amber-300">
+                  {formatEur(FIXED_CASH_FLOAT_EUR)}
+                </strong>
+                . Los cobros y cajas anteriores siguen guardados en el Historial.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setConfirmMorningOpen(false)}
+                className="min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={openingCashBusy}
+                onClick={() => void handleOpenMorningShift()}
+                className="min-h-[38px] px-4 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-[#04070D] text-xs font-black cursor-pointer"
+              >
+                {openingCashBusy ? 'Abriendo caja...' : 'Sí, Abrir Caja (0 € · 100 € cambio)'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {topBannerNotice && (
+          <div
+            role={topBannerNotice.tone === 'err' ? 'alert' : 'status'}
+            className={`rounded-xl px-4 py-2.5 border text-xs font-semibold flex items-center justify-between gap-2 ${
+              topBannerNotice.tone === 'err'
+                ? 'bg-rose-950/50 border-rose-500/45 text-rose-100'
+                : topBannerNotice.tone === 'ok'
+                  ? 'bg-emerald-950/50 border-emerald-500/45 text-emerald-100'
+                  : 'bg-amber-950/50 border-amber-500/45 text-amber-100'
+            }`}
+          >
+            <span>{topBannerNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setTopBannerNotice(null)}
+              aria-label="Cerrar aviso"
+              className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* KPI STRIP: METÁLICO | TARJETA | TOTAL Z | FONDO FIJO 200 € */}
+      {/* KPI STRIP: METÁLICO | TARJETA | TOTAL Z | FONDO FIJO 100 € */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="rounded-2xl bg-[#0D121B] border border-emerald-500/35 p-4 space-y-1">
+        <div className="rounded-2xl bg-[#0D121B] border-2 border-emerald-500/35 p-4 space-y-1">
           <div className="flex items-center justify-between text-xs font-semibold text-emerald-300">
             <span>Metálico ({selectedDateIso === todayIso ? 'Hoy' : selectedDateIso})</span>
             <Banknote className="w-4 h-4 shrink-0" />
@@ -651,7 +966,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-[#0D121B] border border-sky-500/35 p-4 space-y-1">
+        <div className="rounded-2xl bg-[#0D121B] border-2 border-sky-500/35 p-4 space-y-1">
           <div className="flex items-center justify-between text-xs font-semibold text-sky-300">
             <span>Tarjeta TPV</span>
             <CreditCard className="w-4 h-4 shrink-0" />
@@ -667,7 +982,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-[#0D121B] border border-amber-400/50 p-4 space-y-1">
+        <div className="rounded-2xl bg-[#0D121B] border-2 border-amber-400/55 p-4 space-y-1">
           <div className="flex items-center justify-between text-xs font-semibold text-amber-300">
             <span>Total Ventas (Caja Z)</span>
             <Sparkles className="w-4 h-4 shrink-0" />
@@ -683,9 +998,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-[#0D121B] border border-white/15 p-4 space-y-1">
+        <div className="rounded-2xl bg-[#0D121B] border-2 border-white/15 p-4 space-y-1">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
-            <span>Fondo Fijo Cambio</span>
+            <span>Cambio Inicial Caja</span>
             <Coins className="w-4 h-4 text-amber-300 shrink-0" />
           </div>
           <p className="text-2xl sm:text-3xl font-black font-mono tabular-nums text-white">
@@ -697,294 +1012,396 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         </div>
       </div>
 
-      {/* ROW 2: TPV CAJA REGISTRADORA (7 cols) + CALCULADORA DE CUOTAS Y DESCUENTOS -10% (5 cols) */}
+      {/* ROW 2: MODERNIZED TPV CAJA REGISTRADORA (7 cols) + CALCULADORA DE CUOTAS Y DESCUENTOS -10% (5 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* TPV REGISTER */}
+        {/* TPV REGISTER CONSOLE */}
         <section
           aria-label="TPV Caja Registradora"
-          className="lg:col-span-7 rounded-2xl bg-[#0D121B] border border-amber-400/35 p-5 sm:p-6 space-y-5"
+          className="lg:col-span-7 rounded-2xl bg-[#0B1019] border-2 border-amber-400/45 shadow-[0_18px_48px_rgba(0,0,0,0.5)] p-5 sm:p-6 space-y-5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10">
             <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                TPV · Caja Registradora Rápida
+              <p className="text-xs font-black uppercase tracking-widest text-amber-300">
+                TERMINAL PUNTO DE VENTA · TPV FITNESSDREAMS
               </p>
               <h3 className="text-lg sm:text-xl font-bold text-white mt-0.5">
-                Cobrar cuota, pase Toro con Mancuernas o bono
+                Selecciona tarifa, busca socio por nombre o nº y cobra
               </h3>
             </div>
-            <span className="text-xs font-mono text-slate-400">
-              {isLiveAdmin ? 'Sincronizado en la nube' : 'Modo local'}
+            <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-[#06080D] border border-white/15 text-slate-200">
+              {selectedDateIso}
             </span>
           </div>
 
-          {/* Preset tactile POS keys */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            <button
-              type="button"
-              onClick={() =>
-                applyPosPreset({
-                  concept: 'Cuota Mensual',
-                  category: 'mensualidad',
-                  priceEur: MEMBERSHIP_PRICE_MONTHLY_EUR,
-                })
-              }
-              className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                posCategory === 'mensualidad'
-                  ? 'bg-amber-400/15 border-amber-400 text-white'
-                  : 'bg-[#06080D] border-white/10 text-slate-200 hover:border-white/25'
-              }`}
-            >
-              <p className="text-xs font-bold">Cuota Mensual</p>
-              <p className="text-lg font-black font-mono tabular-nums text-amber-300 mt-0.5">
-                44,00 €
-              </p>
-              <p className="text-[11px] text-slate-400">Acceso mes completo</p>
-            </button>
+          {/* MODERN HIGH-CONTRAST TACTILE TARIFF KEYPAD */}
+          <div className="space-y-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              1 · Botonera rápida de tarifas
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={() =>
+                  applyPosPreset({
+                    concept: 'Cuota Mensual',
+                    category: 'mensualidad',
+                    priceEur: MEMBERSHIP_PRICE_MONTHLY_EUR,
+                  })
+                }
+                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                  posCategory === 'mensualidad'
+                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                }`}
+              >
+                <p className="text-xs font-extrabold uppercase tracking-wide">Cuota Mensual</p>
+                <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
+                  44,00 €
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">Acceso mes completo</p>
+              </button>
 
-            <button
-              type="button"
-              onClick={() =>
-                applyPosPreset({
-                  concept: 'Cuota Trimestral (3 meses)',
-                  category: 'trimestral',
-                  priceEur: MEMBERSHIP_PRICE_QUARTERLY_EUR,
-                })
-              }
-              className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                posCategory === 'trimestral'
-                  ? 'bg-amber-400/15 border-amber-400 text-white'
-                  : 'bg-[#06080D] border-white/10 text-slate-200 hover:border-white/25'
-              }`}
-            >
-              <p className="text-xs font-bold">Cuota Trimestral</p>
-              <p className="text-lg font-black font-mono tabular-nums text-amber-300 mt-0.5">
-                115,00 €
-              </p>
-              <p className="text-[11px] text-slate-400">3 meses completos</p>
-            </button>
+              <button
+                type="button"
+                onClick={() =>
+                  applyPosPreset({
+                    concept: 'Cuota Trimestral (3 meses)',
+                    category: 'trimestral',
+                    priceEur: MEMBERSHIP_PRICE_QUARTERLY_EUR,
+                  })
+                }
+                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                  posCategory === 'trimestral'
+                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                }`}
+              >
+                <p className="text-xs font-extrabold uppercase tracking-wide">Trimestral</p>
+                <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
+                  115,00 €
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">3 meses completos</p>
+              </button>
 
-            <button
-              type="button"
-              onClick={() =>
-                applyPosPreset({
-                  concept: 'Pase 1 Día · 1 ficha Toro con Mancuernas',
-                  category: 'pase-dia',
-                  priceEur: DAY_PASS_PRICE_EUR,
-                })
-              }
-              className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                posCategory === 'pase-dia'
-                  ? 'bg-amber-400/15 border-amber-400 text-white'
-                  : 'bg-[#06080D] border-white/10 text-slate-200 hover:border-white/25'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1.5">
-                <p className="text-xs font-bold">Pase 1 Día</p>
-                <img
-                  src={TORO_MANCUERNAS_AVATAR_URL}
-                  alt="Toro con Mancuernas"
-                  className="w-6 h-6 rounded-md object-cover border border-amber-400/50"
-                />
-              </div>
-              <p className="text-lg font-black font-mono tabular-nums text-amber-300 mt-0.5">
-                10,00 €
-              </p>
-              <p className="text-[11px] text-slate-400">1 Toro con Mancuernas</p>
-            </button>
+              <button
+                type="button"
+                onClick={() =>
+                  applyPosPreset({
+                    concept: 'Pase 1 Día · 1 ficha Toro con Mancuernas',
+                    category: 'pase-dia',
+                    priceEur: DAY_PASS_PRICE_EUR,
+                  })
+                }
+                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                  posCategory === 'pase-dia'
+                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <p className="text-xs font-extrabold uppercase tracking-wide">Pase 1 Día</p>
+                  <img
+                    src={TORO_MANCUERNAS_AVATAR_URL}
+                    alt="Toro con Mancuernas"
+                    className="w-6 h-6 rounded-md object-cover border border-amber-400/60"
+                  />
+                </div>
+                <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
+                  10,00 €
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">1 Toro con Mancuernas</p>
+              </button>
 
-            <button
-              type="button"
-              onClick={() =>
-                applyPosPreset({
-                  concept: 'Pase 1 Semana · 7 fichas Toro con Mancuernas',
-                  category: 'pase-semana',
-                  priceEur: WEEK_PASS_PRICE_EUR,
-                })
-              }
-              className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                posCategory === 'pase-semana'
-                  ? 'bg-amber-400/15 border-amber-400 text-white'
-                  : 'bg-[#06080D] border-white/10 text-slate-200 hover:border-white/25'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1.5">
-                <p className="text-xs font-bold">Pase 1 Semana</p>
-                <img
-                  src={TORO_MANCUERNAS_AVATAR_URL}
-                  alt="Toro con Mancuernas"
-                  className="w-6 h-6 rounded-md object-cover border border-amber-400/50"
-                />
-              </div>
-              <p className="text-lg font-black font-mono tabular-nums text-amber-300 mt-0.5">
-                25,00 €
-              </p>
-              <p className="text-[11px] text-slate-400">7 Toros con Mancuernas</p>
-            </button>
+              <button
+                type="button"
+                onClick={() =>
+                  applyPosPreset({
+                    concept: 'Pase 1 Semana · 7 fichas Toro con Mancuernas',
+                    category: 'pase-semana',
+                    priceEur: WEEK_PASS_PRICE_EUR,
+                  })
+                }
+                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                  posCategory === 'pase-semana'
+                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <p className="text-xs font-extrabold uppercase tracking-wide">Pase 1 Semana</p>
+                  <img
+                    src={TORO_MANCUERNAS_AVATAR_URL}
+                    alt="Toro con Mancuernas"
+                    className="w-6 h-6 rounded-md object-cover border border-amber-400/60"
+                  />
+                </div>
+                <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
+                  25,00 €
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">7 Toros con Mancuernas</p>
+              </button>
 
-            <button
-              type="button"
-              onClick={() =>
-                applyPosPreset({
-                  concept: 'Bono Clases Toro (Jiu-Jitsu / Boxeo / Jumping)',
-                  category: 'bono-toro',
-                  priceEur: 45,
-                })
-              }
-              className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                posCategory === 'bono-toro'
-                  ? 'bg-amber-400/15 border-amber-400 text-white'
-                  : 'bg-[#06080D] border-white/10 text-slate-200 hover:border-white/25'
-              }`}
-            >
-              <p className="text-xs font-bold">Bono Toro Clases</p>
-              <p className="text-lg font-black font-mono tabular-nums text-white mt-0.5">
-                Editable €
-              </p>
-              <p className="text-[11px] text-slate-400">BJJ · Boxeo · Jumping</p>
-            </button>
+              <button
+                type="button"
+                onClick={() =>
+                  applyPosPreset({
+                    concept: 'Bono Clases Toro (Jiu-Jitsu / Boxeo / Jumping)',
+                    category: 'bono-toro',
+                    priceEur: 45,
+                  })
+                }
+                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                  posCategory === 'bono-toro'
+                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                }`}
+              >
+                <p className="text-xs font-extrabold uppercase tracking-wide">Bono Clases</p>
+                <p className="text-xl font-black font-mono tabular-nums text-white mt-1">
+                  45,00 €
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">BJJ · Boxeo · Jumping</p>
+              </button>
 
-            <button
-              type="button"
-              onClick={() =>
-                applyPosPreset({
-                  concept: 'Fit Café / Suplementación / Tienda',
-                  category: 'fit-cafe-tienda',
-                  priceEur: 6,
-                })
-              }
-              className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                posCategory === 'fit-cafe-tienda'
-                  ? 'bg-amber-400/15 border-amber-400 text-white'
-                  : 'bg-[#06080D] border-white/10 text-slate-200 hover:border-white/25'
-              }`}
-            >
-              <p className="text-xs font-bold">Fit Café / Tienda</p>
-              <p className="text-lg font-black font-mono tabular-nums text-white mt-0.5">
-                Editable €
-              </p>
-              <p className="text-[11px] text-slate-400">Batidos · Merch · Agua</p>
-            </button>
+              <button
+                type="button"
+                onClick={() =>
+                  applyPosPreset({
+                    concept: 'Fit Café / Suplementación / Tienda',
+                    category: 'fit-cafe-tienda',
+                    priceEur: 6,
+                  })
+                }
+                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                  posCategory === 'fit-cafe-tienda'
+                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                }`}
+              >
+                <p className="text-xs font-extrabold uppercase tracking-wide">Fit Café</p>
+                <p className="text-xl font-black font-mono tabular-nums text-white mt-1">
+                  6,00 €
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">Batidos · Merch · Agua</p>
+              </button>
+            </div>
           </div>
 
-          {/* Member & Amount details */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="block space-y-1">
-              <span className="text-xs font-semibold text-slate-300">Socio registrado</span>
-              <select
-                value={selectedMemberId}
-                onChange={(e) => setSelectedMemberId(e.target.value)}
-                aria-label="Seleccionar socio para cobrar"
-                className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
-              >
-                <option value="">Cliente nuevo / Visitante sin ficha</option>
-                {directoryMembers.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.memberCode})
-                  </option>
-                ))}
-              </select>
-            </label>
+          {/* 2 · MEMBER SEARCH BY NUMBER OR NAME + TICKET DETAILS */}
+          <div className="rounded-xl bg-[#060910] border-2 border-slate-800 p-4 space-y-3.5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              2 · Buscar socio (por nombre, @alias o nº de socio) y detalle del ticket
+            </p>
 
-            {selectedMember ? (
-              <div className="rounded-xl bg-[#06080D] border border-amber-400/25 px-3 py-2 flex items-center gap-2.5">
-                <MemberAvatar
-                  name={selectedMember.name}
-                  avatarUrl={selectedMember.avatarUrl}
-                  size="md"
-                  accent="gold"
-                  onClick={() =>
-                    setLightboxMember({
-                      name: selectedMember.name,
-                      memberCode: selectedMember.memberCode,
-                      subtitle: `${selectedMember.tier} · ${selectedMember.feeStatus === 'al-dia' ? 'Al día' : 'Pendiente'}`,
-                      avatarUrl: selectedMember.avatarUrl,
-                    })
-                  }
-                />
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-white truncate">{selectedMember.name}</p>
-                  <p className="text-[11px] font-mono text-amber-300 truncate">
-                    {selectedMember.memberCode} · {selectedMember.tier}
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <label className="block space-y-1">
-                <span className="text-xs font-semibold text-slate-300">
-                  Nombre cliente / visitante
-                </span>
+            {/* Instant Search by Member Number or Name */}
+            <div className="space-y-2">
+              <div className="relative">
+                <Search className="w-4 h-4 text-amber-300 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
-                  type="text"
-                  value={walkInName}
-                  onChange={(e) => setWalkInName(e.target.value)}
-                  placeholder="Ej. Laura Martín (Pase 1 Día)"
-                  className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
-                />
-              </label>
-            )}
-
-            <label className="block space-y-1 sm:col-span-2">
-              <span className="text-xs font-semibold text-slate-300">Concepto del ticket</span>
-              <input
-                type="text"
-                value={posConcept}
-                onChange={(e) => setPosConcept(e.target.value)}
-                className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-amber-400"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-xs font-semibold text-slate-300">Importe base (€)</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={posBaseEur}
-                onChange={(e) => setPosBaseEur(e.target.value)}
-                className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-base font-mono font-bold tabular-nums text-white focus:outline-none focus:border-amber-400"
-              />
-            </label>
-
-            <div className="space-y-1">
-              <span className="text-xs font-semibold text-slate-300">
-                Descuento Pareja / Familia
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  aria-pressed={posDiscountPct === 10}
-                  onClick={() => {
-                    if (posDiscountPct === 10) {
-                      setPosDiscountPct(0);
-                      setPosDiscountLabel('');
-                    } else {
-                      setPosDiscountPct(10);
-                      setPosDiscountLabel('Pareja / Familia -10%');
+                  type="search"
+                  value={memberSearchQuery}
+                  onChange={(e) => setMemberSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && filteredPosMembers.length > 0) {
+                      e.preventDefault();
+                      setSelectedMemberId(filteredPosMembers[0].id);
+                      setLastChargedTxId(null);
+                      setPosNotice(null);
                     }
                   }}
-                  className={`flex-1 min-h-[42px] rounded-xl border text-xs font-bold cursor-pointer ${
-                    posDiscountPct === 10
-                      ? 'bg-amber-400/20 border-amber-400 text-amber-200'
-                      : 'bg-[#06080D] border-white/15 text-slate-300 hover:border-white/30'
-                  }`}
+                  aria-label="Buscar socio en TPV por nombre o número de socio"
+                  placeholder="Buscar por nº socio (ej. 1, 001, FD-0001), nombre o @alias..."
+                  className="w-full min-h-[44px] pl-10 pr-3 rounded-xl bg-[#0D131F] border-2 border-slate-700/90 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              {memberSearchQuery.trim().length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto">
+                  {filteredPosMembers.length === 0 ? (
+                    <p className="sm:col-span-2 text-xs text-slate-400 py-1.5 px-2">
+                      Sin socios que coincidan con «{memberSearchQuery}».
+                    </p>
+                  ) : (
+                    filteredPosMembers.slice(0, 6).map((m) => {
+                      const active = selectedMemberId === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedMemberId(m.id);
+                            setMemberSearchQuery('');
+                            setLastChargedTxId(null);
+                            setPosNotice(null);
+                          }}
+                          className={`p-2 rounded-xl border-2 text-left flex items-center gap-2 cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-amber-400/20 border-amber-400'
+                              : 'bg-[#0D131F] border-slate-700/70 hover:border-amber-400/70'
+                          }`}
+                        >
+                          <MemberAvatar
+                            name={m.name}
+                            avatarUrl={m.avatarUrl}
+                            size="xs"
+                            accent="gold"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-white truncate">{m.name}</p>
+                            <p className="text-[10px] font-mono text-amber-300 truncate">
+                              {m.memberCode} · {m.feeStatus === 'al-dia' ? 'Al día' : 'Pendiente'}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-300">Socio seleccionado</span>
+                <select
+                  value={selectedMemberId}
+                  onChange={(e) => {
+                    setSelectedMemberId(e.target.value);
+                    setLastChargedTxId(null);
+                    setPosNotice(null);
+                  }}
+                  aria-label="Seleccionar socio para cobrar"
+                  className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
                 >
-                  {posDiscountPct === 10 ? '✓ -10% Pareja/Familia' : 'Aplicar -10%'}
-                </button>
+                  <option value="">Cliente nuevo / Visitante sin ficha</option>
+                  {directoryMembers.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.memberCode} · {m.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {selectedMember ? (
+                <div className="rounded-xl bg-[#0D131F] border-2 border-amber-400/40 px-3 py-2 flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <MemberAvatar
+                      name={selectedMember.name}
+                      avatarUrl={selectedMember.avatarUrl}
+                      size="md"
+                      accent="gold"
+                      onClick={() =>
+                        setLightboxMember({
+                          name: selectedMember.name,
+                          memberCode: selectedMember.memberCode,
+                          subtitle: `${selectedMember.tier} · ${selectedMember.feeStatus === 'al-dia' ? 'Al día' : 'Pendiente'}`,
+                          avatarUrl: selectedMember.avatarUrl,
+                        })
+                      }
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-white truncate">{selectedMember.name}</p>
+                      <p className="text-[11px] font-mono text-amber-300 truncate">
+                        {selectedMember.memberCode} · {selectedMember.tier}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedMemberId('');
+                      setLastChargedTxId(null);
+                      setPosNotice(null);
+                    }}
+                    aria-label="Quitar socio seleccionado"
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-300">
+                    Nombre cliente / visitante
+                  </span>
+                  <input
+                    type="text"
+                    value={walkInName}
+                    onChange={(e) => setWalkInName(e.target.value)}
+                    placeholder="Ej. Laura Martín (Pase 1 Día)"
+                    className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                  />
+                </label>
+              )}
+
+              <label className="block space-y-1 sm:col-span-2">
+                <span className="text-xs font-semibold text-slate-300">Concepto del ticket</span>
                 <input
                   type="text"
-                  value={posNotes}
-                  onChange={(e) => setPosNotes(e.target.value)}
-                  placeholder="Nota opcional..."
-                  aria-label="Nota del cobro"
-                  className="flex-1 min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                  value={posConcept}
+                  onChange={(e) => {
+                    setPosConcept(e.target.value);
+                    setLastChargedTxId(null);
+                  }}
+                  className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-sm text-white focus:outline-none focus:border-amber-400"
                 />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-300">Importe base (€)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={posBaseEur}
+                  onChange={(e) => {
+                    setPosBaseEur(e.target.value);
+                    setLastChargedTxId(null);
+                  }}
+                  className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-base font-mono font-bold tabular-nums text-white focus:outline-none focus:border-amber-400"
+                />
+              </label>
+
+              <div className="space-y-1">
+                <span className="text-xs font-semibold text-slate-300">
+                  Descuento Pareja / Familia
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-pressed={posDiscountPct === 10}
+                    onClick={() => {
+                      if (posDiscountPct === 10) {
+                        setPosDiscountPct(0);
+                        setPosDiscountLabel('');
+                      } else {
+                        setPosDiscountPct(10);
+                        setPosDiscountLabel('Pareja / Familia -10%');
+                      }
+                    }}
+                    className={`flex-1 min-h-[42px] rounded-xl border-2 text-xs font-bold cursor-pointer transition-colors ${
+                      posDiscountPct === 10
+                        ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                        : 'bg-[#0D131F] border-slate-700/80 text-slate-300 hover:border-white/30'
+                    }`}
+                  >
+                    {posDiscountPct === 10 ? '✓ -10% Familia' : 'Aplicar -10%'}
+                  </button>
+                  <input
+                    type="text"
+                    value={posNotes}
+                    onChange={(e) => setPosNotes(e.target.value)}
+                    placeholder="Nota opcional..."
+                    aria-label="Nota del cobro"
+                    className="flex-1 min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                  />
+                </div>
               </div>
             </div>
           </div>
 
           {(posCategory === 'pase-dia' || posCategory === 'pase-semana') && (
-            <div className="rounded-xl bg-[#06080D] border border-amber-400/35 p-3 flex items-center gap-3">
+            <div className="rounded-xl bg-[#060910] border-2 border-amber-400/40 p-3 flex items-center gap-3">
               <img
                 src={TORO_MANCUERNAS_AVATAR_URL}
                 alt="Avatar Toro con Mancuernas"
@@ -1003,18 +1420,36 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             </div>
           )}
 
-          {/* BIG TACTILE CHARGE BUTTONS */}
-          <div className="rounded-2xl bg-[#06080D] border border-white/10 p-4 space-y-3">
-            <div className="flex items-baseline justify-between">
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Total a cobrar ahora
-                {posDiscountPct > 0 ? ` (Dto. -${posDiscountPct}%)` : ''}
-              </span>
+          {/* 3 · HIGH-CONTRAST PAYMENT DECK WITH DARKENED "COBRADO" LOCK + UNDO BUTTON */}
+          <div
+            className={`rounded-2xl p-4 sm:p-5 space-y-3.5 border-2 transition-colors ${
+              lockedPaidTx
+                ? 'bg-[#05070B] border-slate-700/90'
+                : 'bg-[#060910] border-amber-400/35'
+            }`}
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="space-y-0.5">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  3 · {lockedPaidTx ? 'Estado del cobro' : 'Total a cobrar ahora'}
+                  {posDiscountPct > 0 && !lockedPaidTx ? ` (Dto. -${posDiscountPct}%)` : ''}
+                </span>
+                {lockedPaidTx && (
+                  <p className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5" />
+                    COBRADO · {lockedPaidTx.receiptNumber} ·{' '}
+                    {lockedPaidTx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'} ·{' '}
+                    {lockedPaidTx.memberName}
+                  </p>
+                )}
+              </div>
               <span
                 data-testid="tpv-final-amount"
-                className="text-3xl font-black font-mono tabular-nums text-amber-300"
+                className={`text-3xl font-black font-mono tabular-nums ${
+                  lockedPaidTx ? 'text-slate-500' : 'text-amber-300'
+                }`}
               >
-                {formatEur(posFinalEur)}
+                {formatEur(lockedPaidTx ? lockedPaidTx.finalAmountEur : posFinalEur)}
               </span>
             </div>
 
@@ -1022,36 +1457,111 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               <button
                 type="button"
                 disabled={charging}
+                aria-disabled={Boolean(lockedPaidTx)}
                 onClick={() => void handleChargePos('efectivo')}
-                className="min-h-[52px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-[#04070D] font-black text-sm flex items-center justify-center gap-2 cursor-pointer"
+                className={`min-h-[60px] px-4 rounded-xl border-2 font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all ${
+                  lockedPaidTx
+                    ? lockedPaidTx.paymentMethod === 'efectivo'
+                      ? 'bg-[#0B1018] border-emerald-900/90 text-emerald-500/80 shadow-inner'
+                      : 'bg-[#090C12] border-slate-800 text-slate-600'
+                    : 'bg-emerald-500 hover:bg-emerald-400 border-emerald-300 text-[#04070D] shadow-[0_8px_22px_rgba(16,185,129,0.28)] active:scale-[0.98]'
+                }`}
               >
-                <Banknote className="w-5 h-5" />
-                Cobrar en Metálico · {formatEur(posFinalEur)}
+                {lockedPaidTx ? (
+                  lockedPaidTx.paymentMethod === 'efectivo' ? (
+                    <>
+                      <CheckCircle2 className="w-5 h-5" />
+                      COBRADO METÁLICO · {formatEur(lockedPaidTx.finalAmountEur)}
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-4 h-4" />
+                      METÁLICO BLOQUEADO
+                    </>
+                  )
+                ) : (
+                  <>
+                    <Banknote className="w-5 h-5" />
+                    Cobrar en Metálico · {formatEur(posFinalEur)}
+                  </>
+                )}
               </button>
+
               <button
                 type="button"
                 disabled={charging}
+                aria-disabled={Boolean(lockedPaidTx)}
                 onClick={() => void handleChargePos('tarjeta')}
-                className="min-h-[52px] px-4 rounded-xl bg-sky-400 hover:bg-sky-300 disabled:opacity-50 text-[#04070D] font-black text-sm flex items-center justify-center gap-2 cursor-pointer"
+                className={`min-h-[60px] px-4 rounded-xl border-2 font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all ${
+                  lockedPaidTx
+                    ? lockedPaidTx.paymentMethod === 'tarjeta'
+                      ? 'bg-[#0B1018] border-sky-900/90 text-sky-400/80 shadow-inner'
+                      : 'bg-[#090C12] border-slate-800 text-slate-600'
+                    : 'bg-sky-400 hover:bg-sky-300 border-sky-200 text-[#04070D] shadow-[0_8px_22px_rgba(56,189,248,0.28)] active:scale-[0.98]'
+                }`}
               >
-                <CreditCard className="w-5 h-5" />
-                Cobrar con Tarjeta · {formatEur(posFinalEur)}
+                {lockedPaidTx ? (
+                  lockedPaidTx.paymentMethod === 'tarjeta' ? (
+                    <>
+                      <CheckCircle2 className="w-5 h-5" />
+                      COBRADO TARJETA · {formatEur(lockedPaidTx.finalAmountEur)}
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-4 h-4" />
+                      TARJETA BLOQUEADA
+                    </>
+                  )
+                ) : (
+                  <>
+                    <CreditCard className="w-5 h-5" />
+                    Cobrar con Tarjeta · {formatEur(posFinalEur)}
+                  </>
+                )}
               </button>
             </div>
+
+            {lockedPaidTx && (
+              <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5">
+                <button
+                  type="button"
+                  disabled={voidingLocked}
+                  onClick={() => void handleVoidLockedCharge()}
+                  className="min-h-[42px] px-4 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border-2 border-rose-500/70 text-rose-100 text-xs font-black inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 transition-all active:scale-[0.98]"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  {voidingLocked ? 'Borrando cobro...' : 'Borrar / Anular este cobro'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handlePrepareNextSale}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#162033] hover:bg-[#1E2B44] border-2 border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
+                >
+                  <Plus className="w-4 h-4 text-amber-300" />
+                  Siguiente cobro / Otro socio
+                </button>
+              </div>
+            )}
           </div>
 
           {posNotice && (
             <div
               role={posNotice.tone === 'err' ? 'alert' : 'status'}
-              className={`rounded-xl px-4 py-3 border text-xs font-semibold ${
+              className={`rounded-xl px-4 py-3 border-2 text-xs font-semibold flex items-start gap-2 ${
                 posNotice.tone === 'err'
-                  ? 'bg-rose-950/50 border-rose-500/45 text-rose-100'
+                  ? 'bg-rose-950/60 border-rose-500/65 text-rose-100'
                   : posNotice.tone === 'ok'
-                    ? 'bg-emerald-950/50 border-emerald-500/45 text-emerald-100'
-                    : 'bg-amber-950/50 border-amber-500/45 text-amber-100'
+                    ? 'bg-emerald-950/55 border-emerald-500/55 text-emerald-100'
+                    : 'bg-amber-950/55 border-amber-500/55 text-amber-100'
               }`}
             >
-              {posNotice.text}
+              {posNotice.tone === 'err' ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-300" />
+              )}
+              <span>{posNotice.text}</span>
             </div>
           )}
         </section>
@@ -1465,7 +1975,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         </div>
       </section>
 
-      {/* ROW 4: ARQUEO DE CAJA (200 € FONDO FIJO) + CIERRE Z + GMAIL + NUBE */}
+      {/* ROW 4: ARQUEO DE CAJA (100 € FONDO FIJO) + CIERRE Z + GMAIL + NUBE */}
       <section
         aria-label="Arqueo de caja y Cierre Z nocturno"
         className="rounded-2xl bg-[#0D121B] border-2 border-amber-400/45 p-5 sm:p-6 space-y-5"
@@ -1657,7 +2167,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   </span>
                 </div>
                 <div className="flex justify-between text-slate-300">
-                  <span>Efectivo esperado (200 € + Metálico)</span>
+                  <span>Efectivo esperado ({formatEur(FIXED_CASH_FLOAT_EUR)} + Metálico)</span>
                   <span className="font-mono tabular-nums text-white">
                     {formatEur(liveSummary.expectedDrawerCashEur)}
                   </span>

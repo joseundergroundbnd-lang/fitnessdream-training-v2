@@ -1,4 +1,7 @@
-import { handleSendPushRequest, type SendPushRequestBody } from '../../src/server/webPushHandler';
+import {
+  handleSendPushRequest,
+  type SendPushRequestBody,
+} from '../../src/server/webPushHandler.js';
 
 interface ApiRequest {
   method?: string;
@@ -16,10 +19,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return;
   }
 
-  const result = await handleSendPushRequest({
-    authHeader: typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
-    body: (req.body || {}) as SendPushRequestBody,
-  });
+  try {
+    const result = await handleSendPushRequest({
+      authHeader:
+        typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
+      body: (req.body || {}) as SendPushRequestBody,
+    });
 
-  res.status(result.status).json(result.payload);
+    res.status(result.status).json(result.payload);
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Internal push dispatch error',
+    });
+  }
 }

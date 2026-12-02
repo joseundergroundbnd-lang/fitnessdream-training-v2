@@ -10,6 +10,7 @@ import {
   CreditCard,
   Eye,
   Flame,
+  Lock,
   Megaphone,
   MessageSquare,
   Plus,
@@ -69,6 +70,7 @@ import {
   getLocalDateIso,
   getTierBasePriceEur,
   mapTierToSaleCategory,
+  matchesMemberSearchQuery,
   mergeOrAddGymAccessToroPack,
 } from '../utils/accountingLogic';
 import {
@@ -217,14 +219,22 @@ interface AdminDashboardViewProps {
   onRecordAccountingSale: (
     tx: AccountingTransaction,
     grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' }
-  ) => Promise<{ savedToCloud: boolean }>;
+  ) => Promise<{ savedToCloud: boolean; error?: string }>;
   onVoidAccountingSale: (txId: string, reason: string) => Promise<void>;
-  onSaveDailyCashClosure: (closure: DailyCashClosure) => Promise<{ savedToCloud: boolean }>;
+  onSaveDailyCashClosure: (
+    closure: DailyCashClosure
+  ) => Promise<{ savedToCloud: boolean; error?: string }>;
   onMarkClosureEmailSent: (
     closureId: string,
     recipients: string[],
     sentAtIso: string
   ) => Promise<void>;
+  onOpenMorningCashRegister?: () => Promise<{
+    savedToCloud: boolean;
+    openedAtLabel: string;
+    dateIso: string;
+    error?: string;
+  }>;
 }
 
 const CHALLENGE_CATEGORIES: MonthlyChallengeCategory[] = [
@@ -298,6 +308,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onVoidAccountingSale,
   onSaveDailyCashClosure,
   onMarkClosureEmailSent,
+  onOpenMorningCashRegister,
 }) => {
   const [subtab, setSubtab] = useState<DireccionSubtab>('recepcion');
 
@@ -307,6 +318,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [selectedDirectoryMemberId, setSelectedDirectoryMemberId] = useState<string>('');
   const [busyUserAction, setBusyUserAction] = useState(false);
   const [userActionNotice, setUserActionNotice] = useState<string | null>(null);
+  const [userActionTone, setUserActionTone] = useState<'ok' | 'warn'>('ok');
   const [qrPreviewMember, setQrPreviewMember] = useState<DirectoryMemberWithSource | null>(null);
   const [lightboxMember, setLightboxMember] = useState<DirectoryMemberWithSource | null>(null);
   const [photoCaptureMember, setPhotoCaptureMember] = useState<DirectoryMemberWithSource | null>(
@@ -358,19 +370,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   );
 
   const filteredDirectoryMembers = useMemo(() => {
-    const q = userSearch.trim().toLowerCase();
+    const q = userSearch.trim();
     return directoryMembers.filter((m) => {
       if (userFilter === 'pendiente' && m.feeStatus !== 'pendiente') return false;
       if (userFilter === 'bonos' && (!m.activityPacks || m.activityPacks.length === 0)) {
         return false;
       }
       if (!q) return true;
-      return (
-        m.name.toLowerCase().includes(q) ||
-        (m.alias && m.alias.toLowerCase().includes(q)) ||
-        m.memberCode.toLowerCase().includes(q) ||
-        (m.phone && m.phone.toLowerCase().includes(q))
-      );
+      return matchesMemberSearchQuery(m, q);
     });
   }, [directoryMembers, userFilter, userSearch]);
 
@@ -383,6 +390,28 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       null,
     [directoryMembers, filteredDirectoryMembers, selectedDirectoryMemberId]
   );
+
+  // Detect if active member already has an active fee/membership payment today (double-charge lock)
+  const activeTodayMemberFeeTx = useMemo<AccountingTransaction | null>(() => {
+    if (!activeDirectoryMember) return null;
+    const todayIso = getLocalDateIso();
+    const memberTxs = filterTransactionsForMember(accountingTransactions, {
+      memberId: activeDirectoryMember.id,
+      uid: activeDirectoryMember.uid,
+      memberCode: activeDirectoryMember.memberCode,
+      memberName: activeDirectoryMember.name,
+    });
+    return (
+      memberTxs.find(
+        (tx) =>
+          tx.status === 'cobrada' &&
+          tx.dateIso === todayIso &&
+          (tx.category === 'mensualidad' ||
+            tx.category === 'trimestral' ||
+            tx.source === 'renovacion')
+      ) ?? null
+    );
+  }, [accountingTransactions, activeDirectoryMember]);
 
   const activeMemberDossier = useMemo(() => {
     if (!activeDirectoryMember) return null;
@@ -521,6 +550,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   const handleQuickCollectMemberFee = async (method: PaymentMethod) => {
     if (!activeDirectoryMember) return;
+    // Double-charge protection: block duplicate charge if already paid today
+    if (activeTodayMemberFeeTx) {
+      setUserActionTone('warn');
+      setUserActionNotice(
+        `¡AVISO: Ya cobrado hoy! ${activeDirectoryMember.name} ya tiene cobrada la cuota (${formatEur(
+          activeTodayMemberFeeTx.finalAmountEur
+        )} en ${
+          activeTodayMemberFeeTx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'
+        } · ${activeTodayMemberFeeTx.receiptNumber}). No se ha duplicado. Si te equivocaste, pulsa «Borrar cobro».`
+      );
+      return;
+    }
+
     setBusyUserAction(true);
     try {
       const amount =
@@ -532,7 +574,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       if (activeDirectoryMember.feeStatus === 'pendiente') {
         await onToggleLiveMemberFee(activeDirectoryMember.id, 'al-dia');
       }
-      await onRecordAccountingSale({
+      const res = await onRecordAccountingSale({
         id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         receiptNumber: buildNextReceiptNumber(todayIso, accountingTransactions),
         dateIso: todayIso,
@@ -551,12 +593,38 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
         createdAtMs: now.getTime(),
       });
+      setUserActionTone(res.savedToCloud ? 'ok' : 'warn');
       setUserActionNotice(
-        `Cobro de ${formatEur(amount)} (${
+        `COBRADO ${formatEur(amount)} (${
           method === 'efectivo' ? 'Metálico' : 'Tarjeta'
-        }) registrado en Gestión y cuota al día para ${activeDirectoryMember.name}.`
+        }) para ${activeDirectoryMember.name}.${
+          res.savedToCloud
+            ? ' Guardado en la nube.'
+            : ` Guardado local (${res.error || 'conecta Google para sincronizar'}).`
+        }`
       );
-      window.setTimeout(() => setUserActionNotice(null), 4000);
+    } finally {
+      setBusyUserAction(false);
+    }
+  };
+
+  const handleVoidActiveTodayFee = async () => {
+    if (!activeDirectoryMember || !activeTodayMemberFeeTx) return;
+    setBusyUserAction(true);
+    try {
+      await onVoidAccountingSale(
+        activeTodayMemberFeeTx.id,
+        'Borrado por error desde ficha de socio'
+      );
+      if (activeDirectoryMember.feeStatus === 'al-dia') {
+        await onToggleLiveMemberFee(activeDirectoryMember.id, 'pendiente');
+      }
+      setUserActionTone('warn');
+      setUserActionNotice(
+        `Cobro ${activeTodayMemberFeeTx.receiptNumber} (${formatEur(
+          activeTodayMemberFeeTx.finalAmountEur
+        )}) borrado para ${activeDirectoryMember.name}. Puedes volver a cobrar correctamente.`
+      );
     } finally {
       setBusyUserAction(false);
     }
@@ -770,7 +838,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         />
       )}
 
-      {/* TAB 1B: GESTIÓN — CONTABILIDAD, TPV, GRÁFICAS, ARQUEO 200 € Y CIERRE Z CON GMAIL */}
+      {/* TAB 1B: GESTIÓN — CONTABILIDAD, TPV, GRÁFICAS, ARQUEO 100 € Y CIERRE Z CON GMAIL */}
       {subtab === 'gestion' && (
         <AccountingPosPanel
           authUser={authUser}
@@ -779,12 +847,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           transactions={accountingTransactions}
           closures={dailyCashClosures}
           cloudClosureIds={cloudClosureIds}
+          clubOperationsConfig={clubOperationsConfig}
           emailRecipients={accountingEmailRecipients}
           onUpdateEmailRecipients={onUpdateAccountingEmailRecipients}
           onRecordSale={onRecordAccountingSale}
           onVoidSale={onVoidAccountingSale}
           onSaveClosure={onSaveDailyCashClosure}
           onMarkClosureEmailSent={onMarkClosureEmailSent}
+          onOpenMorningCashRegister={onOpenMorningCashRegister}
+          onRefreshCloudSync={onRefreshLiveMembers}
+          isRefreshingCloud={isRefreshingMembers}
+          onSignInGoogle={onSignInGoogle}
         />
       )}
 
@@ -797,7 +870,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
                 Directorio Completo de Socios
               </p>
-              <h2 className="text-xl font-bold text-white mt-0.5">Buscar por nombre o alias</h2>
+              <h2 className="text-xl font-bold text-white mt-0.5">
+                Buscar por nombre, alias o nº socio
+              </h2>
             </div>
 
             <div className="relative">
@@ -807,7 +882,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 value={userSearch}
                 onChange={(e) => setUserSearch(e.target.value)}
                 aria-label="Buscar socio por nombre, alias o número de socio"
-                placeholder="Buscar nombre, @alias o FD-00..."
+                placeholder="Nombre, @alias o nº socio (ej. 1, 001, FD-0001)..."
                 className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-[#06080D] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
               />
             </div>
@@ -907,10 +982,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <>
                 {userActionNotice && (
                   <div
-                    role="status"
-                    className="rounded-xl bg-emerald-950/50 border border-emerald-500/45 px-4 py-2.5 text-xs font-semibold text-emerald-200"
+                    role={userActionTone === 'warn' ? 'alert' : 'status'}
+                    className={`rounded-xl px-4 py-2.5 border text-xs font-semibold flex items-center justify-between gap-2 ${
+                      userActionTone === 'warn'
+                        ? 'bg-amber-950/55 border-amber-400/60 text-amber-100'
+                        : 'bg-emerald-950/50 border-emerald-500/45 text-emerald-200'
+                    }`}
                   >
-                    {userActionNotice}
+                    <span>{userActionNotice}</span>
+                    <button
+                      type="button"
+                      onClick={() => setUserActionNotice(null)}
+                      aria-label="Cerrar aviso"
+                      className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 )}
 
@@ -1271,34 +1358,93 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         </form>
                       )}
 
-                      {/* Quick Cobro -> Gestión */}
-                      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/8">
+                      {/* Quick Cobro -> Gestión (with darkened COBRADO lock + Undo button) */}
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
                         <span className="text-[11px] font-semibold text-slate-400 mr-1">
-                          Cobrar cuota en Gestión:
+                          {activeTodayMemberFeeTx ? 'Cuota cobrada hoy:' : 'Cobrar cuota en Gestión:'}
                         </span>
                         <button
                           type="button"
                           disabled={busyUserAction}
+                          aria-disabled={Boolean(activeTodayMemberFeeTx)}
                           onClick={() => void handleQuickCollectMemberFee('efectivo')}
-                          className="min-h-[32px] px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/45 text-[11px] font-bold text-emerald-200 inline-flex items-center gap-1 cursor-pointer"
+                          className={`min-h-[34px] px-3 rounded-lg border-2 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            activeTodayMemberFeeTx
+                              ? activeTodayMemberFeeTx.paymentMethod === 'efectivo'
+                                ? 'bg-[#090D14] border-emerald-900/90 text-emerald-500/80'
+                                : 'bg-[#070A10] border-slate-800 text-slate-600'
+                              : 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/60 text-emerald-200'
+                          }`}
                         >
-                          <Banknote className="w-3.5 h-3.5" />
-                          Cobrar Metálico
+                          {activeTodayMemberFeeTx ? (
+                            activeTodayMemberFeeTx.paymentMethod === 'efectivo' ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                Cobrado Metálico
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="w-3 h-3" />
+                                Metálico
+                              </>
+                            )
+                          ) : (
+                            <>
+                              <Banknote className="w-3.5 h-3.5" />
+                              Cobrar Metálico
+                            </>
+                          )}
                         </button>
                         <button
                           type="button"
                           disabled={busyUserAction}
+                          aria-disabled={Boolean(activeTodayMemberFeeTx)}
                           onClick={() => void handleQuickCollectMemberFee('tarjeta')}
-                          className="min-h-[32px] px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/45 text-[11px] font-bold text-sky-200 inline-flex items-center gap-1 cursor-pointer"
+                          className={`min-h-[34px] px-3 rounded-lg border-2 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            activeTodayMemberFeeTx
+                              ? activeTodayMemberFeeTx.paymentMethod === 'tarjeta'
+                                ? 'bg-[#090D14] border-sky-900/90 text-sky-400/80'
+                                : 'bg-[#070A10] border-slate-800 text-slate-600'
+                              : 'bg-sky-500/20 hover:bg-sky-500/35 border-sky-400/60 text-sky-200'
+                          }`}
                         >
-                          <CreditCard className="w-3.5 h-3.5" />
-                          Cobrar Tarjeta
+                          {activeTodayMemberFeeTx ? (
+                            activeTodayMemberFeeTx.paymentMethod === 'tarjeta' ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                Cobrado Tarjeta
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="w-3 h-3" />
+                                Tarjeta
+                              </>
+                            )
+                          ) : (
+                            <>
+                              <CreditCard className="w-3.5 h-3.5" />
+                              Cobrar Tarjeta
+                            </>
+                          )}
                         </button>
+
+                        {activeTodayMemberFeeTx && (
+                          <button
+                            type="button"
+                            disabled={busyUserAction}
+                            onClick={() => void handleVoidActiveTodayFee()}
+                            className="min-h-[34px] px-3 rounded-lg bg-rose-950/60 hover:bg-rose-900/75 border-2 border-rose-500/70 text-[11px] font-black text-rose-100 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Borrar cobro
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           disabled={busyUserAction}
                           onClick={() => void handleGrantToroMancuernasPass('pase-dia', 'efectivo')}
-                          className="min-h-[32px] px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-bold text-amber-200 cursor-pointer"
+                          className="min-h-[34px] px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-bold text-amber-200 cursor-pointer"
                         >
                           + 1 Día (10 € · 1 Toro)
                         </button>
@@ -1308,7 +1454,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           onClick={() =>
                             void handleGrantToroMancuernasPass('pase-semana', 'efectivo')
                           }
-                          className="min-h-[32px] px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-bold text-amber-200 cursor-pointer"
+                          className="min-h-[34px] px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-bold text-amber-200 cursor-pointer"
                         >
                           + 1 Semana (25 € · 7 Toros)
                         </button>

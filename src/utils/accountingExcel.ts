@@ -26,7 +26,7 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
 
 /**
  * Generates a real multi-sheet .xlsx Excel workbook for the nightly Z Cash Closure:
- *  - Sheet 1: "Resumen Caja Z" (Totals, Cash vs Card, 200€ fixed float, variance, withdrawal, category breakdown)
+ *  - Sheet 1: "Resumen Caja Z" (Totals, Cash vs Card, 100€ fixed float, variance, withdrawal, category breakdown)
  *  - Sheet 2: "Cobros y Socios" (Every member who paid that day with receipt, method, discount & status)
  *  - Sheet 3: "Historico Cierres Z" (Cloud backup log of recent Z closures)
  */
@@ -60,7 +60,7 @@ export function buildClosureExcelArtifact(params: {
     ['', '', ''],
     ['ARQUEO Y FONDO DE CAMBIO', 'IMPORTE (€)', 'ESTADO'],
     ['Fondo fijo de cambio (siempre en caja)', roundEur(closure.fixedFloatEur), 'Se queda en cajón para mañana'],
-    ['Efectivo esperado en cajón (Fondo + Metálico)', roundEur(closure.expectedDrawerCashEur), '200,00 € + ventas efectivo'],
+    ['Efectivo esperado en cajón (Fondo + Metálico)', roundEur(closure.expectedDrawerCashEur), `${formatEur(closure.fixedFloatEur)} + ventas efectivo`],
     ['Efectivo contado físicamente (Arqueo)', roundEur(closure.countedDrawerCashEur), 'Recuento billetes y monedas'],
     [
       'Descuadre de caja',
@@ -72,7 +72,7 @@ export function buildClosureExcelArtifact(params: {
           : 'Faltante en cajón',
     ],
     [
-      'Efectivo neto a retirar (dejando 200,00 €)',
+      `Efectivo neto a retirar (dejando ${formatEur(closure.fixedFloatEur)})`,
       roundEur(closure.cashToWithdrawEur),
       'Ingreso / sobre recaudación',
     ],

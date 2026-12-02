@@ -55,7 +55,11 @@ import {
   createWalkInPilotMember,
   deleteLiveClubAnnouncement,
   deleteLiveMember,
+  fetchAccountingTransactionsFromServer,
   fetchAllLiveMembersFromServer,
+  fetchClubOperationsConfigFromServer,
+  fetchDailyCashClosuresFromServer,
+  fetchLiveMessagesFromServer,
   logLiveWorkoutSession,
   markLiveClosureEmailSent,
   publishClubAnnouncement,
@@ -89,6 +93,7 @@ import {
   updateLiveClubAnnouncement,
   updateLiveMemberFullProfile,
   updateLiveMemberReceptionSettings,
+  upsertLiveMemberRecord,
   upsertSignedInMemberProfile,
   voidLiveAccountingTransaction,
   type LiveAccessLog,
@@ -224,6 +229,7 @@ import {
   type StandaloneAppId,
 } from './utils/appIdentity';
 import {
+  FIXED_CASH_FLOAT_EUR,
   buildNextReceiptNumber,
   consumeGymAccessToroToken,
   filterTransactionsForMember,
@@ -573,6 +579,9 @@ export default function App() {
   const membersHydratedRef = useRef<boolean>(false);
   const autoCreatedSelfUidRef = useRef<string | null>(null);
   const syncingWalkInIdsRef = useRef<Set<string>>(new Set());
+  const syncingTxIdsRef = useRef<Set<string>>(new Set());
+  const syncingClosureIdsRef = useRef<Set<string>>(new Set());
+  const lastFocusSyncMsRef = useRef<number>(0);
   const profileRef = useRef<MemberProfile>(state.profile);
   const [localDemoFeeOverrides, setLocalDemoFeeOverrides] = useState<Record<string, FeeStatus>>({});
   const [localDemoSettingsOverrides, setLocalDemoSettingsOverrides] = useState<
@@ -1009,8 +1018,32 @@ export default function App() {
       );
       unsubs.push(subscribeAuthorizedStaff(setLiveAuthorizedStaff));
       unsubs.push(subscribeStaffTimeLogs(setLiveStaffTimeLogs));
-      unsubs.push(subscribeAccountingTransactions(setLiveAccountingTransactions));
-      unsubs.push(subscribeDailyCashClosures(setLiveDailyCashClosures));
+      unsubs.push(
+        subscribeAccountingTransactions(setLiveAccountingTransactions, (accErr) => {
+          setAuthNotice({
+            tone: 'warning',
+            message: `Aviso al sincronizar cobros de caja: ${accErr}`,
+          });
+        })
+      );
+      unsubs.push(
+        subscribeDailyCashClosures(setLiveDailyCashClosures, (closureErr) => {
+          setAuthNotice({
+            tone: 'warning',
+            message: `Aviso al sincronizar cierres de caja Z: ${closureErr}`,
+          });
+        })
+      );
+
+      // Immediate server-direct pull so opening PC B immediately gets the freshest cloud records
+      void Promise.allSettled([
+        fetchAllLiveMembersFromServer().then(setLiveMembers),
+        fetchAccountingTransactionsFromServer().then(setLiveAccountingTransactions),
+        fetchDailyCashClosuresFromServer().then(setLiveDailyCashClosures),
+        fetchClubOperationsConfigFromServer().then((cfg) => {
+          if (cfg) setLiveOperationsConfig(cfg);
+        }),
+      ]);
     }
 
     return () => {
@@ -1018,9 +1051,55 @@ export default function App() {
     };
   }, [authUser, isLiveAdmin]);
 
-  // Auto-upload any locally created walk-in members (local_pilot_*) to Firestore once an authorized gym/coach account connects
+  // Refresh from Firestore server when returning to the app/tab (fixes idle WebChannel lag across PCs & closed-app mobile chat wakeups)
   useEffect(() => {
-    if (!authUser || !isLiveAdmin) return;
+    if (!authUser) return;
+    const effectiveAdmin = Boolean(
+      isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email))
+    );
+
+    const runVisibilityRefresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusSyncMsRef.current < 10_000) return;
+      lastFocusSyncMsRef.current = now;
+
+      void fetchLiveMessagesFromServer(effectiveAdmin, authUser.uid)
+        .then((freshMsgs) => {
+          setLiveMessages(freshMsgs);
+        })
+        .catch(() => {});
+
+      if (notificationPermission === 'granted') {
+        void registerDeviceForBackgroundPush({ user: authUser, isLiveAdmin: effectiveAdmin });
+      }
+
+      if (effectiveAdmin) {
+        void Promise.allSettled([
+          fetchAllLiveMembersFromServer().then(setLiveMembers),
+          fetchAccountingTransactionsFromServer().then(setLiveAccountingTransactions),
+          fetchDailyCashClosuresFromServer().then(setLiveDailyCashClosures),
+          fetchClubOperationsConfigFromServer().then((cfg) => {
+            if (cfg) setLiveOperationsConfig(cfg);
+          }),
+        ]);
+      }
+    };
+
+    window.addEventListener('focus', runVisibilityRefresh);
+    document.addEventListener('visibilitychange', runVisibilityRefresh);
+    return () => {
+      window.removeEventListener('focus', runVisibilityRefresh);
+      document.removeEventListener('visibilitychange', runVisibilityRefresh);
+    };
+  }, [authUser, isLiveAdmin, notificationPermission]);
+
+  // Auto-upload any locally created walk-in members (local_pilot_*) WITH THEIR PHOTO & SETTINGS to Firestore once an authorized gym/coach account connects
+  useEffect(() => {
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    if (!authUser || !effectiveAdmin) return;
     const pendingWalkIns = state.walkInMembers.filter(
       (m) => isPendingLocalWalkIn(m) && !syncingWalkInIdsRef.current.has(m.id)
     );
@@ -1035,11 +1114,17 @@ export default function App() {
         try {
           const uploaded = await createWalkInPilotMember({
             name: localMember.name,
+            alias: localMember.alias,
+            avatarUrl: localMember.avatarUrl,
             phone: localMember.phone || '600 000 000',
             email: localMember.email || '',
             tier: localMember.tier,
+            monthlyFee: localMember.monthlyFee,
+            billingDay: localMember.billingDay,
             feeStatus: localMember.feeStatus,
             assignedCoach: localMember.assignedCoach || 'Javi Busta',
+            activityPacks: localMember.activityPacks,
+            memberNumber: localMember.memberNumber,
           });
           if (!cancelled) {
             setLiveMembers((prev) => [uploaded, ...prev.filter((m) => m.id !== uploaded.id)]);
@@ -1067,8 +1152,8 @@ export default function App() {
           tone: 'success',
           message:
             syncedIds.length === 1
-              ? 'Se ha sincronizado 1 socio local en la nube. Ya aparece en Coach Javi y Recepción en todos los dispositivos.'
-              : `Se han sincronizado ${syncedIds.length} socios locales en la nube. Ya aparecen en Coach Javi y Recepción en todos los dispositivos.`,
+              ? 'Se ha sincronizado 1 socio local (con su foto) en la nube. Ya aparece en todos los ordenadores.'
+              : `Se han sincronizado ${syncedIds.length} socios locales en la nube. Ya aparecen en todos los ordenadores.`,
         });
       }
     })();
@@ -1077,6 +1162,70 @@ export default function App() {
       cancelled = true;
     };
   }, [authUser, isLiveAdmin, state.walkInMembers]);
+
+  // Auto-upload any locally recorded accounting transactions & Z closures once an authorized admin connects
+  useEffect(() => {
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    if (!authUser || !effectiveAdmin) return;
+
+    const liveTxIds = new Set(liveAccountingTransactions.map((t) => t.id));
+    const pendingTxs = state.accountingTransactions.filter(
+      (t) =>
+        !t.id.startsWith('seed_tx_') &&
+        !liveTxIds.has(t.id) &&
+        !syncingTxIdsRef.current.has(t.id)
+    );
+
+    if (pendingTxs.length > 0) {
+      pendingTxs.forEach((t) => syncingTxIdsRef.current.add(t.id));
+      void (async () => {
+        for (const tx of pendingTxs) {
+          try {
+            await recordLiveAccountingTransaction({
+              tx,
+              recordedByUid: authUser.uid,
+            });
+            if (tx.status === 'anulada') {
+              await voidLiveAccountingTransaction(tx.id, tx.notes || 'Anulada');
+            }
+          } catch (err) {
+            syncingTxIdsRef.current.delete(tx.id);
+            console.warn('[FitnessDreams] Aviso subiendo cobro local pendiente:', err);
+          }
+        }
+      })();
+    }
+
+    const liveClosureIds = new Set(liveDailyCashClosures.map((c) => c.id));
+    const pendingClosures = state.dailyCashClosures.filter(
+      (c) => !liveClosureIds.has(c.id) && !syncingClosureIdsRef.current.has(c.id)
+    );
+    if (pendingClosures.length > 0) {
+      pendingClosures.forEach((c) => syncingClosureIdsRef.current.add(c.id));
+      void (async () => {
+        for (const closure of pendingClosures) {
+          try {
+            await saveLiveDailyCashClosure({
+              closure,
+              closedByUid: authUser.uid,
+            });
+          } catch (err) {
+            syncingClosureIdsRef.current.delete(closure.id);
+            console.warn('[FitnessDreams] Aviso subiendo cierre Z local pendiente:', err);
+          }
+        }
+      })();
+    }
+  }, [
+    authUser,
+    isLiveAdmin,
+    liveAccountingTransactions,
+    liveDailyCashClosures,
+    state.accountingTransactions,
+    state.dailyCashClosures,
+  ]);
 
   // Real club members list (ONLY the 6 real club members + walk-ins added in Reception, zero filler demo profiles)
   const localDemoMembers = useMemo<LiveGymMember[]>(() => {
@@ -1566,9 +1715,27 @@ export default function App() {
   };
 
   const handleToggleLiveMemberFee = async (memberId: string, nextStatus: FeeStatus) => {
-    if (isLiveAdmin && liveMembers.some((m) => m.id === memberId)) {
-      await setLiveMemberFeeStatus(memberId, nextStatus);
-      return;
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    if (effectiveAdmin) {
+      const existingLive = liveMembers.find((m) => m.id === memberId);
+      if (existingLive) {
+        await setLiveMemberFeeStatus(memberId, nextStatus);
+        setLiveMembers((prev) =>
+          prev.map((m) => (m.id === memberId ? { ...m, feeStatus: nextStatus } : m))
+        );
+        return;
+      }
+      const seededOrLocal = localDemoMembers.find((m) => m.id === memberId);
+      if (seededOrLocal && memberId !== 'current-user') {
+        const synced = await upsertLiveMemberRecord({
+          ...seededOrLocal,
+          feeStatus: nextStatus,
+        });
+        setLiveMembers((prev) => [synced, ...prev.filter((m) => m.id !== synced.id)]);
+        return;
+      }
     }
     if (memberId === (state.profile.memberId || 'current-user')) {
       handleSetFeeStatus(nextStatus);
@@ -1592,12 +1759,33 @@ export default function App() {
       activityPacks?: ActivityPack[];
     }
   ) => {
-    if (isLiveAdmin && liveMembers.some((m) => m.id === memberId)) {
-      await updateLiveMemberReceptionSettings(memberId, updates);
-      return;
-    }
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
     const nextMonthlyFee =
       updates.tier !== undefined ? getDefaultMonthlyFeeForTier(updates.tier) : undefined;
+    if (effectiveAdmin) {
+      if (liveMembers.some((m) => m.id === memberId)) {
+        await updateLiveMemberReceptionSettings(memberId, updates);
+        return;
+      }
+      const seededOrLocal = localDemoMembers.find((m) => m.id === memberId);
+      if (seededOrLocal && memberId !== 'current-user') {
+        const synced = await upsertLiveMemberRecord({
+          ...seededOrLocal,
+          tier: updates.tier ?? seededOrLocal.tier,
+          monthlyFee: nextMonthlyFee ?? seededOrLocal.monthlyFee,
+          billingDay: updates.billingDay ?? seededOrLocal.billingDay,
+          loyaltyPoints:
+            typeof updates.loyaltyPoints === 'number'
+              ? updates.loyaltyPoints
+              : seededOrLocal.loyaltyPoints,
+          activityPacks: updates.activityPacks ?? seededOrLocal.activityPacks,
+        });
+        setLiveMembers((prev) => [synced, ...prev.filter((m) => m.id !== synced.id)]);
+        return;
+      }
+    }
     if (memberId === (state.profile.memberId || 'current-user')) {
       setState((prev) => {
         const addedPts =
@@ -1673,7 +1861,10 @@ export default function App() {
     memberId: string,
     updates: MemberFullProfileUpdateInput
   ): Promise<void> => {
-    const isCloudMember = isLiveAdmin && liveMembers.some((m) => m.id === memberId);
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    const isCloudMember = effectiveAdmin && liveMembers.some((m) => m.id === memberId);
     if (isCloudMember) {
       await updateLiveMemberFullProfile(memberId, updates);
       setLiveMembers((prev) =>
@@ -1701,6 +1892,31 @@ export default function App() {
             : m
         )
       );
+    } else if (effectiveAdmin && memberId !== 'current-user') {
+      const seededOrLocal = localDemoMembers.find((m) => m.id === memberId);
+      if (seededOrLocal) {
+        const mergedRecord: LiveGymMember = {
+          ...seededOrLocal,
+          name: updates.name ?? seededOrLocal.name,
+          alias: updates.alias !== undefined ? updates.alias : seededOrLocal.alias,
+          avatarUrl: updates.avatarUrl !== undefined ? updates.avatarUrl : seededOrLocal.avatarUrl,
+          phone: updates.phone !== undefined ? updates.phone : seededOrLocal.phone,
+          email: updates.email !== undefined ? updates.email : seededOrLocal.email,
+          goal: updates.goal ?? seededOrLocal.goal,
+          assignedCoach: updates.assignedCoach ?? seededOrLocal.assignedCoach,
+          tier: updates.tier ?? seededOrLocal.tier,
+          monthlyFee:
+            typeof updates.monthlyFee === 'number'
+              ? updates.monthlyFee
+              : updates.tier
+                ? getDefaultMonthlyFeeForTier(updates.tier)
+                : seededOrLocal.monthlyFee,
+          billingDay: updates.billingDay ?? seededOrLocal.billingDay,
+          feeStatus: updates.feeStatus ?? seededOrLocal.feeStatus,
+        };
+        const synced = await upsertLiveMemberRecord(mergedRecord);
+        setLiveMembers((prev) => [synced, ...prev.filter((m) => m.id !== synced.id)]);
+      }
     }
 
     const nextFee =
@@ -1850,18 +2066,80 @@ export default function App() {
       ...prev,
       clubOperationsConfig: nextConfig,
     }));
-    if (authUser && isLiveAdmin) {
+    if (authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))) {
       try {
         await saveClubOperationsConfig({
           onDutyCoachId,
           shiftNote,
           nextMemberNumber: nextConfig.nextMemberNumber,
+          cashOpeningDateIso: nextConfig.cashOpeningDateIso,
+          cashOpeningAtMs: nextConfig.cashOpeningAtMs,
+          cashOpeningByName: nextConfig.cashOpeningByName,
+          cashFloatEur: nextConfig.cashFloatEur,
           updatedByUid: authUser.uid,
         });
       } catch {
         // Keep local update smoothly
       }
     }
+  };
+
+  const handleOpenMorningCashRegister = async (): Promise<{
+    savedToCloud: boolean;
+    openedAtLabel: string;
+    dateIso: string;
+    error?: string;
+  }> => {
+    const now = new Date();
+    const dateIso = getLocalDateIso(now);
+    const openedAtLabel = formatTimeHHmm(now);
+    const openedAtMs = now.getTime();
+    const openedByName =
+      authUser?.displayName || authUser?.email || 'Dirección FitnessDreams';
+
+    const nextConfig: ClubOperationsConfig = {
+      ...effectiveOperationsConfig,
+      configId: 'operations',
+      cashOpeningDateIso: dateIso,
+      cashOpeningAtMs: openedAtMs,
+      cashOpeningByName: openedByName,
+      cashFloatEur: FIXED_CASH_FLOAT_EUR,
+      updatedAtLabel: openedAtLabel,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      clubOperationsConfig: nextConfig,
+    }));
+    setLiveOperationsConfig(nextConfig);
+
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    if (effectiveAdmin && authUser) {
+      try {
+        await saveClubOperationsConfig({
+          onDutyCoachId: nextConfig.onDutyCoachId,
+          shiftNote: nextConfig.shiftNote,
+          nextMemberNumber: nextConfig.nextMemberNumber,
+          cashOpeningDateIso: dateIso,
+          cashOpeningAtMs: openedAtMs,
+          cashOpeningByName: openedByName,
+          cashFloatEur: FIXED_CASH_FLOAT_EUR,
+          updatedByUid: authUser.uid,
+        });
+        return { savedToCloud: true, openedAtLabel, dateIso };
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'No se pudo sincronizar la apertura de caja en la nube.';
+        setAuthError(msg);
+        return { savedToCloud: false, openedAtLabel, dateIso, error: msg };
+      }
+    }
+
+    return { savedToCloud: false, openedAtLabel, dateIso };
   };
 
   const handleStaffClockToggle = async (
@@ -1973,8 +2251,9 @@ export default function App() {
   const handleRecordAccountingSale = async (
     tx: AccountingTransaction,
     grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' }
-  ): Promise<{ savedToCloud: boolean }> => {
+  ): Promise<{ savedToCloud: boolean; error?: string }> => {
     let savedToCloud = false;
+    let cloudError: string | undefined;
     const enrichedTx: AccountingTransaction = {
       ...tx,
       recordedByName:
@@ -1982,7 +2261,13 @@ export default function App() {
       createdAtMs: tx.createdAtMs || Date.now(),
     };
 
-    if (authUser && isLiveAdmin) {
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    if (effectiveAdmin && authUser) {
+      if (!isLiveAdmin) {
+        setIsLiveAdmin(true);
+      }
       try {
         await recordLiveAccountingTransaction({
           tx: enrichedTx,
@@ -1993,8 +2278,14 @@ export default function App() {
           enrichedTx,
           ...prev.filter((item) => item.id !== enrichedTx.id),
         ]);
-      } catch {
+      } catch (err) {
         savedToCloud = false;
+        cloudError =
+          err instanceof Error
+            ? err.message
+            : 'No se pudo guardar el cobro en la nube de Firebase.';
+        console.error('[FitnessDreams] Error guardando cobro en la nube:', err);
+        setAuthError(`Error guardando cobro en la nube: ${cloudError}`);
       }
     }
 
@@ -2022,7 +2313,7 @@ export default function App() {
       });
     }
 
-    return { savedToCloud };
+    return { savedToCloud, error: cloudError };
   };
 
   const handleVoidAccountingSale = async (txId: string, reason: string): Promise<void> => {
@@ -2038,25 +2329,32 @@ export default function App() {
         tx.id === txId ? { ...tx, status: 'anulada', notes: cleanReason } : tx
       )
     );
-    if (authUser && isLiveAdmin) {
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    if (effectiveAdmin) {
       try {
         await voidLiveAccountingTransaction(txId, cleanReason);
-      } catch {
-        // Keep local void status if transaction was local-only
+      } catch (err) {
+        console.warn('[FitnessDreams] Aviso anulando ticket en la nube:', err);
       }
     }
   };
 
   const handleSaveDailyCashClosure = async (
     closure: DailyCashClosure
-  ): Promise<{ savedToCloud: boolean }> => {
+  ): Promise<{ savedToCloud: boolean; error?: string }> => {
     let savedToCloud = false;
+    let cloudError: string | undefined;
     const enriched: DailyCashClosure = {
       ...closure,
       closedByName:
         authUser?.displayName || authUser?.email || closure.closedByName || 'Dirección FitnessDreams',
     };
-    if (authUser && isLiveAdmin) {
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    if (effectiveAdmin && authUser) {
       try {
         await saveLiveDailyCashClosure({
           closure: enriched,
@@ -2067,8 +2365,14 @@ export default function App() {
           enriched,
           ...prev.filter((item) => item.id !== enriched.id),
         ]);
-      } catch {
+      } catch (err) {
         savedToCloud = false;
+        cloudError =
+          err instanceof Error
+            ? err.message
+            : 'No se pudo guardar el Cierre Z en la nube.';
+        console.error('[FitnessDreams] Error guardando Cierre Z en la nube:', err);
+        setAuthError(`Error guardando Cierre Z en la nube: ${cloudError}`);
       }
     }
     setState((prev) => ({
@@ -2078,7 +2382,7 @@ export default function App() {
         ...prev.dailyCashClosures.filter((item) => item.id !== enriched.id),
       ],
     }));
-    return { savedToCloud };
+    return { savedToCloud, error: cloudError };
   };
 
   const handleMarkClosureEmailSent = async (
@@ -2101,7 +2405,10 @@ export default function App() {
           : c
       )
     );
-    if (authUser && isLiveAdmin) {
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    if (effectiveAdmin) {
       try {
         await markLiveClosureEmailSent({
           closureId,
@@ -2133,15 +2440,23 @@ export default function App() {
     setIsRefreshingMembers(true);
     setAuthError(null);
     try {
-      const fresh = await fetchAllLiveMembersFromServer();
-      setLiveMembers(fresh);
+      const [freshMembers, freshTxs, freshClosures, freshConfig, freshMsgs] = await Promise.all([
+        fetchAllLiveMembersFromServer(),
+        fetchAccountingTransactionsFromServer().catch(() => liveAccountingTransactions),
+        fetchDailyCashClosuresFromServer().catch(() => liveDailyCashClosures),
+        fetchClubOperationsConfigFromServer().catch(() => null),
+        fetchLiveMessagesFromServer(true, authUser.uid).catch(() => liveMessages),
+      ]);
+      setLiveMembers(freshMembers);
+      setLiveAccountingTransactions(freshTxs);
+      setLiveDailyCashClosures(freshClosures);
+      if (freshConfig) setLiveOperationsConfig(freshConfig);
+      setLiveMessages(freshMsgs);
       setAuthNotice({
         tone: 'success',
-        message: `Lista actualizada desde Firebase: ${fresh.length} ${
-          fresh.length === 1 ? 'socio real en la nube' : 'socios reales en la nube'
-        }.`,
+        message: `Nube sincronizada (${authUser.email}): ${freshMembers.length} socios, ${freshTxs.length} cobros y ${freshClosures.length} cierres Z actualizados.`,
       });
-      return { count: fresh.length };
+      return { count: freshMembers.length };
     } catch (err) {
       const msg =
         err instanceof Error
@@ -2177,12 +2492,16 @@ export default function App() {
           nextMemberNumber: nextCounter,
         },
       }));
-      if (authUser && isLiveAdmin) {
+      if (authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))) {
         try {
           await saveClubOperationsConfig({
             onDutyCoachId: effectiveOperationsConfig.onDutyCoachId,
             shiftNote: effectiveOperationsConfig.shiftNote,
             nextMemberNumber: nextCounter,
+            cashOpeningDateIso: effectiveOperationsConfig.cashOpeningDateIso,
+            cashOpeningAtMs: effectiveOperationsConfig.cashOpeningAtMs,
+            cashOpeningByName: effectiveOperationsConfig.cashOpeningByName,
+            cashFloatEur: effectiveOperationsConfig.cashFloatEur,
             updatedByUid: authUser.uid,
           });
         } catch {
@@ -4197,6 +4516,7 @@ export default function App() {
             onVoidAccountingSale={handleVoidAccountingSale}
             onSaveDailyCashClosure={handleSaveDailyCashClosure}
             onMarkClosureEmailSent={handleMarkClosureEmailSent}
+            onOpenMorningCashRegister={handleOpenMorningCashRegister}
           />
         ) : (
           <>

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as webpushModule from 'web-push';
-import { isAllowedPushEndpoint, sanitizePushUrlPath } from '../utils/webPushValidation';
+import { isAllowedPushEndpoint, sanitizePushUrlPath } from '../utils/webPushValidation.js';
 
 interface FirebasePublicConfig {
   projectId: string;
@@ -71,6 +72,35 @@ let cachedFirebaseConfig: FirebasePublicConfig | null = null;
 function loadFirebasePublicConfig(): FirebasePublicConfig {
   if (cachedFirebaseConfig) return cachedFirebaseConfig;
 
+  const envProjectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  const envApiKey = (process.env.FIREBASE_WEB_API_KEY || '').trim();
+  const envDbId = (process.env.FIREBASE_DATABASE_ID || '').trim();
+  if (envProjectId && envApiKey) {
+    cachedFirebaseConfig = {
+      projectId: envProjectId,
+      apiKey: envApiKey,
+      firestoreDatabaseId: envDbId || '(default)',
+    };
+    return cachedFirebaseConfig;
+  }
+
+  try {
+    const req = createRequire(import.meta.url);
+    const staticCfg = req('../../firebase-applet-config.json') as
+      | Partial<FirebasePublicConfig>
+      | undefined;
+    if (staticCfg?.projectId && staticCfg?.apiKey) {
+      cachedFirebaseConfig = {
+        projectId: staticCfg.projectId,
+        apiKey: staticCfg.apiKey,
+        firestoreDatabaseId: staticCfg.firestoreDatabaseId || '(default)',
+      };
+      return cachedFirebaseConfig;
+    }
+  } catch {
+    // Fallback to fs lookup below
+  }
+
   const candidatePaths: string[] = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
   ];
@@ -100,9 +130,9 @@ function loadFirebasePublicConfig(): FirebasePublicConfig {
   }
 
   cachedFirebaseConfig = {
-    projectId: process.env.FIREBASE_PROJECT_ID || '',
-    apiKey: process.env.FIREBASE_WEB_API_KEY || '',
-    firestoreDatabaseId: process.env.FIREBASE_DATABASE_ID || '(default)',
+    projectId: '',
+    apiKey: '',
+    firestoreDatabaseId: '(default)',
   };
   return cachedFirebaseConfig;
 }

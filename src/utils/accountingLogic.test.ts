@@ -12,6 +12,7 @@ import {
   computeMemberPaymentSummary,
   consumeGymAccessToroToken,
   filterTransactionsForMember,
+  matchesMemberSearchQuery,
   mergeOrAddGymAccessToroPack,
 } from './accountingLogic';
 import type { AccountingTransaction, DailyCashClosure } from '../types/gym';
@@ -85,7 +86,8 @@ test('Toro con Mancuernas day/week packs grant 1 or 7 tokens and deduct cleanly 
   assert.equal(toppedUp[0].usedClasses, 0);
 });
 
-test('computeDailyCashSummary reconciles 200€ fixed float, cash vs card totals, withdrawal, and variance', () => {
+test('computeDailyCashSummary reconciles 100€ fixed float, cash vs card totals, withdrawal, variance, and morning shift opening', () => {
+  assert.equal(FIXED_CASH_FLOAT_EUR, 100);
   const txs: AccountingTransaction[] = [
     {
       id: 't1',
@@ -103,7 +105,7 @@ test('computeDailyCashSummary reconciles 200€ fixed float, cash vs card totals
       status: 'cobrada',
       source: 'alta',
       recordedByName: 'Dirección',
-      createdAtMs: 1,
+      createdAtMs: 1000,
     },
     {
       id: 't2',
@@ -121,7 +123,7 @@ test('computeDailyCashSummary reconciles 200€ fixed float, cash vs card totals
       status: 'cobrada',
       source: 'tpv',
       recordedByName: 'Dirección',
-      createdAtMs: 2,
+      createdAtMs: 2000,
     },
     {
       id: 't3',
@@ -139,30 +141,38 @@ test('computeDailyCashSummary reconciles 200€ fixed float, cash vs card totals
       status: 'anulada',
       source: 'tpv',
       recordedByName: 'Dirección',
-      createdAtMs: 3,
+      createdAtMs: 3000,
     },
   ];
 
-  // Exact drawer count = 200 float + 44 cash = 244 EUR
-  const balanced = computeDailyCashSummary(txs, '2026-12-01', FIXED_CASH_FLOAT_EUR, 244);
+  // Exact drawer count = 100 float + 44 cash = 144 EUR
+  const balanced = computeDailyCashSummary(txs, '2026-12-01', FIXED_CASH_FLOAT_EUR, 144);
   assert.equal(balanced.cashSalesEur, 44);
   assert.equal(balanced.cardSalesEur, 115);
   assert.equal(balanced.totalSalesEur, 159);
-  assert.equal(balanced.expectedDrawerCashEur, 244);
+  assert.equal(balanced.expectedDrawerCashEur, 144);
   assert.equal(balanced.varianceEur, 0);
   assert.equal(balanced.isBalanced, true);
   assert.equal(balanced.cashToWithdrawEur, 44);
   assert.equal(balanced.voidedCount, 1);
 
   // Drawer short by 4 EUR
-  const shortDrawer = computeDailyCashSummary(txs, '2026-12-01', FIXED_CASH_FLOAT_EUR, 240);
+  const shortDrawer = computeDailyCashSummary(txs, '2026-12-01', FIXED_CASH_FLOAT_EUR, 140);
   assert.equal(shortDrawer.varianceEur, -4);
   assert.equal(shortDrawer.isBalanced, false);
   assert.equal(shortDrawer.cashToWithdrawEur, 40);
 
+  // Opening a fresh morning shift after previous timestamps starts at 0,00 EUR sales & 100,00 EUR float
+  const freshShift = computeDailyCashSummary(txs, '2026-12-01', FIXED_CASH_FLOAT_EUR, undefined, 5000);
+  assert.equal(freshShift.cashSalesEur, 0);
+  assert.equal(freshShift.cardSalesEur, 0);
+  assert.equal(freshShift.totalSalesEur, 0);
+  assert.equal(freshShift.expectedDrawerCashEur, 100);
+  assert.equal(freshShift.activeCount, 0);
+
   // Denomination math round-trip
-  const denoms = buildExactDenominationsForAmount(244.5);
-  assert.equal(computeDrawerTotalFromDenominations(denoms), 244.5);
+  const denoms = buildExactDenominationsForAmount(144.5);
+  assert.equal(computeDrawerTotalFromDenominations(denoms), 144.5);
 });
 
 test('buildDailyRevenueChartSeries separates cash, card, and combined totals across days', () => {
@@ -365,5 +375,22 @@ test('filterTransactionsForMember matches by uid, memberCode, or normalized name
   assert.equal(summary.paymentsCount, 2);
   assert.equal(summary.lastPaymentDateIso, '2026-12-02');
   assert.equal(summary.lastPaymentMethod, 'tarjeta');
+});
+
+test('matchesMemberSearchQuery finds members by name, alias, full code, or plain member number', () => {
+  const jesus = {
+    name: 'Jesús García',
+    alias: 'JesusFit',
+    memberCode: 'FD-0007',
+    memberNumber: 7,
+    phone: '611 223 344',
+  };
+  assert.equal(matchesMemberSearchQuery(jesus, '7'), true);
+  assert.equal(matchesMemberSearchQuery(jesus, '007'), true);
+  assert.equal(matchesMemberSearchQuery(jesus, '0007'), true);
+  assert.equal(matchesMemberSearchQuery(jesus, 'FD-0007'), true);
+  assert.equal(matchesMemberSearchQuery(jesus, '#7'), true);
+  assert.equal(matchesMemberSearchQuery(jesus, 'jesus'), true);
+  assert.equal(matchesMemberSearchQuery(jesus, '8'), false);
 });
 

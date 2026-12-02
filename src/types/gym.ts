@@ -312,6 +312,10 @@ export interface ClubOperationsConfig {
   onDutyCoachLabel: string;
   shiftNote?: string;
   nextMemberNumber: number;
+  cashOpeningDateIso?: string;
+  cashOpeningAtMs?: number;
+  cashOpeningByName?: string;
+  cashFloatEur?: number;
   updatedAtLabel?: string;
 }
 
@@ -620,7 +624,7 @@ export interface DailyCashClosure {
   closedAtLabel: string; // HH:mm
   closedAtIso: string;
   closedByName: string;
-  fixedFloatEur: number; // Always 200 € kept in drawer
+  fixedFloatEur: number; // Always 100 € kept in drawer
   cashSalesEur: number;
   cardSalesEur: number;
   totalSalesEur: number; // Z = cash + card

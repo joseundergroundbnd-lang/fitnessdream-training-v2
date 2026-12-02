@@ -1,5 +1,3 @@
-import { getPublicPushConfig } from '../../src/server/webPushHandler';
-
 interface ApiRequest {
   method?: string;
 }
@@ -14,6 +12,14 @@ export default function handler(req: ApiRequest, res: ApiResponse) {
     res.status(405).json({ ok: false, error: 'Method not allowed' });
     return;
   }
+
+  const publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
+
   res.setHeader('Cache-Control', 'no-store');
-  res.status(200).json(getPublicPushConfig());
+  res.status(200).json(
+    publicKey && privateKey
+      ? { configured: true, publicKey }
+      : { configured: false, publicKey: null }
+  );
 }
