@@ -85,6 +85,7 @@ import { ClubBulletinBoardPanel } from './ClubBulletinBoardPanel';
 import { CoachClassDemandPanel } from './CoachClassDemandPanel';
 import { CoachMemberDossierCard } from './CoachMemberDossierCard';
 import { CoachMessageThread, type SendDirectMessageResult } from './CoachMessageThread';
+import { MemberAvatar, MemberPhotoLightbox } from './MemberPhotoTools';
 import type { PresentationKitTab } from './PresentationKitModal';
 
 interface CoachRoutineBuilderProps {
@@ -260,6 +261,12 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
     () => allDirectoryMembers[0]?.id ?? 'all'
   );
   const [selectedChatThreadId, setSelectedChatThreadId] = useState<string | null>(null);
+  const [lightboxMember, setLightboxMember] = useState<{
+    name: string;
+    memberCode?: string;
+    subtitle?: string;
+    avatarUrl?: string | null;
+  } | null>(null);
 
   // If the first real cloud/reception member arrives while selection is still missing, keep it valid
   useEffect(() => {
@@ -1181,13 +1188,6 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 const contactAvatar =
                   matchedMember?.avatarUrl ||
                   (contact.threadMemberId === 'current-user' ? currentMemberAvatarUrl : null);
-                const initials = contact.name
-                  .trim()
-                  .split(/\s+/)
-                  .slice(0, 2)
-                  .map((p) => p[0] ?? '')
-                  .join('')
-                  .toUpperCase() || 'FD';
                 return (
                   <button
                     key={contact.threadMemberId}
@@ -1205,18 +1205,20 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      {contactAvatar ? (
-                        <img
-                          src={contactAvatar}
-                          alt={contact.name}
-                          referrerPolicy="no-referrer"
-                          className="w-9 h-9 rounded-xl object-cover object-top border border-white/15 shrink-0"
-                        />
-                      ) : (
-                        <span className="w-9 h-9 rounded-xl bg-white/8 border border-white/12 text-xs font-bold text-slate-200 flex items-center justify-center shrink-0">
-                          {initials}
-                        </span>
-                      )}
+                      <MemberAvatar
+                        name={contact.name}
+                        avatarUrl={contactAvatar}
+                        size="sm"
+                        accent="blue"
+                        onClick={() =>
+                          setLightboxMember({
+                            name: contact.name,
+                            memberCode: contact.memberCode ?? matchedMember?.memberCode,
+                            subtitle: matchedMember?.goal || contact.subtitle,
+                            avatarUrl: contactAvatar,
+                          })
+                        }
+                      />
                       <div className="min-w-0">
                         <p className="text-sm font-semibold text-white truncate flex items-center gap-1.5">
                           {contact.hasMemberReplyWaiting && (
@@ -1272,6 +1274,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 coach={activeCoach}
                 memberId={activeChatContact.threadMemberId}
                 memberName={activeChatContact.name}
+                memberAvatar={activeChatMemberDossier?.avatarUrl ?? undefined}
                 messages={directMessages}
                 onSendMessage={onSendDirectMessage}
                 isCloudConnected={Boolean(authUser && isLiveAdmin)}
@@ -1446,13 +1449,6 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 const memberAvatar =
                   member.avatarUrl ||
                   (authUser && member.uid === authUser.uid ? currentMemberAvatarUrl : null);
-                const memberInitials = member.name
-                  .trim()
-                  .split(/\s+/)
-                  .slice(0, 2)
-                  .map((p) => p[0] ?? '')
-                  .join('')
-                  .toUpperCase() || 'FD';
                 return (
                   <button
                     key={member.id}
@@ -1471,18 +1467,20 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      {memberAvatar ? (
-                        <img
-                          src={memberAvatar}
-                          alt={member.name}
-                          referrerPolicy="no-referrer"
-                          className="w-10 h-10 rounded-xl object-cover object-top border border-white/15 shrink-0"
-                        />
-                      ) : (
-                        <span className="w-10 h-10 rounded-xl bg-white/8 border border-white/12 text-xs font-bold text-slate-200 flex items-center justify-center shrink-0">
-                          {memberInitials}
-                        </span>
-                      )}
+                      <MemberAvatar
+                        name={member.name}
+                        avatarUrl={memberAvatar}
+                        size="md"
+                        accent="blue"
+                        onClick={() =>
+                          setLightboxMember({
+                            name: member.name,
+                            memberCode: member.memberCode,
+                            subtitle: `${member.goal || 'Sala general'} · Coach ${member.assignedCoach}`,
+                            avatarUrl: memberAvatar,
+                          })
+                        }
+                      />
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-white truncate flex items-center gap-1.5">
                           <span className="truncate">{member.name}</span>
@@ -1551,16 +1549,43 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
             )}
 
             <div className="rounded-xl bg-[#06080D] border border-white/8 px-3.5 py-2.5 text-xs text-slate-300 flex items-center justify-between gap-2">
-              <span>
-                Envío configurado:{' '}
-                <strong className="text-[#33C1FF]">
-                  {selectedRecipient
-                    ? `Exclusiva para ${selectedRecipient.name} (${selectedRecipient.memberCode})`
-                    : 'Plantilla general para todos los socios'}
-                </strong>
-              </span>
+              <div className="flex items-center gap-2.5 min-w-0">
+                {selectedRecipient && (
+                  <MemberAvatar
+                    name={selectedRecipient.name}
+                    avatarUrl={
+                      selectedRecipient.avatarUrl ||
+                      (authUser && selectedRecipient.uid === authUser.uid
+                        ? currentMemberAvatarUrl
+                        : null)
+                    }
+                    size="xs"
+                    accent="blue"
+                    onClick={() =>
+                      setLightboxMember({
+                        name: selectedRecipient.name,
+                        memberCode: selectedRecipient.memberCode,
+                        subtitle: `${selectedRecipient.goal || 'Sala general'} · Coach ${selectedRecipient.assignedCoach}`,
+                        avatarUrl:
+                          selectedRecipient.avatarUrl ||
+                          (authUser && selectedRecipient.uid === authUser.uid
+                            ? currentMemberAvatarUrl
+                            : null),
+                      })
+                    }
+                  />
+                )}
+                <span className="truncate">
+                  Envío configurado:{' '}
+                  <strong className="text-[#33C1FF]">
+                    {selectedRecipient
+                      ? `Exclusiva para ${selectedRecipient.name} (${selectedRecipient.memberCode})`
+                      : 'Plantilla general para todos los socios'}
+                  </strong>
+                </span>
+              </div>
               {selectedRecipient && (
-                <span className="text-[11px] text-slate-400 hidden sm:inline">
+                <span className="text-[11px] text-slate-400 hidden sm:inline shrink-0">
                   Solo la verá este socio en su app
                 </span>
               )}
@@ -2565,6 +2590,15 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
           </div>
         </div>
       )}
+
+      <MemberPhotoLightbox
+        isOpen={Boolean(lightboxMember)}
+        name={lightboxMember?.name ?? ''}
+        memberCode={lightboxMember?.memberCode}
+        subtitle={lightboxMember?.subtitle}
+        avatarUrl={lightboxMember?.avatarUrl}
+        onClose={() => setLightboxMember(null)}
+      />
     </div>
   );
 };

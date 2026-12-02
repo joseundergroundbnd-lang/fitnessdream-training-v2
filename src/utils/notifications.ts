@@ -18,7 +18,7 @@ export function getNotificationPermissionState(): NotificationPermissionState {
 }
 
 export function shouldNotifyIncomingMessage(params: {
-  viewerMode: 'socio' | 'coach' | 'direccion' | 'lector';
+  viewerMode: 'socio' | 'coach' | 'direccion' | 'lector' | 'foto';
   message: {
     id: string;
     senderRole: 'socio' | 'coach';
@@ -29,7 +29,7 @@ export function shouldNotifyIncomingMessage(params: {
 }): boolean {
   const { viewerMode, message, seenIds } = params;
   if (!message.id || seenIds.has(message.id)) return false;
-  if (viewerMode === 'lector') return false;
+  if (viewerMode === 'lector' || viewerMode === 'foto') return false;
   // Role direction strictly prevents self-echoes (socio never triggers on socio; coach never triggers on coach)
   // while still allowing the owner/coach to test Member App (phone) <-> Coach App (PC) with the same Google account.
   if (viewerMode === 'socio') {
@@ -83,7 +83,7 @@ export function formatIncomingRoutineNotification(routine: {
 }
 
 export function shouldNotifyNewMember(params: {
-  viewerMode: 'socio' | 'coach' | 'direccion' | 'lector';
+  viewerMode: 'socio' | 'coach' | 'direccion' | 'lector' | 'foto';
   member: { id: string; uid?: string };
   currentUid?: string | null;
   seenIds: Set<string>;

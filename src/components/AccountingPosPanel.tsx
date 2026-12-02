@@ -64,6 +64,7 @@ import {
   buildClosureExcelArtifact,
   downloadClosureExcel,
 } from '../utils/accountingExcel';
+import { MemberAvatar, MemberPhotoLightbox } from './MemberPhotoTools';
 import {
   authorizeGmailSendAccess,
   hasCachedGmailSendToken,
@@ -183,6 +184,25 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     () => directoryMembers.find((m) => m.id === selectedMemberId) ?? null,
     [directoryMembers, selectedMemberId]
   );
+
+  const [lightboxMember, setLightboxMember] = useState<{
+    name: string;
+    memberCode?: string;
+    subtitle?: string;
+    avatarUrl?: string | null;
+  } | null>(null);
+
+  const findDirectoryMemberForTx = (tx: AccountingTransaction): DirectoryMemberWithSource | null => {
+    const cleanName = tx.memberName.trim().toLowerCase();
+    return (
+      directoryMembers.find(
+        (m) =>
+          (tx.memberId && (m.id === tx.memberId || m.uid === tx.memberId)) ||
+          (tx.memberCode && m.memberCode === tx.memberCode) ||
+          (cleanName && m.name.trim().toLowerCase() === cleanName)
+      ) ?? null
+    );
+  };
 
   const dayTransactions = useMemo(
     () =>
@@ -867,11 +887,27 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             </label>
 
             {selectedMember ? (
-              <div className="rounded-xl bg-[#06080D] border border-amber-400/25 px-3 py-2 flex flex-col justify-center">
-                <p className="text-xs font-bold text-white truncate">{selectedMember.name}</p>
-                <p className="text-[11px] font-mono text-amber-300">
-                  {selectedMember.memberCode} · {selectedMember.tier}
-                </p>
+              <div className="rounded-xl bg-[#06080D] border border-amber-400/25 px-3 py-2 flex items-center gap-2.5">
+                <MemberAvatar
+                  name={selectedMember.name}
+                  avatarUrl={selectedMember.avatarUrl}
+                  size="md"
+                  accent="gold"
+                  onClick={() =>
+                    setLightboxMember({
+                      name: selectedMember.name,
+                      memberCode: selectedMember.memberCode,
+                      subtitle: `${selectedMember.tier} · ${selectedMember.feeStatus === 'al-dia' ? 'Al día' : 'Pendiente'}`,
+                      avatarUrl: selectedMember.avatarUrl,
+                    })
+                  }
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white truncate">{selectedMember.name}</p>
+                  <p className="text-[11px] font-mono text-amber-300 truncate">
+                    {selectedMember.memberCode} · {selectedMember.tier}
+                  </p>
+                </div>
               </div>
             ) : (
               <label className="block space-y-1">
@@ -1963,12 +1999,37 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                                       </p>
                                     </td>
                                     <td className="py-2.5 px-3">
-                                      <p className="font-semibold text-white">{tx.memberName}</p>
-                                      {tx.memberCode && (
-                                        <p className="text-[10px] font-mono text-amber-300">
-                                          {tx.memberCode}
-                                        </p>
-                                      )}
+                                      {(() => {
+                                        const matched = findDirectoryMemberForTx(tx);
+                                        return (
+                                          <div className="flex items-center gap-2 min-w-0">
+                                            <MemberAvatar
+                                              name={tx.memberName}
+                                              avatarUrl={matched?.avatarUrl}
+                                              size="xs"
+                                              accent="gold"
+                                              onClick={() =>
+                                                setLightboxMember({
+                                                  name: matched?.name || tx.memberName,
+                                                  memberCode: matched?.memberCode || tx.memberCode,
+                                                  subtitle: matched?.tier || tx.concept,
+                                                  avatarUrl: matched?.avatarUrl,
+                                                })
+                                              }
+                                            />
+                                            <div className="min-w-0">
+                                              <p className="font-semibold text-white truncate">
+                                                {tx.memberName}
+                                              </p>
+                                              {tx.memberCode && (
+                                                <p className="text-[10px] font-mono text-amber-300">
+                                                  {tx.memberCode}
+                                                </p>
+                                              )}
+                                            </div>
+                                          </div>
+                                        );
+                                      })()}
                                     </td>
                                     <td className="py-2.5 px-3 text-slate-300">
                                       <p>{tx.concept}</p>
@@ -2081,19 +2142,42 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                         <p className="font-mono font-bold text-white">{tx.timeLabel}</p>
                         <p className="text-[10px] font-mono text-slate-400">{tx.receiptNumber}</p>
                       </td>
-                      <td className="py-2.5 px-3 min-w-[180px]">
-                        <p className="font-semibold text-white">
-                          {tx.memberName}{' '}
-                          {tx.memberCode && (
-                            <span className="font-mono text-[11px] text-amber-300">
-                              · {tx.memberCode}
-                            </span>
-                          )}
-                        </p>
-                        <p className="text-[11px] text-slate-400">
-                          {tx.concept} · {tx.source.toUpperCase()}
-                          {tx.discountPct > 0 ? ` · -${tx.discountPct}%` : ''}
-                        </p>
+                      <td className="py-2.5 px-3 min-w-[200px]">
+                        {(() => {
+                          const matched = findDirectoryMemberForTx(tx);
+                          return (
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <MemberAvatar
+                                name={tx.memberName}
+                                avatarUrl={matched?.avatarUrl}
+                                size="xs"
+                                accent="gold"
+                                onClick={() =>
+                                  setLightboxMember({
+                                    name: matched?.name || tx.memberName,
+                                    memberCode: matched?.memberCode || tx.memberCode,
+                                    subtitle: matched?.tier || tx.concept,
+                                    avatarUrl: matched?.avatarUrl,
+                                  })
+                                }
+                              />
+                              <div className="min-w-0">
+                                <p className="font-semibold text-white truncate">
+                                  {tx.memberName}{' '}
+                                  {tx.memberCode && (
+                                    <span className="font-mono text-[11px] text-amber-300">
+                                      · {tx.memberCode}
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[11px] text-slate-400 truncate">
+                                  {tx.concept} · {tx.source.toUpperCase()}
+                                  {tx.discountPct > 0 ? ` · -${tx.discountPct}%` : ''}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
                         <span
@@ -2247,6 +2331,15 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           </div>
         </div>
       )}
+
+      <MemberPhotoLightbox
+        isOpen={Boolean(lightboxMember)}
+        name={lightboxMember?.name ?? ''}
+        memberCode={lightboxMember?.memberCode}
+        subtitle={lightboxMember?.subtitle}
+        avatarUrl={lightboxMember?.avatarUrl}
+        onClose={() => setLightboxMember(null)}
+      />
     </div>
   );
 };

@@ -4,6 +4,7 @@ import {
   Award,
   CalendarCheck,
   CalendarDays,
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -19,6 +20,7 @@ import {
 import type { ActivityPack, MuscleGroup } from '../types/gym';
 import type { MemberDossierSummary } from '../utils/coachInsights';
 import { formatMembershipDisplay } from '../utils/direccionLogic';
+import { MemberAvatar, MemberPhotoLightbox } from './MemberPhotoTools';
 
 interface CoachMemberDossierCardProps {
   dossier: MemberDossierSummary;
@@ -27,16 +29,7 @@ interface CoachMemberDossierCardProps {
   onSelectMuscleGroup?: (muscle: MuscleGroup) => void;
   receptionActions?: React.ReactNode;
   onAdjustPack?: (packIndex: number, deltaUsed: number) => Promise<void> | void;
-}
-
-function getMemberInitials(name: string): string {
-  const parts = name
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (parts.length === 0) return 'FD';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  onRequestChangePhoto?: () => void;
 }
 
 export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
@@ -46,8 +39,10 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
   onSelectMuscleGroup,
   receptionActions,
   onAdjustPack,
+  onRequestChangePhoto,
 }) => {
   const [expanded, setExpanded] = useState(!compact);
+  const [photoLightboxOpen, setPhotoLightboxOpen] = useState(false);
   const {
     member,
     avatarUrl,
@@ -78,10 +73,6 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
           : 'bg-slate-900/80 border-white/15 text-slate-300';
 
   const outerBorder = isGold ? 'border-amber-400/40' : 'border-[#00A8FF]/35';
-  const avatarBorder = isGold ? 'border-amber-400/70' : 'border-[#00A8FF]/60';
-  const avatarFallback = isGold
-    ? 'bg-amber-400/18 border-amber-400/55 text-amber-300'
-    : 'bg-[#00A8FF]/18 border-[#00A8FF]/50 text-[#33C1FF]';
   const aliasColor = isGold ? 'text-amber-300' : 'text-[#33C1FF]';
   const iconAccent = isGold ? 'text-amber-300' : 'text-[#33C1FF]';
 
@@ -90,25 +81,42 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
       aria-label={`Ficha completa del socio ${member.name}`}
       className={`rounded-2xl bg-[#070B12] border ${outerBorder} overflow-hidden`}
     >
+      <MemberPhotoLightbox
+        isOpen={photoLightboxOpen}
+        name={member.name}
+        alias={member.alias}
+        memberCode={member.memberCode}
+        subtitle={membershipDisplay.planLabel}
+        avatarUrl={avatarUrl}
+        onClose={() => setPhotoLightboxOpen(false)}
+        onRequestChangePhoto={onRequestChangePhoto}
+      />
+
       {/* Top Identity Strip: Photo + Name/Alias/Nº Socio + Payment + Attendance + Packs + Challenges */}
       <div className="p-4 sm:p-5 bg-gradient-to-r from-[#0D1624] via-[#0B121D] to-[#080D16] border-b border-white/8 space-y-3.5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
           <div className="flex items-center gap-3.5 min-w-0">
-            {avatarUrl ? (
-              <img
-                src={avatarUrl}
-                alt={`Foto de perfil de ${member.name}`}
-                referrerPolicy="no-referrer"
-                className={`w-14 h-14 rounded-2xl object-cover object-top border-2 ${avatarBorder} shrink-0 bg-[#06080D]`}
+            <div className="relative shrink-0">
+              <MemberAvatar
+                name={member.name}
+                avatarUrl={avatarUrl}
+                size="lg"
+                accent={isGold ? 'gold' : 'blue'}
+                onClick={() => setPhotoLightboxOpen(true)}
+                title={`Pulsa para ampliar la foto de ${member.name}`}
               />
-            ) : (
-              <div
-                aria-hidden="true"
-                className={`w-14 h-14 rounded-2xl border-2 font-black text-lg flex items-center justify-center shrink-0 ${avatarFallback}`}
-              >
-                {getMemberInitials(member.name)}
-              </div>
-            )}
+              {onRequestChangePhoto && (
+                <button
+                  type="button"
+                  onClick={onRequestChangePhoto}
+                  title="Hacer o cambiar foto con cámara / QR móvil"
+                  aria-label={`Cambiar foto de ${member.name}`}
+                  className="absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] border-2 border-[#0B121D] flex items-center justify-center shadow-md cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
 
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">

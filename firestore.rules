@@ -802,6 +802,35 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPhotoCaptureSession(data) {
+      return data.keys().hasAll([
+          'sessionId',
+          'memberName',
+          'status',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId',
+          'memberName',
+          'photoDataUrl',
+          'status',
+          'createdByUid',
+          'uploadedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.sessionId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && (!('photoDataUrl' in data) || (data.photoDataUrl is string && data.photoDataUrl.size() <= 120000))
+        && data.status in ['waiting', 'uploaded']
+        && isValidId(data.createdByUid)
+        && (!('uploadedByUid' in data) || isValidId(data.uploadedByUid))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // 1. Authorized Staff & Scanner Operators (/admins/{adminUid})
     // ---------------------------------------------------------
@@ -1308,6 +1337,33 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['emailRecipients', 'emailSent', 'emailSentAtIso', 'notes', 'updatedAt'])
         && isAdmin();
       allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 14. Mobile QR Camera Photo Capture Bridge (/photoCaptureSessions/{sessionId})
+    // ---------------------------------------------------------
+    match /photoCaptureSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isAdmin();
+      allow list: if false;
+      allow create: if isValidId(sessionId)
+        && isVerified()
+        && isValidPhotoCaptureSession(incoming())
+        && incoming().sessionId == sessionId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().status == 'waiting'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(sessionId)
+        && isVerified()
+        && isValidPhotoCaptureSession(incoming())
+        && incoming().sessionId == existing().sessionId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['photoDataUrl', 'status', 'uploadedByUid', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isValidId(sessionId) && isAdmin();
     }
   }
 }

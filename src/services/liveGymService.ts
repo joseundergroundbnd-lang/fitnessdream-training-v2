@@ -661,6 +661,7 @@ export async function upsertSignedInMemberProfile(
 export async function createWalkInPilotMember(input: {
   name: string;
   alias?: string;
+  avatarUrl?: string;
   phone: string;
   email?: string;
   tier: MembershipTier;
@@ -681,6 +682,12 @@ export async function createWalkInPilotMember(input: {
     : generateMemberCodeFromUid(memberId);
   const cleanName = clampText(input.name, 100, 'Nuevo Socio');
   const cleanAlias = input.alias?.trim() ? clampText(input.alias, 40) : '';
+  const cleanAvatarUrl =
+    typeof input.avatarUrl === 'string' &&
+    input.avatarUrl.trim() &&
+    input.avatarUrl.trim().length <= 120000
+      ? input.avatarUrl.trim()
+      : '';
   const cleanPhone = clampText(input.phone, 32, '600 000 000');
   const cleanEmail = clampText(input.email ?? '', 160);
   const cleanTier = normalizeMembershipTier(input.tier);
@@ -725,6 +732,7 @@ export async function createWalkInPilotMember(input: {
   };
   if (memberNumber) docPayload.memberNumber = memberNumber;
   if (cleanAlias) docPayload.alias = cleanAlias;
+  if (cleanAvatarUrl) docPayload.avatarUrl = cleanAvatarUrl;
   if (cleanPacks.length > 0) docPayload.activityPacks = cleanPacks;
 
   try {
@@ -757,6 +765,7 @@ export async function createWalkInPilotMember(input: {
       memberNumber,
       name: cleanName,
       alias: cleanAlias || undefined,
+      avatarUrl: cleanAvatarUrl || undefined,
       tier: cleanTier,
       goal: String(docPayload.goal),
       feeStatus,
@@ -2571,5 +2580,321 @@ export async function markLiveClosureEmailSent(params: {
     console.warn('[FitnessDreams] Aviso actualizando estado de envío email Cierre Z:', error);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Full Member Editing, Deletion & Real Roster Cloud Sync (Dirección)
+// ---------------------------------------------------------------------------
+
+export interface MemberFullProfileUpdateInput {
+  name?: string;
+  alias?: string;
+  avatarUrl?: string;
+  phone?: string;
+  email?: string;
+  goal?: string;
+  assignedCoach?: string;
+  tier?: MembershipTier;
+  monthlyFee?: number;
+  billingDay?: number;
+  feeStatus?: FeeStatus;
+  loyaltyPoints?: number;
+  activityPacks?: ActivityPack[];
+}
+
+export async function updateLiveMemberFullProfile(
+  memberId: string,
+  updates: MemberFullProfileUpdateInput
+): Promise<void> {
+  const cleanId = sanitizeId(memberId);
+  const memberPayload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (typeof updates.name === 'string' && updates.name.trim()) {
+    memberPayload.name = clampText(updates.name, 100, 'Socio');
+  }
+  if (typeof updates.alias === 'string') {
+    memberPayload.alias = clampText(updates.alias, 40);
+  }
+  if (typeof updates.avatarUrl === 'string') {
+    const trimmedAvatar = updates.avatarUrl.trim();
+    if (trimmedAvatar.length <= 120000) {
+      memberPayload.avatarUrl = trimmedAvatar;
+    }
+  }
+  if (typeof updates.goal === 'string' && updates.goal.trim()) {
+    memberPayload.goal = clampText(updates.goal, 120, 'Sala general');
+  }
+  if (typeof updates.assignedCoach === 'string' && updates.assignedCoach.trim()) {
+    memberPayload.assignedCoach = clampText(updates.assignedCoach, 60, 'Javi Busta');
+  }
+  if (updates.tier) {
+    memberPayload.tier = normalizeMembershipTier(updates.tier);
+  }
+  if (typeof updates.monthlyFee === 'number' && Number.isFinite(updates.monthlyFee)) {
+    memberPayload.monthlyFee = Math.max(0, Math.min(2000, roundEur(updates.monthlyFee)));
+  }
+  if (typeof updates.billingDay === 'number' && Number.isFinite(updates.billingDay)) {
+    memberPayload.billingDay = Math.min(28, Math.max(1, Math.round(updates.billingDay)));
+  }
+  if (updates.feeStatus) {
+    memberPayload.feeStatus = normalizeFeeStatus(updates.feeStatus);
+  }
+  if (typeof updates.loyaltyPoints === 'number' && Number.isFinite(updates.loyaltyPoints)) {
+    memberPayload.loyaltyPoints = Math.max(0, Math.min(100000, Math.round(updates.loyaltyPoints)));
+  }
+  if (Array.isArray(updates.activityPacks)) {
+    memberPayload.activityPacks = updates.activityPacks.slice(0, 6).map((p) => ({
+      discipline: p.discipline,
+      packName: clampText(p.packName, 80, 'Bono Toro'),
+      totalClasses: Math.max(1, Math.min(50, Math.round(p.totalClasses))),
+      usedClasses: Math.max(0, Math.min(50, Math.round(p.usedClasses))),
+      avatarUrl: clampText(
+        p.avatarUrl,
+        160,
+        '/src/assets/images/toro_avatar_jiujitsu_1795893745555.jpg'
+      ),
+    }));
+  }
+
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'members', cleanId), memberPayload),
+      'actualizar la ficha del socio'
+    );
+
+    if (typeof updates.phone === 'string' || typeof updates.email === 'string') {
+      const privateRef = doc(db, 'members', cleanId, 'private', 'contact');
+      let prevEmail = '';
+      let prevPhone = '';
+      try {
+        const snap = await getDoc(privateRef);
+        if (snap.exists()) {
+          const data = snap.data();
+          prevEmail = String(data.email ?? '');
+          prevPhone = String(data.phone ?? '');
+        }
+      } catch {
+        // Proceed with upsert
+      }
+      await withCloudWriteTimeout(
+        setDoc(privateRef, {
+          uid: cleanId,
+          email: clampText(updates.email ?? prevEmail, 160),
+          phone: clampText(updates.phone ?? prevPhone, 32),
+          updatedAt: serverTimestamp(),
+        }),
+        'actualizar contacto privado del socio',
+        5000
+      );
+    }
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, 'actualizar la ficha del socio'));
+  }
+}
+
+export async function deleteLiveMember(memberId: string): Promise<void> {
+  const cleanId = sanitizeId(memberId);
+  try {
+    try {
+      await deleteDoc(doc(db, 'members', cleanId, 'private', 'contact'));
+    } catch {
+      // Private contact doc may not exist
+    }
+    await withCloudWriteTimeout(
+      deleteDoc(doc(db, 'members', cleanId)),
+      'eliminar el socio de la nube'
+    );
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, 'eliminar el socio'));
+  }
+}
+
+export async function syncRealRosterMembersToCloud(
+  realMembers: LiveGymMember[],
+  options?: { deleteOthersNotInRoster?: boolean }
+): Promise<{ createdOrUpdated: number; deletedCount: number }> {
+  const targetIds = new Set(realMembers.map((m) => sanitizeId(m.id)));
+  let deletedCount = 0;
+
+  if (options?.deleteOthersNotInRoster) {
+    const existingSnap = await getDocsFromServer(query(collection(db, 'members'), limit(200)));
+    for (const snap of existingSnap.docs) {
+      if (!targetIds.has(snap.id)) {
+        try {
+          await deleteLiveMember(snap.id);
+          deletedCount += 1;
+        } catch (err) {
+          console.warn(`[FitnessDreams] No se pudo borrar socio antiguo ${snap.id}:`, err);
+        }
+      }
+    }
+  }
+
+  let createdOrUpdated = 0;
+  for (const m of realMembers) {
+    const memberId = sanitizeId(m.id);
+    const memberRef = doc(db, 'members', memberId);
+    const existing = await getDocFromServer(memberRef).catch(() => null);
+    const cleanTier = normalizeMembershipTier(m.tier);
+
+    if (existing && existing.exists()) {
+      await updateLiveMemberFullProfile(memberId, {
+        name: m.name,
+        alias: m.alias,
+        avatarUrl: m.avatarUrl,
+        phone: m.phone,
+        email: m.email,
+        goal: m.goal,
+        assignedCoach: m.assignedCoach,
+        tier: cleanTier,
+        monthlyFee: m.monthlyFee,
+        billingDay: m.billingDay ?? 1,
+        feeStatus: m.feeStatus,
+      });
+    } else {
+      const payload: Record<string, unknown> = {
+        uid: memberId,
+        memberCode: m.memberCode,
+        name: clampText(m.name, 100, 'Socio'),
+        tier: cleanTier,
+        goal: clampText(m.goal || 'Sala general', 120, 'Sala general'),
+        feeStatus: normalizeFeeStatus(m.feeStatus),
+        monthlyFee: Math.max(0, Math.min(2000, roundEur(m.monthlyFee))),
+        billingDay: Math.min(28, Math.max(1, Math.round(m.billingDay ?? 1))),
+        loyaltyPoints: Math.max(0, Math.round(m.loyaltyPoints ?? 0)),
+        completedChallengesCount: 0,
+        streakDays: 0,
+        totalCheckIns: 0,
+        lastCheckInLabel: 'Listo para editar',
+        daysSinceLastVisit: 0,
+        outreachStatus: 'pendiente',
+        assignedCoach: clampText(m.assignedCoach || 'Javi Busta', 60, 'Javi Busta'),
+        isRealMember: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (m.memberNumber && m.memberNumber >= 1) payload.memberNumber = m.memberNumber;
+      if (m.alias?.trim()) payload.alias = clampText(m.alias, 40);
+      if (m.avatarUrl?.trim() && m.avatarUrl.trim().length <= 120000) {
+        payload.avatarUrl = m.avatarUrl.trim();
+      }
+      await withCloudWriteTimeout(setDoc(memberRef, payload), `guardar a ${m.name} en la nube`);
+      try {
+        await setDoc(doc(db, 'members', memberId, 'private', 'contact'), {
+          uid: memberId,
+          email: clampText(m.email ?? '', 160),
+          phone: clampText(m.phone ?? '', 32),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Optional contact
+      }
+    }
+    createdOrUpdated += 1;
+  }
+
+  return { createdOrUpdated, deletedCount };
+}
+
+// ---------------------------------------------------------------------------
+// Mobile QR Camera Photo Capture Bridge (/photoCaptureSessions/{sessionId})
+// ---------------------------------------------------------------------------
+
+export interface PhotoCaptureSessionDoc {
+  sessionId: string;
+  memberName: string;
+  photoDataUrl?: string;
+  status: 'waiting' | 'uploaded';
+  createdByUid: string;
+  uploadedByUid?: string;
+}
+
+export async function createPhotoCaptureSession(params: {
+  sessionId: string;
+  memberName: string;
+  createdByUid: string;
+}): Promise<void> {
+  const cleanSessionId = sanitizeId(params.sessionId);
+  try {
+    await withCloudWriteTimeout(
+      setDoc(doc(db, 'photoCaptureSessions', cleanSessionId), {
+        sessionId: cleanSessionId,
+        memberName: clampText(params.memberName || 'Nuevo Socio', 100, 'Nuevo Socio'),
+        status: 'waiting',
+        createdByUid: sanitizeId(params.createdByUid),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+      'iniciar sesión de foto móvil QR'
+    );
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, 'iniciar sesión de foto móvil QR'));
+  }
+}
+
+export function subscribePhotoCaptureSession(
+  sessionId: string,
+  onUpdate: (session: PhotoCaptureSessionDoc | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const cleanSessionId = sanitizeId(sessionId);
+  return onSnapshot(
+    doc(db, 'photoCaptureSessions', cleanSessionId),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      const d = snap.data();
+      onUpdate({
+        sessionId: String(d.sessionId ?? snap.id),
+        memberName: String(d.memberName ?? 'Nuevo Socio'),
+        photoDataUrl: typeof d.photoDataUrl === 'string' ? d.photoDataUrl : undefined,
+        status: d.status === 'uploaded' ? 'uploaded' : 'waiting',
+        createdByUid: String(d.createdByUid ?? ''),
+        uploadedByUid: typeof d.uploadedByUid === 'string' ? d.uploadedByUid : undefined,
+      });
+    },
+    (err) => {
+      onError?.(err instanceof Error ? err : new Error(String(err)));
+    }
+  );
+}
+
+export async function uploadPhotoToCaptureSession(params: {
+  sessionId: string;
+  photoDataUrl: string;
+  uploadedByUid: string;
+}): Promise<void> {
+  const cleanSessionId = sanitizeId(params.sessionId);
+  const cleanPhoto = params.photoDataUrl.trim();
+  if (!cleanPhoto || cleanPhoto.length > 120000) {
+    throw new Error('La foto es demasiado grande. Inténtalo de nuevo.');
+  }
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'photoCaptureSessions', cleanSessionId), {
+        photoDataUrl: cleanPhoto,
+        status: 'uploaded',
+        uploadedByUid: sanitizeId(params.uploadedByUid),
+        updatedAt: serverTimestamp(),
+      }),
+      'enviar foto a Recepción'
+    );
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, 'enviar foto a Recepción'));
+  }
+}
+
+export async function deletePhotoCaptureSession(sessionId: string): Promise<void> {
+  const cleanSessionId = sanitizeId(sessionId);
+  try {
+    await deleteDoc(doc(db, 'photoCaptureSessions', cleanSessionId));
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
 
 

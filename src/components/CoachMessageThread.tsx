@@ -22,6 +22,7 @@ import {
   validateAudioPayload,
 } from '../utils/messaging';
 import type { NotificationPermissionState } from '../utils/notifications';
+import { MemberAvatar, MemberPhotoLightbox } from './MemberPhotoTools';
 
 export interface SendDirectMessageResult {
   savedToCloud: boolean;
@@ -63,11 +64,6 @@ const COACH_TOPICS: MessageTopicTag[] = [
 
 const WAVEFORM_BARS = [35, 65, 90, 50, 80, 100, 60, 40, 85, 70, 55, 95, 65, 45, 75, 50];
 
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? parts[0]?.[1] ?? '')).toUpperCase();
-}
-
 export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
   viewerRole,
   coach,
@@ -94,6 +90,7 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
     text: string;
   } | null>(null);
   const [isSending, setIsSending] = useState(false);
+  const [photoLightboxOpen, setPhotoLightboxOpen] = useState(false);
 
   // Voice audio recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -538,26 +535,35 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
 
   return (
     <div className="rounded-2xl bg-[#0D121B] border border-white/10 overflow-hidden flex flex-col">
+      <MemberPhotoLightbox
+        isOpen={photoLightboxOpen}
+        name={viewerRole === 'member' ? `Coach ${coach.name}` : memberName}
+        subtitle={viewerRole === 'member' ? coach.role : 'Socio FitnessDreams'}
+        avatarUrl={viewerRole === 'member' ? coach.avatarUrl : memberAvatar}
+        onClose={() => setPhotoLightboxOpen(false)}
+      />
+
       {/* Conversation Header */}
       <div className="px-4 sm:px-5 py-3.5 border-b border-white/8 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-3 min-w-0">
           {viewerRole === 'member' ? (
-            <img
-              src={coach.avatarUrl}
-              alt={`Coach ${coach.name}`}
-              referrerPolicy="no-referrer"
-              className="w-10 h-11 rounded-xl object-cover object-top border border-[#00A8FF]/60 shrink-0"
-            />
-          ) : memberAvatar ? (
-            <img
-              src={memberAvatar}
-              alt={memberName}
-              className="w-10 h-10 rounded-xl object-cover object-top border border-[#00A8FF]/50 shrink-0"
+            <MemberAvatar
+              name={coach.name}
+              avatarUrl={coach.avatarUrl}
+              size="md"
+              accent="blue"
+              onClick={() => setPhotoLightboxOpen(true)}
+              title={`Ver foto de Coach ${coach.name}`}
             />
           ) : (
-            <div className="w-10 h-10 rounded-xl bg-[#131B28] border border-white/15 flex items-center justify-center text-xs font-bold font-mono text-[#33C1FF] shrink-0">
-              {getInitials(memberName)}
-            </div>
+            <MemberAvatar
+              name={memberName}
+              avatarUrl={memberAvatar}
+              size="md"
+              accent="blue"
+              onClick={() => setPhotoLightboxOpen(true)}
+              title={`Pulsa para ampliar la foto de ${memberName}`}
+            />
           )}
 
           <div className="min-w-0">
@@ -676,14 +682,27 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
             const isMine = msg.senderRole === viewerRole;
             const isPlaying = playingMsgId === msg.id;
             const captionText = msg.audioLabel || (msg.kind === 'audio' ? msg.text : undefined);
+            const bubbleAvatarUrl =
+              msg.senderRole === 'coach'
+                ? msg.senderAvatar || coach.avatarUrl
+                : msg.senderAvatar || memberAvatar;
+            const bubbleName = msg.senderRole === 'coach' ? coach.name : msg.senderName || memberName;
 
             return (
               <div
                 key={msg.id}
-                className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                className={`flex items-end gap-2 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}
               >
+                <MemberAvatar
+                  name={bubbleName}
+                  avatarUrl={bubbleAvatarUrl}
+                  size="xs"
+                  accent={msg.senderRole === 'coach' ? 'blue' : 'gold'}
+                  onClick={msg.senderRole === 'member' ? () => setPhotoLightboxOpen(true) : undefined}
+                  title={bubbleName}
+                />
                 <div
-                  className={`max-w-[92%] sm:max-w-[82%] rounded-2xl px-3.5 py-2.5 space-y-2 border ${
+                  className={`max-w-[85%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 space-y-2 border ${
                     isMine
                       ? 'bg-[#00A8FF]/16 border-[#00A8FF]/45 text-white'
                       : 'bg-[#0D121B] border-white/10 text-slate-100'

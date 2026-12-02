@@ -375,17 +375,21 @@ export interface MemberProfile {
 
 export type MainTab = 'inicio' | 'entreno' | 'clases' | 'mapa' | 'club';
 
-export type AppWorkspaceMode = 'socio' | 'coach' | 'direccion' | 'lector';
+export type AppWorkspaceMode = 'socio' | 'coach' | 'direccion' | 'lector' | 'foto';
 
 export interface ClubMemberRecord {
   id: string;
   name: string;
   alias?: string;
+  avatarUrl?: string;
+  email?: string;
   memberNumber?: number;
   memberTag: string;
   phone: string;
   plan: MembershipTier;
   monthlyFee: number;
+  billingDay?: number;
+  feeStatus?: FeeStatus;
   daysSinceLastVisit: number;
   lastVisitLabel: string;
   assignedCoach: string;

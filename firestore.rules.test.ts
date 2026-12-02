@@ -86,6 +86,7 @@ test('Every collection in firebase-blueprint.json has an explicit match block in
     'staffTimeLogs',
     'accountingTransactions',
     'dailyCashClosures',
+    'photoCaptureSessions',
   ];
   for (const col of expectedMatches) {
     assert.ok(rulesText.includes(`match /${col}/`), `Missing match block for collection /${col}/`);
@@ -122,10 +123,12 @@ test('Club operations config, legal staff time logs, and accounting Z closures e
   assert.match(rulesText, /function isValidStaffTimeLog\(data\)/);
   assert.match(rulesText, /function isValidAccountingTransaction\(data\)/);
   assert.match(rulesText, /function isValidDailyCashClosure\(data\)/);
+  assert.match(rulesText, /function isValidPhotoCaptureSession\(data\)/);
   assert.match(rulesText, /match \/clubConfig\/\{configId\}/);
   assert.match(rulesText, /match \/staffTimeLogs\/\{logId\}/);
   assert.match(rulesText, /match \/accountingTransactions\/\{txId\}/);
   assert.match(rulesText, /match \/dailyCashClosures\/\{closureId\}/);
+  assert.match(rulesText, /match \/photoCaptureSessions\/\{sessionId\}/);
   assert.match(rulesText, /incoming\(\)\.clockInIso == existing\(\)\.clockInIso/);
   assert.match(
     rulesText,

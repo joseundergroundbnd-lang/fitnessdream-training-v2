@@ -85,6 +85,7 @@ import type {
   LiveClassBookingDoc,
   LiveGymMember,
   LiveWorkoutLogDoc,
+  MemberFullProfileUpdateInput,
 } from '../services/liveGymService';
 import type { AuthorizedStaffRecord, AuthorizedStaffRole } from '../utils/staffAuth';
 import type { NotificationPermissionState } from '../utils/notifications';
@@ -93,6 +94,11 @@ import { AccountingPosPanel } from './AccountingPosPanel';
 import { CoachMemberDossierCard } from './CoachMemberDossierCard';
 import { CoachMessageThread, type SendDirectMessageResult } from './CoachMessageThread';
 import { ClubBulletinBoardPanel } from './ClubBulletinBoardPanel';
+import {
+  MemberAvatar,
+  MemberPhotoCaptureModal,
+  MemberPhotoLightbox,
+} from './MemberPhotoTools';
 import { RealQrCode } from './RealQrCode';
 import { ReceptionLivePanel, type WalkInMemberCreateInput } from './ReceptionLivePanel';
 import { StaffTimeClockPanel } from './StaffTimeClockPanel';
@@ -161,6 +167,14 @@ interface AdminDashboardViewProps {
       activityPacks?: ActivityPack[];
     }
   ) => Promise<void>;
+  onUpdateMemberFullProfile?: (
+    memberId: string,
+    updates: MemberFullProfileUpdateInput
+  ) => Promise<void>;
+  onDeleteMember?: (memberId: string) => Promise<void>;
+  onSyncRealRosterToCloud?: (
+    deleteOthers: boolean
+  ) => Promise<{ createdOrUpdated: number; deletedCount: number; savedToCloud: boolean }>;
   onCreateWalkInMember: (
     input: WalkInMemberCreateInput
   ) => Promise<{ savedToCloud: boolean; member: LiveGymMember }>;
@@ -256,6 +270,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   liveClassBookings = [],
   onToggleLiveMemberFee,
   onUpdateMemberReceptionSettings,
+  onUpdateMemberFullProfile,
+  onDeleteMember,
+  onSyncRealRosterToCloud,
   onCreateWalkInMember,
   onRefreshLiveMembers,
   isRefreshingMembers = false,
@@ -291,6 +308,35 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [busyUserAction, setBusyUserAction] = useState(false);
   const [userActionNotice, setUserActionNotice] = useState<string | null>(null);
   const [qrPreviewMember, setQrPreviewMember] = useState<DirectoryMemberWithSource | null>(null);
+  const [lightboxMember, setLightboxMember] = useState<DirectoryMemberWithSource | null>(null);
+  const [photoCaptureMember, setPhotoCaptureMember] = useState<DirectoryMemberWithSource | null>(
+    null
+  );
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    name: string;
+    alias: string;
+    phone: string;
+    email: string;
+    goal: string;
+    assignedCoach: string;
+    tier: MembershipTier;
+    monthlyFee: string;
+    billingDay: number;
+    feeStatus: FeeStatus;
+  }>({
+    name: '',
+    alias: '',
+    phone: '',
+    email: '',
+    goal: '',
+    assignedCoach: 'Javi Busta',
+    tier: 'Normal',
+    monthlyFee: '44',
+    billingDay: 1,
+    feeStatus: 'pendiente',
+  });
+  const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState<string | null>(null);
 
   // Retention outreach state inside Estadísticas
   const [selectedRiskMemberId, setSelectedRiskMemberId] = useState<string | null>(null);
@@ -716,6 +762,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           clubOperationsConfig={clubOperationsConfig}
           onSelectOnDutyCoach={onSelectOnDutyCoach}
           onCreateWalkInMember={onCreateWalkInMember}
+          onSyncRealRosterToCloud={onSyncRealRosterToCloud}
           onRefreshLiveMembers={onRefreshLiveMembers}
           isRefreshingMembers={isRefreshingMembers}
           onOpenTurnstileScanner={onOpenTurnstileScanner}
@@ -807,9 +854,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => setSelectedDirectoryMemberId(m.id)}
+                      onClick={() => {
+                        setSelectedDirectoryMemberId(m.id);
+                        setConfirmDeleteMemberId(null);
+                      }}
                       aria-pressed={isSelected}
-                      className={`w-full p-3 rounded-xl border text-left transition-all cursor-pointer space-y-1 ${
+                      className={`w-full p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
                         isSelected
                           ? 'bg-amber-400/15 border-amber-400'
                           : isOverdue
@@ -817,22 +867,32 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             : 'bg-[#06080D] border-white/10 hover:border-white/25'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-sm font-bold text-white truncate">{m.name}</p>
-                        <span className="text-[11px] font-mono text-amber-300 shrink-0">
-                          {m.memberCode}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
-                        {m.alias && <span className="text-amber-200 font-mono">@{m.alias}</span>}
-                        <span className="text-slate-400">{planText}</span>
-                        <span
-                          className={`font-bold ${
-                            isOverdue ? 'text-rose-400' : 'text-emerald-400'
-                          }`}
-                        >
-                          · {isOverdue ? 'Pendiente' : 'Al día'}
-                        </span>
+                      <MemberAvatar
+                        name={m.name}
+                        avatarUrl={m.avatarUrl}
+                        size="sm"
+                        accent={isOverdue ? 'gold' : 'emerald'}
+                        onClick={() => setLightboxMember(m)}
+                        title={`Ver foto de ${m.name}`}
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-sm font-bold text-white truncate">{m.name}</p>
+                          <span className="text-[11px] font-mono text-amber-300 shrink-0">
+                            {m.memberCode}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                          {m.alias && <span className="text-amber-200 font-mono">@{m.alias}</span>}
+                          <span className="text-slate-400">{planText}</span>
+                          <span
+                            className={`font-bold ${
+                              isOverdue ? 'text-rose-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            · {isOverdue ? 'Pendiente' : 'Al día'}
+                          </span>
+                        </div>
                       </div>
                     </button>
                   );
@@ -858,6 +918,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   dossier={activeMemberDossier}
                   accentTheme="gold"
                   onAdjustPack={handleAdjustActiveMemberPack}
+                  onRequestChangePhoto={() => setPhotoCaptureMember(activeDirectoryMember)}
                   receptionActions={
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center gap-2">
@@ -921,13 +982,294 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
                         <button
                           type="button"
+                          onClick={() => setPhotoCaptureMember(activeDirectoryMember)}
+                          className="min-h-[38px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          Foto (Cámara / QR)
+                        </button>
+
+                        {onUpdateMemberFullProfile && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingMemberId === activeDirectoryMember.id) {
+                                setEditingMemberId(null);
+                              } else {
+                                setEditingMemberId(activeDirectoryMember.id);
+                                setEditDraft({
+                                  name: activeDirectoryMember.name,
+                                  alias: activeDirectoryMember.alias ?? '',
+                                  phone: activeDirectoryMember.phone ?? '',
+                                  email: activeDirectoryMember.email ?? '',
+                                  goal: activeDirectoryMember.goal ?? '',
+                                  assignedCoach: activeDirectoryMember.assignedCoach || 'Javi Busta',
+                                  tier: activeDirectoryMember.tier,
+                                  monthlyFee: String(activeDirectoryMember.monthlyFee ?? 44),
+                                  billingDay: activeDirectoryMember.billingDay ?? 1,
+                                  feeStatus: activeDirectoryMember.feeStatus,
+                                });
+                              }
+                            }}
+                            className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                              editingMemberId === activeDirectoryMember.id
+                                ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                                : 'bg-[#131B28] hover:border-amber-400 border-white/15 text-white'
+                            }`}
+                          >
+                            <span>
+                              {editingMemberId === activeDirectoryMember.id
+                                ? 'Cerrar edición'
+                                : 'Editar Ficha'}
+                            </span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
                           onClick={() => setQrPreviewMember(activeDirectoryMember)}
                           className="min-h-[38px] px-3 rounded-xl bg-[#131B28] hover:border-amber-400 border border-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <QrCode className="w-3.5 h-3.5 text-amber-300" />
                           Ver QR Socio
                         </button>
+
+                        {onDeleteMember && (
+                          confirmDeleteMemberId === activeDirectoryMember.id ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busyUserAction}
+                                onClick={async () => {
+                                  setBusyUserAction(true);
+                                  try {
+                                    const deletedName = activeDirectoryMember.name;
+                                    await onDeleteMember(activeDirectoryMember.id);
+                                    setConfirmDeleteMemberId(null);
+                                    setEditingMemberId(null);
+                                    setSelectedDirectoryMemberId('');
+                                    setUserActionNotice(`Socio eliminado: ${deletedName}.`);
+                                    window.setTimeout(() => setUserActionNotice(null), 3500);
+                                  } finally {
+                                    setBusyUserAction(false);
+                                  }
+                                }}
+                                className="min-h-[38px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer"
+                              >
+                                Confirmar borrar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMemberId(null)}
+                                className="min-h-[38px] px-2.5 rounded-xl bg-white/10 text-xs text-slate-200 cursor-pointer"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteMemberId(activeDirectoryMember.id)}
+                              title={`Eliminar a ${activeDirectoryMember.name}`}
+                              className="min-h-[38px] px-3 rounded-xl bg-rose-950/35 hover:bg-rose-600/30 border border-rose-500/40 text-xs font-semibold text-rose-200 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Borrar
+                            </button>
+                          )
+                        )}
                       </div>
+
+                      {/* Full Member Editor From Scratch */}
+                      {editingMemberId === activeDirectoryMember.id && onUpdateMemberFullProfile && (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            setBusyUserAction(true);
+                            try {
+                              const parsedFee = Number.parseFloat(
+                                editDraft.monthlyFee.replace(',', '.')
+                              );
+                              await onUpdateMemberFullProfile(activeDirectoryMember.id, {
+                                name: editDraft.name.trim() || activeDirectoryMember.name,
+                                alias: editDraft.alias.trim(),
+                                phone: editDraft.phone.trim(),
+                                email: editDraft.email.trim(),
+                                goal: editDraft.goal.trim() || 'Sala general',
+                                assignedCoach: editDraft.assignedCoach,
+                                tier: editDraft.tier,
+                                monthlyFee: Number.isFinite(parsedFee) ? parsedFee : 44,
+                                billingDay: editDraft.billingDay,
+                                feeStatus: editDraft.feeStatus,
+                              });
+                              setEditingMemberId(null);
+                              setUserActionNotice(
+                                `Ficha actualizada para ${editDraft.name.trim() || activeDirectoryMember.name}.`
+                              );
+                              window.setTimeout(() => setUserActionNotice(null), 3500);
+                            } catch (err) {
+                              setUserActionNotice(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'No se pudo guardar la ficha.'
+                              );
+                            } finally {
+                              setBusyUserAction(false);
+                            }
+                          }}
+                          className="rounded-xl bg-[#06080D] border border-amber-400/45 p-4 space-y-3"
+                        >
+                          <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                            Editar Ficha del Socio desde Cero
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <label className="block space-y-1">
+                              <span className="text-[11px] text-slate-400">Nombre completo</span>
+                              <input
+                                type="text"
+                                required
+                                value={editDraft.name}
+                                onChange={(e) =>
+                                  setEditDraft((d) => ({ ...d, name: e.target.value }))
+                                }
+                                className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+                              />
+                            </label>
+                            <label className="block space-y-1">
+                              <span className="text-[11px] text-slate-400">Alias (@)</span>
+                              <input
+                                type="text"
+                                value={editDraft.alias}
+                                onChange={(e) =>
+                                  setEditDraft((d) => ({ ...d, alias: e.target.value }))
+                                }
+                                className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+                              />
+                            </label>
+                            <label className="block space-y-1">
+                              <span className="text-[11px] text-slate-400">Teléfono</span>
+                              <input
+                                type="tel"
+                                value={editDraft.phone}
+                                onChange={(e) =>
+                                  setEditDraft((d) => ({ ...d, phone: e.target.value }))
+                                }
+                                placeholder="Ej. 611 223 344"
+                                className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
+                              />
+                            </label>
+                            <label className="block space-y-1">
+                              <span className="text-[11px] text-slate-400">Correo electrónico</span>
+                              <input
+                                type="email"
+                                value={editDraft.email}
+                                onChange={(e) =>
+                                  setEditDraft((d) => ({ ...d, email: e.target.value }))
+                                }
+                                placeholder="socio@gmail.com"
+                                className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+                              />
+                            </label>
+                            <label className="block space-y-1">
+                              <span className="text-[11px] text-slate-400">Objetivo / Actividad</span>
+                              <input
+                                type="text"
+                                value={editDraft.goal}
+                                onChange={(e) =>
+                                  setEditDraft((d) => ({ ...d, goal: e.target.value }))
+                                }
+                                placeholder="Ej. Hipertrofia, Pérdida de peso..."
+                                className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+                              />
+                            </label>
+                            <label className="block space-y-1">
+                              <span className="text-[11px] text-slate-400">Coach asignado</span>
+                              <select
+                                value={editDraft.assignedCoach}
+                                onChange={(e) =>
+                                  setEditDraft((d) => ({ ...d, assignedCoach: e.target.value }))
+                                }
+                                className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+                              >
+                                <option value="Javi Busta">Javi Busta</option>
+                                <option value="Joel">Joel</option>
+                              </select>
+                            </label>
+                            <label className="block space-y-1">
+                              <span className="text-[11px] text-slate-400">Tarifa / Plan</span>
+                              <select
+                                value={editDraft.tier}
+                                onChange={(e) => {
+                                  const nextTier = e.target.value as MembershipTier;
+                                  setEditDraft((d) => ({
+                                    ...d,
+                                    tier: nextTier,
+                                    monthlyFee: String(getTierBasePriceEur(nextTier)),
+                                  }));
+                                }}
+                                className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+                              >
+                                <option value="Normal">Cuota Mensual (44,00 €)</option>
+                                <option value="Trimestral">Cuota Trimestral (115,00 €)</option>
+                                <option value="Pase 1 Día">Pase 1 Día (10,00 €)</option>
+                                <option value="Pase 1 Semana">Pase 1 Semana (25,00 €)</option>
+                                <option value="Premium">Premium + 3 clases/sem</option>
+                                <option value="Solo Bonos">Solo Bonos Toro</option>
+                                <option value="Socio Fundador">Socio Fundador (34,90 €)</option>
+                                <option value="Socio Club">Socio Club (46,90 €)</option>
+                              </select>
+                            </label>
+                            <div className="grid grid-cols-2 gap-2">
+                              <label className="block space-y-1">
+                                <span className="text-[11px] text-slate-400">Cuota (€)</span>
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  min="0"
+                                  value={editDraft.monthlyFee}
+                                  onChange={(e) =>
+                                    setEditDraft((d) => ({ ...d, monthlyFee: e.target.value }))
+                                  }
+                                  className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
+                                />
+                              </label>
+                              <label className="block space-y-1">
+                                <span className="text-[11px] text-slate-400">Día cobro</span>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max="28"
+                                  value={editDraft.billingDay}
+                                  onChange={(e) =>
+                                    setEditDraft((d) => ({
+                                      ...d,
+                                      billingDay: Math.max(1, Math.min(28, Number(e.target.value) || 1)),
+                                    }))
+                                  }
+                                  className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
+                                />
+                              </label>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setEditingMemberId(null)}
+                              className="min-h-[36px] px-3.5 rounded-lg bg-white/8 hover:bg-white/15 text-xs font-semibold text-slate-200 cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={busyUserAction}
+                              className="min-h-[36px] px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              Guardar cambios
+                            </button>
+                          </div>
+                        </form>
+                      )}
 
                       {/* Quick Cobro -> Gestión */}
                       <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/8">
@@ -1678,6 +2020,58 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Full-size Photo Lightbox when clicking any member's avatar */}
+      <MemberPhotoLightbox
+        isOpen={Boolean(lightboxMember)}
+        name={lightboxMember?.name ?? ''}
+        alias={lightboxMember?.alias}
+        memberCode={lightboxMember?.memberCode}
+        subtitle={
+          lightboxMember
+            ? formatMembershipDisplay(lightboxMember.tier, lightboxMember.monthlyFee).planLabel
+            : undefined
+        }
+        avatarUrl={lightboxMember?.avatarUrl}
+        onClose={() => setLightboxMember(null)}
+        onRequestChangePhoto={
+          lightboxMember
+            ? () => {
+                const target = lightboxMember;
+                setLightboxMember(null);
+                setPhotoCaptureMember(target);
+              }
+            : undefined
+        }
+      />
+
+      {/* Camera / Mobile QR Photo Capture Modal for updating any member's portrait */}
+      <MemberPhotoCaptureModal
+        isOpen={Boolean(photoCaptureMember)}
+        memberName={photoCaptureMember?.name ?? ''}
+        currentPhotoUrl={photoCaptureMember?.avatarUrl}
+        staffUid={authUser?.uid}
+        isCloudAdmin={Boolean(authUser && isLiveAdmin)}
+        onConfirmPhoto={async (dataUrl) => {
+          if (!photoCaptureMember || !onUpdateMemberFullProfile) return;
+          const target = photoCaptureMember;
+          setBusyUserAction(true);
+          try {
+            await onUpdateMemberFullProfile(target.id, { avatarUrl: dataUrl });
+            setUserActionNotice(
+              `Foto de ${target.name} guardada. Ya se ve en Dirección, App Coach y Chats.`
+            );
+            window.setTimeout(() => setUserActionNotice(null), 4000);
+          } catch (err) {
+            setUserActionNotice(
+              err instanceof Error ? err.message : 'No se pudo guardar la foto del socio.'
+            );
+          } finally {
+            setBusyUserAction(false);
+          }
+        }}
+        onClose={() => setPhotoCaptureMember(null)}
+      />
     </div>
   );
 };

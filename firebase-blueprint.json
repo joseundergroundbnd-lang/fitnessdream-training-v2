@@ -1214,6 +1214,60 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PhotoCaptureSession": {
+      "title": "PhotoCaptureSession",
+      "description": "Short-lived staff QR bridge session that streams a member portrait photo captured from a staff smartphone camera directly into Reception PC.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "photoDataUrl": {
+          "type": "string",
+          "maxLength": 120000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "uploaded"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uploadedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sessionId",
+        "memberName",
+        "status",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1284,6 +1338,10 @@
     "/dailyCashClosures/{closureId}": {
       "schema": { "$ref": "#/entities/DailyCashClosure" },
       "description": "Nightly Z cash register closures persisted in the cloud with fixed 200 EUR float reconciliation and email delivery audit."
+    },
+    "/photoCaptureSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/PhotoCaptureSession" },
+      "description": "Staff-only mobile QR camera bridge sessions for transferring a member portrait photo from smartphone to Reception PC."
     }
   }
 }

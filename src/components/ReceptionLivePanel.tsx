@@ -60,11 +60,13 @@ import {
   type AuthorizedStaffRole,
 } from '../utils/staffAuth';
 import type { LiveAccessLog, LiveGymMember } from '../services/liveGymService';
+import { MemberAvatar, MemberPhotoCaptureModal } from './MemberPhotoTools';
 import { RealQrCode } from './RealQrCode';
 
 export interface WalkInMemberCreateInput {
   name: string;
   alias?: string;
+  avatarUrl?: string;
   phone: string;
   email?: string;
   tier: MembershipTier;
@@ -102,6 +104,9 @@ interface ReceptionLivePanelProps {
   onCreateWalkInMember: (
     input: WalkInMemberCreateInput
   ) => Promise<{ savedToCloud: boolean; member: LiveGymMember }>;
+  onSyncRealRosterToCloud?: (
+    deleteOthers: boolean
+  ) => Promise<{ createdOrUpdated: number; deletedCount: number; savedToCloud: boolean }>;
   onRefreshLiveMembers?: () => Promise<{ count: number; error?: string }>;
   isRefreshingMembers?: boolean;
   onOpenTurnstileScanner: () => void;
@@ -125,6 +130,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   clubOperationsConfig,
   onSelectOnDutyCoach,
   onCreateWalkInMember,
+  onSyncRealRosterToCloud,
   onRefreshLiveMembers,
   isRefreshingMembers = false,
   onOpenTurnstileScanner,
@@ -135,6 +141,10 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   const [alias, setAlias] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [memberPhotoUrl, setMemberPhotoUrl] = useState<string>('');
+  const [photoModalOpen, setPhotoModalOpen] = useState<boolean>(false);
+  const [syncingSixReal, setSyncingSixReal] = useState<boolean>(false);
+  const [sixRealNotice, setSixRealNotice] = useState<string | null>(null);
   const [selectedTier, setSelectedTier] = useState<
     'Normal' | 'Trimestral' | 'Pase 1 Día' | 'Pase 1 Semana' | 'Premium' | 'Solo Bonos'
   >('Normal');
@@ -264,6 +274,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       const result = await onCreateWalkInMember({
         name: fullName,
         alias: alias.trim() || undefined,
+        avatarUrl: memberPhotoUrl || undefined,
         phone: phone.trim() || '600 000 000',
         email: email.trim() || undefined,
         tier: selectedTier,
@@ -303,6 +314,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       setAlias('');
       setEmail('');
       setPhone('');
+      setMemberPhotoUrl('');
       setSelectedPacks({
         'Jiu-Jitsu': { enabled: false, count: 8 },
         Boxeo: { enabled: false, count: 8 },
@@ -413,6 +425,38 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                     }`}
                   />
                   Sincronizar
+                </button>
+              )}
+              {onSyncRealRosterToCloud && (
+                <button
+                  type="button"
+                  disabled={syncingSixReal}
+                  onClick={async () => {
+                    setSyncingSixReal(true);
+                    setSixRealNotice(null);
+                    try {
+                      const res = await onSyncRealRosterToCloud(true);
+                      setSixRealNotice(
+                        res.savedToCloud
+                          ? `Listo en la nube: ${res.createdOrUpdated} socios reales cargados${
+                              res.deletedCount > 0
+                                ? ` y ${res.deletedCount} socios de relleno borrados`
+                                : ''
+                            }.`
+                          : `Listo: ${res.createdOrUpdated} socios reales listos para editar desde cero.`
+                      );
+                    } catch (err) {
+                      setSixRealNotice(
+                        err instanceof Error ? err.message : 'No se pudo sincronizar la lista real.'
+                      );
+                    } finally {
+                      setSyncingSixReal(false);
+                    }
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/45 text-xs font-bold text-amber-200 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <UserCheck className="w-3.5 h-3.5 text-amber-300" />
+                  {syncingSixReal ? 'Preparando...' : 'Cargar 6 socios reales'}
                 </button>
               )}
               <button
@@ -600,6 +644,56 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                 >
                   {nextMemberCode}
                 </p>
+              </div>
+            </div>
+
+            {sixRealNotice && (
+              <div
+                role="status"
+                className="rounded-xl bg-emerald-950/50 border border-emerald-500/45 px-3.5 py-2.5 text-xs font-semibold text-emerald-200"
+              >
+                {sixRealNotice}
+              </div>
+            )}
+
+            {/* Foto del Socio (Cámara directa o Cámara del móvil por QR) */}
+            <div className="rounded-xl bg-[#06080D] border border-amber-400/35 p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <MemberAvatar
+                  name={`${firstName} ${lastName}`.trim() || 'Nuevo Socio'}
+                  avatarUrl={memberPhotoUrl || undefined}
+                  size="lg"
+                  accent="gold"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-amber-300">
+                    Foto del Socio (Visible en Dirección, Coach y Chats)
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {memberPhotoUrl
+                      ? 'Foto capturada y lista para guardar en la ficha del socio.'
+                      : 'Escanea el QR con tu móvil para hacerle la foto al socio o usa la cámara.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPhotoModalOpen(true)}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>{memberPhotoUrl ? 'Cambiar foto / QR' : 'Hacer foto (Cámara / QR móvil)'}</span>
+                </button>
+                {memberPhotoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setMemberPhotoUrl('')}
+                    className="min-h-[38px] px-3 rounded-xl bg-white/8 hover:bg-white/15 text-xs font-semibold text-slate-300 cursor-pointer"
+                  >
+                    Quitar
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1245,6 +1339,17 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* Camera / Mobile QR Photo Capture Modal for New Member Registration */}
+      <MemberPhotoCaptureModal
+        isOpen={photoModalOpen}
+        memberName={`${firstName} ${lastName}`.trim() || 'Nuevo Socio'}
+        currentPhotoUrl={memberPhotoUrl || undefined}
+        staffUid={authUser?.uid}
+        isCloudAdmin={Boolean(authUser && isLiveAdmin)}
+        onConfirmPhoto={(dataUrl) => setMemberPhotoUrl(dataUrl)}
+        onClose={() => setPhotoModalOpen(false)}
+      />
     </div>
   );
 };

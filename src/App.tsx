@@ -26,6 +26,7 @@ import { CoachRoutineBuilder } from './components/CoachRoutineBuilder';
 import { GymMapView } from './components/GymMapView';
 import { HomeView } from './components/HomeView';
 import { MemberProfileModal } from './components/MemberProfileModal';
+import { PhotoCaptureMobileView } from './components/PhotoCaptureMobileView';
 import {
   PresentationKitModal,
   type PresentationKitTab,
@@ -53,6 +54,7 @@ import {
   checkIsLiveAdmin,
   createWalkInPilotMember,
   deleteLiveClubAnnouncement,
+  deleteLiveMember,
   fetchAllLiveMembersFromServer,
   logLiveWorkoutSession,
   markLiveClosureEmailSent,
@@ -83,7 +85,9 @@ import {
   subscribeMemberSuggestions,
   subscribeStaffTimeLogs,
   syncLiveClassBooking,
+  syncRealRosterMembersToCloud,
   updateLiveClubAnnouncement,
+  updateLiveMemberFullProfile,
   updateLiveMemberReceptionSettings,
   upsertSignedInMemberProfile,
   voidLiveAccountingTransaction,
@@ -93,6 +97,7 @@ import {
   type LiveDirectMessageDoc,
   type LiveGymMember,
   type LiveWorkoutLogDoc,
+  type MemberFullProfileUpdateInput,
   type PurchasePointsQrOutcome,
 } from './services/liveGymService';
 import {
@@ -221,7 +226,6 @@ import {
 import {
   buildNextReceiptNumber,
   consumeGymAccessToroToken,
-  createSeedAccountingTransactions,
   filterTransactionsForMember,
   formatTimeHHmm,
   getLocalDateIso,
@@ -229,13 +233,14 @@ import {
   mapTierToSaleCategory,
   mergeOrAddGymAccessToroPack,
 } from './utils/accountingLogic';
+import { parseMobilePhotoCaptureParams } from './utils/photoUtils';
 
 const DEFAULT_CLUB_OPERATIONS_CONFIG: ClubOperationsConfig = {
   configId: 'operations',
   onDutyCoachId: 'coach-javi',
   onDutyCoachLabel: getOnDutyCoachDisplayLabel('coach-javi'),
   shiftNote: 'Turno de mañana y tarde en sala Telju',
-  nextMemberNumber: 43,
+  nextMemberNumber: 7,
 };
 
 function getDefaultMonthlyFeeForTier(tier: MembershipTier): number {
@@ -248,7 +253,8 @@ function getTodayIsoDate(d: Date = new Date()): string {
   ).padStart(2, '0')}`;
 }
 
-const STORAGE_KEY = 'fitnessdreams_app_state_v6';
+const STORAGE_KEY = 'fitnessdreams_app_state_v7';
+const PREVIOUS_STORAGE_KEY_V6 = 'fitnessdreams_app_state_v6';
 const PREVIOUS_STORAGE_KEY_V5 = 'fitnessdreams_app_state_v5';
 const PREVIOUS_STORAGE_KEY_V4 = 'fitnessdreams_app_state_v4';
 const PREVIOUS_STORAGE_KEY_V3 = 'fitnessdreams_app_state_v3';
@@ -348,18 +354,21 @@ function loadInitialState(): PersistedState {
     clubOperationsConfig: DEFAULT_CLUB_OPERATIONS_CONFIG,
     staffEmployees: INITIAL_STAFF_EMPLOYEES,
     staffTimeLogs: INITIAL_STAFF_TIME_LOGS,
-    accountingTransactions: createSeedAccountingTransactions(),
+    accountingTransactions: [],
     dailyCashClosures: [],
     accountingEmailRecipients: [OFFICIAL_GYM_EMAIL, BOOTSTRAPPED_OWNER_EMAIL],
   };
 
   try {
+    const rawV7 = window.localStorage.getItem(STORAGE_KEY);
     const raw =
-      window.localStorage.getItem(STORAGE_KEY) ??
+      rawV7 ??
+      window.localStorage.getItem(PREVIOUS_STORAGE_KEY_V6) ??
       window.localStorage.getItem(PREVIOUS_STORAGE_KEY_V5) ??
       window.localStorage.getItem(PREVIOUS_STORAGE_KEY_V4) ??
       window.localStorage.getItem(PREVIOUS_STORAGE_KEY_V3);
     if (!raw) return defaults;
+    const isFreshMigrationToV7 = !rawV7;
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
     const rawProfile = parsed.profile ?? ({} as Partial<MemberProfile>);
     const mergedProfile: MemberProfile = {
@@ -415,7 +424,6 @@ function loadInitialState(): PersistedState {
       classCancellations: Array.isArray(parsed.classCancellations)
         ? parsed.classCancellations
         : [],
-      directMessages: parsed.directMessages ?? defaults.directMessages,
       clubFriends:
         Array.isArray(parsed.clubFriends) &&
         parsed.clubFriends.every((f) => typeof f.alias === 'string' && typeof f.qrCode === 'string')
@@ -453,10 +461,19 @@ function loadInitialState(): PersistedState {
         Array.isArray(parsed.staffTimeLogs) && parsed.staffTimeLogs.length > 0
           ? parsed.staffTimeLogs
           : defaults.staffTimeLogs,
-      accountingTransactions:
-        Array.isArray(parsed.accountingTransactions) && parsed.accountingTransactions.length > 0
-          ? parsed.accountingTransactions
-          : defaults.accountingTransactions,
+      accountingTransactions: Array.isArray(parsed.accountingTransactions)
+        ? parsed.accountingTransactions.filter((tx) => !String(tx.id || '').startsWith('seed_tx_'))
+        : [],
+      clubMembers: isFreshMigrationToV7
+        ? defaults.clubMembers
+        : Array.isArray(parsed.clubMembers)
+          ? parsed.clubMembers
+          : defaults.clubMembers,
+      directMessages: isFreshMigrationToV7
+        ? []
+        : Array.isArray(parsed.directMessages)
+          ? parsed.directMessages
+          : [],
       dailyCashClosures: Array.isArray(parsed.dailyCashClosures)
         ? parsed.dailyCashClosures
         : defaults.dailyCashClosures,
@@ -479,13 +496,20 @@ const NAV_ITEMS: { id: MainTab; label: string; icon: React.FC<{ className?: stri
 ];
 
 export default function App() {
+  const mobilePhotoParams = useMemo(
+    () =>
+      parseMobilePhotoCaptureParams(
+        typeof window === 'undefined' ? '' : window.location.search
+      ),
+    []
+  );
   const [standaloneAppId] = useState<StandaloneAppId>(() =>
     typeof window === 'undefined' ? 'socio' : resolveStandaloneAppId(window.location.search)
   );
   const appConfig = useMemo(() => getStandaloneAppConfig(standaloneAppId), [standaloneAppId]);
   const [state, setState] = useState<PersistedState>(loadInitialState);
-  const [workspaceMode, setWorkspaceMode] = useState<AppWorkspaceMode>(
-    () => appConfig.workspaceMode
+  const [workspaceMode, setWorkspaceMode] = useState<AppWorkspaceMode>(() =>
+    mobilePhotoParams.isPhotoMode ? 'foto' : appConfig.workspaceMode
   );
   const [activeTab, setActiveTab] = useState<MainTab>('inicio');
   const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
@@ -550,9 +574,7 @@ export default function App() {
   const autoCreatedSelfUidRef = useRef<string | null>(null);
   const syncingWalkInIdsRef = useRef<Set<string>>(new Set());
   const profileRef = useRef<MemberProfile>(state.profile);
-  const [localDemoFeeOverrides, setLocalDemoFeeOverrides] = useState<Record<string, FeeStatus>>(
-    () => (INITIAL_CLUB_MEMBERS[0] ? { [INITIAL_CLUB_MEMBERS[0].id]: 'pendiente' } : {})
-  );
+  const [localDemoFeeOverrides, setLocalDemoFeeOverrides] = useState<Record<string, FeeStatus>>({});
   const [localDemoSettingsOverrides, setLocalDemoSettingsOverrides] = useState<
     Record<
       string,
@@ -1056,72 +1078,42 @@ export default function App() {
     };
   }, [authUser, isLiveAdmin, state.walkInMembers]);
 
-  // Local demo members list for offline/instant preview of Reception & Turnstile Scanner
+  // Real club members list (ONLY the 6 real club members + walk-ins added in Reception, zero filler demo profiles)
   const localDemoMembers = useMemo<LiveGymMember[]>(() => {
-    const selfMember: LiveGymMember = {
-      id: state.profile.memberId || 'current-user',
-      uid: state.profile.memberId || 'current-user',
-      memberCode: sanitizeMemberCode(state.profile.founderNumber),
-      name: state.profile.name,
-      alias: state.profile.alias,
-      avatarUrl: state.profile.avatarUrl,
-      tier: state.profile.tier,
-      goal: state.profile.goal,
-      feeStatus: state.profile.feeStatus,
-      monthlyFee: state.profile.monthlyFee,
-      billingDay: state.profile.billingDay,
-      loyaltyPoints: state.profile.loyaltyPoints,
-      memberNumber: state.profile.memberNumber,
-      activityPacks: state.profile.activityPacks,
-      streakDays: state.profile.streakDays,
-      totalCheckIns: state.profile.checkedInToday ? 1 : 0,
-      lastCheckInLabel: state.profile.lastCheckInTime
-        ? `Hoy ${state.profile.lastCheckInTime}`
-        : 'Pendiente hoy',
-      daysSinceLastVisit: 0,
-      outreachStatus: 'pendiente',
-      assignedCoach: 'Javi Busta',
-      isRealMember: false,
-    };
-
-    const seeded: LiveGymMember[] = state.clubMembers.slice(0, 6).map((m, idx) => {
+    const seeded: LiveGymMember[] = state.clubMembers.map((m, idx) => {
       const ov = localDemoSettingsOverrides[m.id];
       return {
         id: m.id,
         uid: m.id,
-        memberNumber: 10 + idx,
+        memberNumber: m.memberNumber ?? idx + 1,
         memberCode: sanitizeMemberCode(m.memberTag),
         name: m.name,
-        alias: getDisplayAlias(undefined, m.name),
+        alias: m.alias || getDisplayAlias(undefined, m.name),
+        avatarUrl: m.avatarUrl,
+        phone: m.phone,
+        email: m.email,
         tier: ov?.tier ?? m.plan,
         goal: m.preferredActivity,
-        feeStatus: localDemoFeeOverrides[m.id] ?? 'al-dia',
+        feeStatus: localDemoFeeOverrides[m.id] ?? m.feeStatus ?? 'pendiente',
         monthlyFee: ov?.monthlyFee ?? m.monthlyFee,
-        billingDay: ov?.billingDay ?? 5,
-        loyaltyPoints: ov?.loyaltyPoints ?? 120,
-        activityPacks:
-          ov?.activityPacks ??
-          (idx === 0
-            ? [{ ...buildToroActivityPack('Jiu-Jitsu', 8), usedClasses: 3 }]
-            : idx === 1
-              ? [{ ...buildToroActivityPack('Boxeo', 8), usedClasses: 2 }]
-              : []),
+        billingDay: ov?.billingDay ?? m.billingDay ?? 1,
+        loyaltyPoints: ov?.loyaltyPoints ?? 0,
+        activityPacks: ov?.activityPacks ?? [],
         streakDays: m.streakDays,
-        totalCheckIns: Math.max(1, m.streakDays),
+        totalCheckIns: Math.max(0, m.streakDays),
         lastCheckInLabel: m.lastVisitLabel,
         daysSinceLastVisit: m.daysSinceLastVisit,
         outreachStatus: m.outreachStatus,
         assignedCoach: m.assignedCoach,
-        isRealMember: false,
+        isRealMember: true,
       };
     });
 
-    return [...state.walkInMembers, selfMember, ...seeded];
+    return [...state.walkInMembers, ...seeded];
   }, [
     localDemoFeeOverrides,
     localDemoSettingsOverrides,
     state.clubMembers,
-    state.profile,
     state.walkInMembers,
   ]);
 
@@ -1677,6 +1669,167 @@ export default function App() {
     }));
   };
 
+  const handleUpdateMemberFullProfile = async (
+    memberId: string,
+    updates: MemberFullProfileUpdateInput
+  ): Promise<void> => {
+    const isCloudMember = isLiveAdmin && liveMembers.some((m) => m.id === memberId);
+    if (isCloudMember) {
+      await updateLiveMemberFullProfile(memberId, updates);
+      setLiveMembers((prev) =>
+        prev.map((m) =>
+          m.id === memberId
+            ? {
+                ...m,
+                name: updates.name ?? m.name,
+                alias: updates.alias !== undefined ? updates.alias : m.alias,
+                avatarUrl: updates.avatarUrl !== undefined ? updates.avatarUrl : m.avatarUrl,
+                phone: updates.phone !== undefined ? updates.phone : m.phone,
+                email: updates.email !== undefined ? updates.email : m.email,
+                goal: updates.goal ?? m.goal,
+                assignedCoach: updates.assignedCoach ?? m.assignedCoach,
+                tier: updates.tier ?? m.tier,
+                monthlyFee:
+                  typeof updates.monthlyFee === 'number'
+                    ? updates.monthlyFee
+                    : updates.tier
+                      ? getDefaultMonthlyFeeForTier(updates.tier)
+                      : m.monthlyFee,
+                billingDay: updates.billingDay ?? m.billingDay,
+                feeStatus: updates.feeStatus ?? m.feeStatus,
+              }
+            : m
+        )
+      );
+    }
+
+    const nextFee =
+      typeof updates.monthlyFee === 'number'
+        ? updates.monthlyFee
+        : updates.tier
+          ? getDefaultMonthlyFeeForTier(updates.tier)
+          : undefined;
+
+    setState((prev) => ({
+      ...prev,
+      walkInMembers: prev.walkInMembers.map((m) =>
+        m.id === memberId
+          ? {
+              ...m,
+              name: updates.name ?? m.name,
+              alias: updates.alias !== undefined ? updates.alias : m.alias,
+              avatarUrl: updates.avatarUrl !== undefined ? updates.avatarUrl : m.avatarUrl,
+              phone: updates.phone !== undefined ? updates.phone : m.phone,
+              email: updates.email !== undefined ? updates.email : m.email,
+              goal: updates.goal ?? m.goal,
+              assignedCoach: updates.assignedCoach ?? m.assignedCoach,
+              tier: updates.tier ?? m.tier,
+              monthlyFee: nextFee ?? m.monthlyFee,
+              billingDay: updates.billingDay ?? m.billingDay,
+              feeStatus: updates.feeStatus ?? m.feeStatus,
+            }
+          : m
+      ),
+      clubMembers: prev.clubMembers.map((m) =>
+        m.id === memberId
+          ? {
+              ...m,
+              name: updates.name ?? m.name,
+              alias: updates.alias !== undefined ? updates.alias : m.alias,
+              avatarUrl: updates.avatarUrl !== undefined ? updates.avatarUrl : m.avatarUrl,
+              phone: updates.phone !== undefined ? updates.phone : m.phone,
+              email: updates.email !== undefined ? updates.email : m.email,
+              preferredActivity: updates.goal ?? m.preferredActivity,
+              assignedCoach: updates.assignedCoach ?? m.assignedCoach,
+              plan: updates.tier ?? m.plan,
+              monthlyFee: nextFee ?? m.monthlyFee,
+              billingDay: updates.billingDay ?? m.billingDay,
+              feeStatus: updates.feeStatus ?? m.feeStatus,
+            }
+          : m
+      ),
+    }));
+
+    if (updates.feeStatus) {
+      setLocalDemoFeeOverrides((prev) => ({ ...prev, [memberId]: updates.feeStatus! }));
+    }
+    if (
+      updates.tier ||
+      typeof updates.monthlyFee === 'number' ||
+      typeof updates.billingDay === 'number'
+    ) {
+      setLocalDemoSettingsOverrides((prev) => ({
+        ...prev,
+        [memberId]: {
+          ...(prev[memberId] ?? {}),
+          tier: updates.tier ?? prev[memberId]?.tier,
+          monthlyFee: nextFee ?? prev[memberId]?.monthlyFee,
+          billingDay: updates.billingDay ?? prev[memberId]?.billingDay,
+        },
+      }));
+    }
+  };
+
+  const handleDeleteMember = async (memberId: string): Promise<void> => {
+    if (isLiveAdmin && liveMembers.some((m) => m.id === memberId)) {
+      await deleteLiveMember(memberId);
+      setLiveMembers((prev) => prev.filter((m) => m.id !== memberId));
+    }
+    setState((prev) => ({
+      ...prev,
+      walkInMembers: prev.walkInMembers.filter((m) => m.id !== memberId),
+      clubMembers: prev.clubMembers.filter((m) => m.id !== memberId),
+    }));
+  };
+
+  const handleSyncRealRosterToCloud = async (
+    deleteOthers: boolean
+  ): Promise<{ createdOrUpdated: number; deletedCount: number; savedToCloud: boolean }> => {
+    const cleanSixLive: LiveGymMember[] = INITIAL_CLUB_MEMBERS.map((m, idx) => ({
+      id: m.id,
+      uid: m.id,
+      memberNumber: m.memberNumber ?? idx + 1,
+      memberCode: sanitizeMemberCode(m.memberTag),
+      name: m.name,
+      alias: m.alias,
+      avatarUrl: m.avatarUrl,
+      phone: m.phone,
+      email: m.email,
+      tier: m.plan,
+      goal: m.preferredActivity,
+      feeStatus: 'pendiente',
+      monthlyFee: m.monthlyFee,
+      billingDay: m.billingDay ?? 1,
+      loyaltyPoints: 0,
+      activityPacks: [],
+      streakDays: 0,
+      totalCheckIns: 0,
+      lastCheckInLabel: 'Listo para editar',
+      daysSinceLastVisit: 0,
+      outreachStatus: 'pendiente',
+      assignedCoach: m.assignedCoach,
+      isRealMember: true,
+    }));
+
+    setState((prev) => ({
+      ...prev,
+      clubMembers: INITIAL_CLUB_MEMBERS,
+      walkInMembers: deleteOthers ? [] : prev.walkInMembers,
+    }));
+    setLocalDemoFeeOverrides({});
+    setLocalDemoSettingsOverrides({});
+
+    if (authUser && isLiveAdmin) {
+      const res = await syncRealRosterMembersToCloud(cleanSixLive, {
+        deleteOthersNotInRoster: deleteOthers,
+      });
+      const fresh = await fetchAllLiveMembersFromServer().catch(() => cleanSixLive);
+      setLiveMembers(fresh);
+      return { ...res, savedToCloud: true };
+    }
+    return { createdOrUpdated: cleanSixLive.length, deletedCount: 0, savedToCloud: false };
+  };
+
   const handleSelectOnDutyCoach = async (
     onDutyCoachId: OnDutyCoachId,
     shiftNote?: string
@@ -2134,6 +2287,7 @@ export default function App() {
       memberCode: formatSequentialMemberCode(assignedNumber) || generateMemberCodeFromUid(localId),
       name: input.name,
       alias: input.alias?.trim() || getDisplayAlias(undefined, input.name),
+      avatarUrl: input.avatarUrl,
       tier: input.tier,
       goal: 'Alta en recepción',
       feeStatus: input.feeStatus,
@@ -3440,6 +3594,21 @@ export default function App() {
     setActiveTab('entreno');
   };
 
+  // Dedicated Mobile QR Camera Photo Capture Mode (?mode=foto&session=...)
+  if (workspaceMode === 'foto') {
+    return (
+      <PhotoCaptureMobileView
+        sessionId={mobilePhotoParams.sessionId}
+        memberName={mobilePhotoParams.memberName}
+        authUser={authUser}
+        isLiveAdmin={isLiveAdmin}
+        isSigningIn={isSigningIn}
+        onSignInGoogle={handleSignInGoogle}
+        onGoToDireccion={() => setWorkspaceMode('direccion')}
+      />
+    );
+  }
+
   // Full-screen Spare Phone Turnstile QR Scanner Mode (?mode=lector)
   if (workspaceMode === 'lector') {
     return (
@@ -4000,6 +4169,9 @@ export default function App() {
             liveClassBookings={liveClassBookings}
             onToggleLiveMemberFee={handleToggleLiveMemberFee}
             onUpdateMemberReceptionSettings={handleUpdateMemberReceptionSettings}
+            onUpdateMemberFullProfile={handleUpdateMemberFullProfile}
+            onDeleteMember={handleDeleteMember}
+            onSyncRealRosterToCloud={handleSyncRealRosterToCloud}
             onCreateWalkInMember={handleCreateWalkInMember}
             onRefreshLiveMembers={handleRefreshLiveMembers}
             isRefreshingMembers={isRefreshingMembers}
