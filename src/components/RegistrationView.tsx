@@ -25,6 +25,7 @@ interface RegistrationViewProps {
     alias: string;
     email: string;
     phone: string;
+    memberNumberInput?: string;
     goal: string;
     avatarUrl: string;
   }) => void | Promise<void>;
@@ -50,6 +51,9 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
   const [alias, setAlias] = useState(initialProfile.isRegistered ? initialProfile.alias : '');
   const [email, setEmail] = useState(initialProfile.isRegistered ? initialProfile.email : '');
   const [phone, setPhone] = useState(initialProfile.isRegistered ? initialProfile.phone : '');
+  const [memberNumberInput, setMemberNumberInput] = useState(
+    initialProfile.memberNumber ? String(initialProfile.memberNumber) : ''
+  );
   const [goal, setGoal] = useState(GOALS[0]);
   const [avatarUrl, setAvatarUrl] = useState<string>(BULL_AVATAR_URL);
   const [formError, setFormError] = useState<string | null>(null);
@@ -135,7 +139,26 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        setAvatarUrl(reader.result);
+        const raw = reader.result;
+        const img = new Image();
+        img.onload = () => {
+          const size = 320;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            setAvatarUrl(raw);
+            return;
+          }
+          const minSide = Math.min(img.width, img.height);
+          const sx = (img.width - minSide) / 2;
+          const sy = (img.height - minSide) / 2;
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+          setAvatarUrl(canvas.toDataURL('image/jpeg', 0.8));
+        };
+        img.onerror = () => setAvatarUrl(raw);
+        img.src = raw;
       }
     };
     reader.readAsDataURL(file);
@@ -158,6 +181,7 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
       alias: alias.trim() || name.trim().split(' ')[0] || 'Socio',
       email: email.trim(),
       phone: phone.trim() || '600 000 000',
+      memberNumberInput: memberNumberInput.trim() || undefined,
       goal,
       avatarUrl,
     });
@@ -512,7 +536,21 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                 />
               </div>
 
-              <div className="sm:col-span-2">
+              <div>
+                <label htmlFor="reg-member-num" className="block text-xs text-amber-300 font-semibold mb-1.5">
+                  Nº de Socio (si ya te dieron de alta en Dirección)
+                </label>
+                <input
+                  id="reg-member-num"
+                  type="text"
+                  placeholder="Ej. 1 (opcional · FD-0001)"
+                  value={memberNumberInput}
+                  onChange={(e) => setMemberNumberInput(e.target.value)}
+                  className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-amber-400/40 px-3.5 text-sm font-mono text-amber-200 placeholder:text-slate-600 focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div>
                 <label htmlFor="reg-goal" className="block text-xs text-slate-400 mb-1.5">
                   Objetivo principal
                 </label>

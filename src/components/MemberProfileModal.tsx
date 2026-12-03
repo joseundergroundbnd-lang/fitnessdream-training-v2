@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   Award,
   Camera,
@@ -8,6 +9,7 @@ import {
   Download,
   FileText,
   Gift,
+  Hash,
   Printer,
   QrCode,
   Receipt,
@@ -25,7 +27,11 @@ import type {
   MemberProfile,
 } from '../types/gym';
 import { getDisplayAlias } from '../utils/memberExperience';
-import { formatMembershipDisplay } from '../utils/direccionLogic';
+import {
+  extractNumberFromMemberCode,
+  formatMembershipDisplay,
+  formatSequentialMemberCode,
+} from '../utils/direccionLogic';
 import { computeMemberPaymentSummary, formatEur } from '../utils/accountingLogic';
 import {
   buildInvoiceHtmlDocument,
@@ -34,19 +40,30 @@ import {
   printHtmlDocument,
 } from '../utils/invoiceTemplate';
 
+export interface MemberProfileSaveResult {
+  savedToCloud: boolean;
+  memberCode?: string;
+  error?: string;
+}
+
 interface MemberProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
   profile: MemberProfile;
+  authUser?: User | null;
+  onSignInGoogle?: () => Promise<void>;
+  onSignOutGoogle?: () => Promise<void>;
   paymentHistory?: AccountingTransaction[];
   invoices?: MemberInvoice[];
   onSaveProfile: (updates: {
     name: string;
     alias: string;
+    email: string;
     phone: string;
+    memberNumberInput?: string;
     goal: string;
     avatarUrl: string;
-  }) => void | Promise<void>;
+  }) => MemberProfileSaveResult | void | Promise<MemberProfileSaveResult | void>;
   onRedeemReward: (reward: LoyaltyReward) => { success: boolean; message: string };
   onOpenQrPass: () => void;
 }
@@ -58,10 +75,37 @@ const GOALS = [
   'Jiu-Jitsu, Boxeo y Rendimiento',
 ];
 
+function compressImageDataUrl(rawDataUrl: string, maxDim = 320, quality = 0.78): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const size = Math.min(maxDim, Math.max(img.width, img.height) || maxDim);
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(rawDataUrl);
+        return;
+      }
+      const minSide = Math.min(img.width, img.height);
+      const sx = (img.width - minSide) / 2;
+      const sy = (img.height - minSide) / 2;
+      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+      resolve(canvas.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+}
+
 export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
   isOpen,
   onClose,
   profile,
+  authUser = null,
+  onSignInGoogle,
+  onSignOutGoogle,
   paymentHistory = [],
   invoices = [],
   onSaveProfile,
@@ -71,17 +115,84 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
   const [section, setSection] = useState<'datos' | 'pagos' | 'bonos' | 'puntos'>('datos');
   const [name, setName] = useState(profile.name);
   const [alias, setAlias] = useState(profile.alias || getDisplayAlias(profile.alias, profile.name));
-  const [phone, setPhone] = useState(profile.phone);
+  const [email, setEmail] = useState(profile.email || '');
+  const [phone, setPhone] = useState(profile.phone || '');
+  const [memberNumberInput, setMemberNumberInput] = useState(
+    profile.memberNumber
+      ? String(profile.memberNumber)
+      : String(extractNumberFromMemberCode(profile.founderNumber) ?? '')
+  );
   const [goal, setGoal] = useState(profile.goal || GOALS[0]);
   const [avatarUrl, setAvatarUrl] = useState(profile.avatarUrl);
-  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(
+    null
+  );
   const [rewardNotice, setRewardNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+  };
+
+  // Keep form fields freshly hydrated whenever modal opens or profile updates from cloud/Dirección
+  useEffect(() => {
+    if (!isOpen) {
+      stopCamera();
+      return;
+    }
+    setName(profile.name || '');
+    setAlias(profile.alias || getDisplayAlias(profile.alias, profile.name));
+    setEmail(profile.email || authUser?.email || '');
+    setPhone(profile.phone || '');
+    const extracted =
+      profile.memberNumber ?? extractNumberFromMemberCode(profile.founderNumber);
+    setMemberNumberInput(extracted ? String(extracted) : profile.founderNumber || '');
+    setGoal(profile.goal && GOALS.includes(profile.goal) ? profile.goal : GOALS[0]);
+    setAvatarUrl(profile.avatarUrl || BULL_AVATAR_URL);
+  }, [
+    authUser?.email,
+    isOpen,
+    profile.alias,
+    profile.avatarUrl,
+    profile.email,
+    profile.founderNumber,
+    profile.goal,
+    profile.memberNumber,
+    profile.name,
+    profile.phone,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+      }
+    };
+  }, []);
 
   const paymentSummary = useMemo(
     () => computeMemberPaymentSummary(paymentHistory),
     [paymentHistory]
   );
+
+  const previewFormattedMemberCode = useMemo(() => {
+    const raw = memberNumberInput.trim();
+    if (!raw) return profile.founderNumber;
+    const parsedNum = extractNumberFromMemberCode(raw);
+    if (parsedNum && parsedNum >= 1) {
+      return formatSequentialMemberCode(parsedNum);
+    }
+    return raw.toUpperCase().replace(/[^A-Z0-9-]/g, '') || profile.founderNumber;
+  }, [memberNumberInput, profile.founderNumber]);
 
   if (!isOpen) return null;
 
@@ -91,39 +202,124 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
     0
   );
 
+  const handleStartCamera = async () => {
+    setCameraError(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      fileInputRef.current?.click();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraActive(true);
+      window.setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+        }
+      }, 60);
+    } catch {
+      setCameraError('No pudimos abrir la cámara directa. Puedes subir tu foto desde la galería.');
+      fileInputRef.current?.click();
+    }
+  };
+
+  const handleCaptureCameraFrame = () => {
+    if (!videoRef.current) return;
+    const canvas = document.createElement('canvas');
+    const size = 320;
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const vw = videoRef.current.videoWidth || size;
+    const vh = videoRef.current.videoHeight || size;
+    const minDim = Math.min(vw, vh);
+    const sx = (vw - minDim) / 2;
+    const sy = (vh - minDim) / 2;
+    ctx.drawImage(videoRef.current, sx, sy, minDim, minDim, 0, 0, size, size);
+    setAvatarUrl(canvas.toDataURL('image/jpeg', 0.8));
+    stopCamera();
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        setAvatarUrl(reader.result);
+        void compressImageDataUrl(reader.result, 320, 0.78).then((compressed) => {
+          setAvatarUrl(compressed);
+        });
       }
     };
     reader.readAsDataURL(file);
   };
 
-  const handleSubmitProfile = (e: React.FormEvent) => {
+  const handleSubmitProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = name.trim();
     const cleanAlias = alias.trim();
+    const cleanEmail = email.trim();
     if (!cleanName) {
-      setSaveNotice('Introduce tu nombre para guardar los cambios.');
+      setSaveNotice({ tone: 'err', text: 'Introduce tu nombre y apellidos para guardar los cambios.' });
       return;
     }
     if (!cleanAlias) {
-      setSaveNotice('Elige un alias para aparecer en los rankings y retos Gym Bro.');
+      setSaveNotice({
+        tone: 'err',
+        text: 'Elige un alias para aparecer en los rankings y retos Gym Bro.',
+      });
       return;
     }
-    void onSaveProfile({
-      name: cleanName,
-      alias: cleanAlias,
-      phone: phone.trim() || profile.phone,
-      goal,
-      avatarUrl,
-    });
-    setSaveNotice(`Perfil actualizado. En rankings y Gym Bro aparecerás como @${cleanAlias}.`);
-    window.setTimeout(() => setSaveNotice(null), 3200);
+    if (cleanEmail && !cleanEmail.includes('@')) {
+      setSaveNotice({
+        tone: 'err',
+        text: 'El correo electrónico no parece válido. Revísalo antes de guardar.',
+      });
+      return;
+    }
+
+    setSaving(true);
+    setSaveNotice(null);
+    stopCamera();
+    try {
+      const result = await onSaveProfile({
+        name: cleanName,
+        alias: cleanAlias,
+        email: cleanEmail || profile.email,
+        phone: phone.trim() || profile.phone,
+        memberNumberInput: memberNumberInput.trim(),
+        goal,
+        avatarUrl,
+      });
+
+      if (result && result.savedToCloud) {
+        setSaveNotice({
+          tone: 'ok',
+          text: `Perfil actualizado y sincronizado con Dirección (${result.memberCode || previewFormattedMemberCode}). Tus datos ya coinciden en tiempo real.`,
+        });
+      } else if (result && result.error) {
+        setSaveNotice({
+          tone: 'warn',
+          text: `Datos actualizados en tu móvil (${result.memberCode || previewFormattedMemberCode}), pero sin sincronización en la nube: ${result.error}`,
+        });
+      } else {
+        setSaveNotice({
+          tone: 'ok',
+          text: `Perfil actualizado (${previewFormattedMemberCode}). En rankings aparecerás como @${cleanAlias}.`,
+        });
+      }
+    } catch (err) {
+      setSaveNotice({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'No se pudieron guardar los cambios.',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleRedeem = (reward: LoyaltyReward) => {
@@ -326,56 +522,170 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                 </button>
               </div>
 
-              {/* Editable Personal Info & Public Alias */}
-              <form onSubmit={handleSubmitProfile} className="space-y-4">
-                <div className="rounded-xl bg-[#06080D] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center gap-4">
-                  <img
-                    src={avatarUrl}
-                    alt="Tu foto de perfil"
-                    referrerPolicy="no-referrer"
-                    className="w-16 h-16 rounded-full object-cover border-2 border-[#00A8FF] shrink-0"
-                  />
-                  <div className="flex-1 space-y-2">
-                    <p className="text-xs font-semibold text-white">Foto de perfil</p>
-                    <div className="flex flex-wrap gap-2">
+              {/* Google Account Connection / Switcher Bar */}
+              {onSignInGoogle && (
+                <div
+                  className={`rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${
+                    authUser
+                      ? 'bg-emerald-950/30 border-emerald-500/40'
+                      : 'bg-amber-950/25 border-amber-400/45'
+                  }`}
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="text-xs font-bold text-white truncate">
+                      {authUser
+                        ? `Sincronizado con la nube · ${authUser.email}`
+                        : 'Sin cuenta Google conectada (solo guardado local)'}
+                    </p>
+                    <p className="text-[11px] text-slate-300">
+                      {authUser
+                        ? 'Los cambios que guardes aquí se actualizan al instante en Dirección y Coach.'
+                        : 'Conecta tu cuenta Google para que tus datos coincidan con tu ficha de Dirección.'}
+                    </p>
+                  </div>
+                  {authUser ? (
+                    onSignOutGoogle && (
                       <button
                         type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="min-h-[38px] px-3 rounded-lg bg-[#131B28] hover:border-[#00A8FF] border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                        onClick={() => void onSignOutGoogle()}
+                        className="min-h-[36px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
                       >
-                        <Upload className="w-3.5 h-3.5 text-[#33C1FF]" />
-                        Cambiar foto
+                        Cambiar cuenta Google
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setAvatarUrl(BULL_AVATAR_URL)}
-                        className="min-h-[38px] px-3 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-slate-300 flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Camera className="w-3.5 h-3.5" />
-                        Toro Dream
-                      </button>
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleFileChange}
-                        aria-label="Subir foto de perfil"
-                        className="hidden"
-                      />
+                    )
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void onSignInGoogle()}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-white hover:bg-slate-100 text-[#04070D] text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                    >
+                      Conectar con Google
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Editable Personal Info, Email, Phone & Official Nº de Socio (Matches Dirección) */}
+              <form onSubmit={(e) => void handleSubmitProfile(e)} className="space-y-4">
+                <div className="rounded-xl bg-[#06080D] border border-white/10 p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                    <img
+                      src={avatarUrl}
+                      alt="Tu foto de perfil"
+                      referrerPolicy="no-referrer"
+                      className="w-16 h-16 rounded-full object-cover border-2 border-[#00A8FF] shrink-0"
+                    />
+                    <div className="flex-1 space-y-2">
+                      <p className="text-xs font-semibold text-white">Foto de perfil</p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleStartCamera()}
+                          className="min-h-[38px] px-3 rounded-lg bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          Hacer foto
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="min-h-[38px] px-3 rounded-lg bg-[#131B28] hover:border-[#00A8FF] border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Upload className="w-3.5 h-3.5 text-[#33C1FF]" />
+                          Subir de galería
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAvatarUrl(BULL_AVATAR_URL)}
+                          className="min-h-[38px] px-3 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-slate-300 flex items-center gap-1.5 cursor-pointer"
+                        >
+                          Toro Dream
+                        </button>
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleFileChange}
+                          aria-label="Subir foto de perfil"
+                          className="hidden"
+                        />
+                      </div>
                     </div>
                   </div>
+
+                  {cameraError && <p className="text-xs text-amber-300">{cameraError}</p>}
+
+                  {cameraActive && (
+                    <div className="space-y-2.5 pt-2 border-t border-white/10">
+                      <div className="relative rounded-xl overflow-hidden bg-black aspect-square max-w-[220px] mx-auto border border-[#00A8FF]/50">
+                        <video
+                          ref={videoRef}
+                          autoPlay
+                          playsInline
+                          muted
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="flex justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleCaptureCameraFrame}
+                          className="min-h-[38px] px-4 rounded-lg bg-[#00A8FF] text-[#04070D] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Check className="w-4 h-4" />
+                          Capturar foto
+                        </button>
+                        <button
+                          type="button"
+                          onClick={stopCamera}
+                          className="min-h-[38px] px-3 rounded-lg bg-white/10 text-slate-300 text-xs cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {saveNotice && (
                   <div
-                    role="status"
-                    className="rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 px-3.5 py-2.5 text-xs text-white"
+                    role={saveNotice.tone === 'err' ? 'alert' : 'status'}
+                    className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold border ${
+                      saveNotice.tone === 'err'
+                        ? 'bg-rose-950/60 border-rose-500/50 text-rose-100'
+                        : saveNotice.tone === 'warn'
+                          ? 'bg-amber-950/55 border-amber-400/50 text-amber-100'
+                          : 'bg-emerald-950/55 border-emerald-500/50 text-emerald-100'
+                    }`}
                   >
-                    {saveNotice}
+                    {saveNotice.text}
                   </div>
                 )}
 
+                <div className="rounded-xl bg-[#06080D] border border-[#00A8FF]/30 p-3.5 space-y-1">
+                  <p className="text-xs font-bold text-white">
+                    Edita tus datos para que coincidan con Dirección
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Si te equivocaste al registrarte, puedes corregir aquí tu nombre, correo, teléfono y el Nº de Socio que te dieron en recepción.
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label htmlFor="profile-name" className="block text-xs text-slate-300 font-semibold mb-1.5">
+                      Nombre y apellidos (igual que en Dirección)
+                    </label>
+                    <input
+                      id="profile-name"
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Ej. José Martínez Cervera"
+                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white focus:outline-none focus:border-[#00A8FF]"
+                    />
+                  </div>
+
                   <div>
                     <label htmlFor="profile-alias" className="block text-xs text-[#33C1FF] font-semibold mb-1.5">
                       Alias público (Rankings y Gym Bro)
@@ -389,26 +699,43 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                       placeholder="Ej. ToroAlex"
                       className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-[#00A8FF]/45 px-3.5 text-sm font-semibold text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
                     />
+                  </div>
+
+                  <div>
+                    <label htmlFor="profile-member-number" className="block text-xs text-amber-300 font-semibold mb-1.5 flex items-center gap-1">
+                      <Hash className="w-3.5 h-3.5" />
+                      Nº de Socio oficial (Dirección)
+                    </label>
+                    <input
+                      id="profile-member-number"
+                      type="text"
+                      value={memberNumberInput}
+                      onChange={(e) => setMemberNumberInput(e.target.value)}
+                      placeholder="Ej. 1 (se guarda como FD-0001)"
+                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-amber-400/45 px-3.5 text-sm font-mono font-bold text-amber-200 placeholder:text-slate-600 focus:outline-none focus:border-amber-400"
+                    />
                     <p className="text-[11px] text-slate-400 mt-1">
-                      Los demás socios te verán con este nombre en rankings y duelos.
+                      Código resultante:{' '}
+                      <strong className="font-mono text-amber-300">{previewFormattedMemberCode}</strong>
                     </p>
                   </div>
 
                   <div>
-                    <label htmlFor="profile-name" className="block text-xs text-slate-400 mb-1.5">
-                      Nombre y apellidos (privado)
+                    <label htmlFor="profile-email" className="block text-xs text-slate-300 font-semibold mb-1.5">
+                      Correo electrónico (Gmail)
                     </label>
                     <input
-                      id="profile-name"
-                      type="text"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm text-white focus:outline-none focus:border-[#00A8FF]"
+                      id="profile-email"
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="tuemail@gmail.com"
+                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
                     />
                   </div>
 
                   <div>
-                    <label htmlFor="profile-phone" className="block text-xs text-slate-400 mb-1.5">
+                    <label htmlFor="profile-phone" className="block text-xs text-slate-300 font-semibold mb-1.5">
                       Teléfono móvil
                     </label>
                     <input
@@ -416,19 +743,20 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                       type="tel"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm font-mono text-white focus:outline-none focus:border-[#00A8FF]"
+                      placeholder="600 123 456"
+                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm font-mono text-white focus:outline-none focus:border-[#00A8FF]"
                     />
                   </div>
 
                   <div>
-                    <label htmlFor="profile-goal" className="block text-xs text-slate-400 mb-1.5">
+                    <label htmlFor="profile-goal" className="block text-xs text-slate-300 font-semibold mb-1.5">
                       Objetivo principal
                     </label>
                     <select
                       id="profile-goal"
                       value={goal}
                       onChange={(e) => setGoal(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm text-white focus:outline-none focus:border-[#00A8FF]"
+                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white focus:outline-none focus:border-[#00A8FF]"
                     >
                       {GOALS.map((g) => (
                         <option key={g} value={g}>
@@ -441,10 +769,11 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
 
                 <button
                   type="submit"
-                  className="w-full min-h-[46px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={saving}
+                  className="w-full min-h-[46px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-50 text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  Guardar cambios de mi perfil
+                  {saving ? 'Guardando y sincronizando...' : 'Guardar cambios de mi perfil'}
                 </button>
               </form>
             </div>

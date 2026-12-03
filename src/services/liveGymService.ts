@@ -49,6 +49,7 @@ import {
 } from '../utils/accountingLogic';
 import {
   computeShiftMinutes,
+  extractNumberFromMemberCode,
   formatSequentialMemberCode,
   getOnDutyCoachDisplayLabel,
 } from '../utils/direccionLogic';
@@ -482,6 +483,8 @@ export async function upsertSignedInMemberProfile(
     phone: string;
     goal: string;
     tier?: MembershipTier;
+    memberNumber?: number;
+    memberCode?: string;
   }
 ): Promise<LiveGymMember> {
   const uid = sanitizeId(user.uid);
@@ -505,14 +508,34 @@ export async function upsertSignedInMemberProfile(
     const cleanEmail = clampText(profileInput.email || user.email || '', 160);
     const cleanPhone = clampText(profileInput.phone || 'Sin teléfono', 32);
 
+    // Resolve optional memberNumber / memberCode entered by member to match Dirección's alta
+    const parsedFromNum =
+      typeof profileInput.memberNumber === 'number' &&
+      Number.isFinite(profileInput.memberNumber) &&
+      profileInput.memberNumber >= 1 &&
+      profileInput.memberNumber <= 999999
+        ? Math.floor(profileInput.memberNumber)
+        : undefined;
+    const parsedFromCode =
+      !parsedFromNum && profileInput.memberCode?.trim()
+        ? extractNumberFromMemberCode(profileInput.memberCode.trim()) ?? undefined
+        : undefined;
+    const explicitMemberNumber = parsedFromNum ?? parsedFromCode;
+    const explicitMemberCode = explicitMemberNumber
+      ? formatSequentialMemberCode(explicitMemberNumber)
+      : profileInput.memberCode?.trim()
+        ? sanitizeMemberCode(profileInput.memberCode.trim())
+        : undefined;
+
     if (!existingSnap.exists()) {
-      const memberCode = generateMemberCodeFromUid(uid);
+      const memberCode = explicitMemberCode || generateMemberCodeFromUid(uid);
       const monthlyFee =
         defaultTier === 'Socio Fundador' ? 34.9 : defaultTier === 'Socio Club' ? 46.9 : 0;
 
       const createPayload: Record<string, unknown> = {
         uid,
         memberCode,
+        ...(explicitMemberNumber ? { memberNumber: explicitMemberNumber } : {}),
         name: cleanName,
         alias: cleanAlias,
         tier: defaultTier,
@@ -560,6 +583,7 @@ export async function upsertSignedInMemberProfile(
       return {
         id: uid,
         uid,
+        memberNumber: explicitMemberNumber,
         memberCode,
         name: cleanName,
         alias: cleanAlias,
@@ -582,7 +606,8 @@ export async function upsertSignedInMemberProfile(
       };
     }
 
-    // Update ONLY Tier-2 allowed profile fields (name, alias, goal, avatarUrl) — tier & billing belong to Reception!
+    // Update Tier-2 allowed identity fields (name, alias, goal, avatarUrl, memberCode, memberNumber)
+    // Fee status, tier, billingDay & loyaltyPoints remain strictly controlled by Reception/Admin!
     const updatePayload: Record<string, unknown> = {
       name: cleanName,
       alias: cleanAlias,
@@ -591,6 +616,12 @@ export async function upsertSignedInMemberProfile(
     };
     if (cleanAvatarUrl) {
       updatePayload.avatarUrl = cleanAvatarUrl;
+    }
+    if (explicitMemberCode && /^[A-Z0-9-]+$/.test(explicitMemberCode) && explicitMemberCode.length >= 3 && explicitMemberCode.length <= 32) {
+      updatePayload.memberCode = explicitMemberCode;
+    }
+    if (explicitMemberNumber) {
+      updatePayload.memberNumber = explicitMemberNumber;
     }
     await withCloudWriteTimeout(
       updateDoc(memberRef, updatePayload),
@@ -626,10 +657,17 @@ export async function upsertSignedInMemberProfile(
 
     const data = existingSnap.data();
     const persistedTier: MembershipTier = normalizeMembershipTier(data.tier);
+    const finalMemberCode =
+      (typeof updatePayload.memberCode === 'string' && updatePayload.memberCode) ||
+      String(data.memberCode ?? generateMemberCodeFromUid(uid));
+    const finalMemberNumber =
+      explicitMemberNumber ??
+      (typeof data.memberNumber === 'number' ? data.memberNumber : undefined);
     return {
       id: uid,
       uid,
-      memberCode: String(data.memberCode ?? generateMemberCodeFromUid(uid)),
+      memberNumber: finalMemberNumber,
+      memberCode: finalMemberCode,
       name: cleanName,
       alias: cleanAlias,
       avatarUrl:
@@ -2722,10 +2760,29 @@ export interface MemberFullProfileUpdateInput {
   assignedCoach?: string;
   tier?: MembershipTier;
   monthlyFee?: number;
+  memberNumber?: number;
+  memberCode?: string;
   billingDay?: number;
   feeStatus?: FeeStatus;
   loyaltyPoints?: number;
   activityPacks?: ActivityPack[];
+}
+
+export async function fetchLiveMemberPrivateContact(
+  memberId: string
+): Promise<{ email: string; phone: string }> {
+  const cleanId = sanitizeId(memberId);
+  try {
+    const snap = await getDoc(doc(db, 'members', cleanId, 'private', 'contact'));
+    if (!snap.exists()) return { email: '', phone: '' };
+    const data = snap.data();
+    return {
+      email: typeof data.email === 'string' ? data.email : '',
+      phone: typeof data.phone === 'string' ? data.phone : '',
+    };
+  } catch {
+    return { email: '', phone: '' };
+  }
 }
 
 export async function updateLiveMemberFullProfile(
@@ -2742,6 +2799,16 @@ export async function updateLiveMemberFullProfile(
   }
   if (typeof updates.alias === 'string') {
     memberPayload.alias = clampText(updates.alias, 40);
+  }
+  if (typeof updates.memberNumber === 'number' && Number.isFinite(updates.memberNumber) && updates.memberNumber >= 1) {
+    const safeNum = Math.min(999999, Math.max(1, Math.floor(updates.memberNumber)));
+    memberPayload.memberNumber = safeNum;
+    memberPayload.memberCode =
+      typeof updates.memberCode === 'string' && updates.memberCode.trim()
+        ? sanitizeMemberCode(updates.memberCode)
+        : formatSequentialMemberCode(safeNum);
+  } else if (typeof updates.memberCode === 'string' && updates.memberCode.trim()) {
+    memberPayload.memberCode = sanitizeMemberCode(updates.memberCode);
   }
   if (typeof updates.avatarUrl === 'string') {
     const trimmedAvatar = updates.avatarUrl.trim();
@@ -2792,28 +2859,42 @@ export async function updateLiveMemberFullProfile(
 
     if (typeof updates.phone === 'string' || typeof updates.email === 'string') {
       const privateRef = doc(db, 'members', cleanId, 'private', 'contact');
+      let existsPrivate = false;
       let prevEmail = '';
       let prevPhone = '';
       try {
         const snap = await getDoc(privateRef);
         if (snap.exists()) {
+          existsPrivate = true;
           const data = snap.data();
           prevEmail = String(data.email ?? '');
           prevPhone = String(data.phone ?? '');
         }
       } catch {
-        // Proceed with upsert
+        // Proceed with create/upsert
       }
-      await withCloudWriteTimeout(
-        setDoc(privateRef, {
-          uid: cleanId,
-          email: clampText(updates.email ?? prevEmail, 160),
-          phone: clampText(updates.phone ?? prevPhone, 32),
-          updatedAt: serverTimestamp(),
-        }),
-        'actualizar contacto privado del socio',
-        5000
-      );
+      if (existsPrivate) {
+        await withCloudWriteTimeout(
+          updateDoc(privateRef, {
+            email: clampText(updates.email ?? prevEmail, 160),
+            phone: clampText(updates.phone ?? prevPhone, 32),
+            updatedAt: serverTimestamp(),
+          }),
+          'actualizar contacto privado del socio',
+          5000
+        );
+      } else {
+        await withCloudWriteTimeout(
+          setDoc(privateRef, {
+            uid: cleanId,
+            email: clampText(updates.email ?? prevEmail, 160),
+            phone: clampText(updates.phone ?? prevPhone, 32),
+            updatedAt: serverTimestamp(),
+          }),
+          'guardar contacto privado del socio',
+          5000
+        );
+      }
     }
   } catch (error) {
     throw new Error(formatFirestoreErrorMessage(error, 'actualizar la ficha del socio'));
@@ -2834,6 +2915,8 @@ export async function upsertLiveMemberRecord(member: LiveGymMember): Promise<Liv
     await updateLiveMemberFullProfile(memberId, {
       name: member.name,
       alias: member.alias,
+      memberNumber: member.memberNumber,
+      memberCode: member.memberCode,
       avatarUrl: member.avatarUrl,
       phone: member.phone,
       email: member.email,
@@ -2957,6 +3040,8 @@ export async function syncRealRosterMembersToCloud(
       await updateLiveMemberFullProfile(memberId, {
         name: m.name,
         alias: m.alias,
+        memberNumber: m.memberNumber,
+        memberCode: m.memberCode,
         avatarUrl: m.avatarUrl,
         phone: m.phone,
         email: m.email,

@@ -1267,9 +1267,9 @@ export const INITIAL_COMPLETED_WORKOUTS: CompletedWorkout[] = [
  */
 export const INITIAL_CLUB_MEMBERS: ClubMemberRecord[] = [
   {
-    id: 'real_jose_hernandez',
-    name: 'Jose Hernandez',
-    alias: 'JoseH',
+    id: 'real_jose_cervera',
+    name: 'Jose Martinez Cervera',
+    alias: 'JoseC',
     memberNumber: 1,
     memberTag: 'FD-0001',
     phone: '',
@@ -1287,9 +1287,9 @@ export const INITIAL_CLUB_MEMBERS: ClubMemberRecord[] = [
     outreachStatus: 'pendiente',
   },
   {
-    id: 'real_jose_cervera',
-    name: 'Jose Cervera',
-    alias: 'JoseC',
+    id: 'real_jose_hernandez',
+    name: 'Jose Hernandez',
+    alias: 'JoseH',
     memberNumber: 2,
     memberTag: 'FD-0002',
     phone: '',

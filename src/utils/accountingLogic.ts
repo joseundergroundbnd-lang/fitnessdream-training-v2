@@ -1235,3 +1235,232 @@ export function buildInvoiceNoticeMessageText(invoice: MemberInvoice): string {
     `Ya puedes verla y descargarla cuando quieras desde Mi Perfil → Pagos y Facturas.${emailLine}`,
   ].join('\n');
 }
+
+const SPANISH_MONTH_NAMES = [
+  'Enero',
+  'Febrero',
+  'Marzo',
+  'Abril',
+  'Mayo',
+  'Junio',
+  'Julio',
+  'Agosto',
+  'Septiembre',
+  'Octubre',
+  'Noviembre',
+  'Diciembre',
+] as const;
+
+export interface BillingPeriodOption {
+  key: string; // YYYY-MM
+  offsetMonths: number; // 0 = current month, 1 = next month (+1), 2 = +2 months
+  monthLabel: string; // e.g. 'Diciembre 2026', 'Enero 2027'
+  shortTag: string; // e.g. 'Mes actual', 'Adelanto +1 mes', 'Adelanto +2 meses'
+  isAdvance: boolean;
+}
+
+export function formatMonthKeyLabel(monthKey: string): string {
+  const m = monthKey.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return monthKey;
+  const year = Number.parseInt(m[1], 10);
+  const monthIdx = Number.parseInt(m[2], 10) - 1;
+  if (monthIdx < 0 || monthIdx > 11) return monthKey;
+  return `${SPANISH_MONTH_NAMES[monthIdx]} ${year}`;
+}
+
+export function addMonthsToMonthKey(monthKey: string, deltaMonths: number): string {
+  const m = monthKey.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return monthKey;
+  const year = Number.parseInt(m[1], 10);
+  const monthIdx = Number.parseInt(m[2], 10) - 1;
+  const d = new Date(year, monthIdx + deltaMonths, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Returns selectable billing periods (current month + next 2 advance months)
+ * so members can pay early before their scheduled billing date without conflict.
+ */
+export function getBillingPeriodOptions(
+  referenceDate: Date = new Date(),
+  advanceMonthsCount: number = 2
+): BillingPeriodOption[] {
+  const baseKey = `${referenceDate.getFullYear()}-${String(referenceDate.getMonth() + 1).padStart(2, '0')}`;
+  const count = Math.max(1, Math.min(6, Math.round(advanceMonthsCount)));
+  const options: BillingPeriodOption[] = [];
+  for (let offset = 0; offset <= count; offset++) {
+    const key = addMonthsToMonthKey(baseKey, offset);
+    options.push({
+      key,
+      offsetMonths: offset,
+      monthLabel: formatMonthKeyLabel(key),
+      shortTag:
+        offset === 0
+          ? 'Mes actual'
+          : offset === 1
+            ? 'Adelanto +1 mes'
+            : `Adelanto +${offset} meses`,
+      isAdvance: offset > 0,
+    });
+  }
+  return options;
+}
+
+/**
+ * Attaches the selected billing month/advance label cleanly to a transaction concept
+ * while keeping the total length safely within Firestore's 160-character rule.
+ */
+export function buildBillingPeriodConcept(
+  baseConcept: string,
+  period: BillingPeriodOption | null
+): string {
+  const cleaned = baseConcept
+    .replace(/\s*·\s*(?:Adelanto|Periodo)\s+[A-ZÁÉÍÓÚa-záéíóú]+\s+\d{4}\s*$/i, '')
+    .trim();
+  const safeBase = cleaned || 'Cuota Mensual';
+  if (!period) return safeBase.slice(0, 155);
+  const suffix = period.isAdvance
+    ? ` · Adelanto ${period.monthLabel}`
+    : ` · Periodo ${period.monthLabel}`;
+  const maxBaseLen = Math.max(12, 155 - suffix.length);
+  return `${safeBase.slice(0, maxBaseLen)}${suffix}`;
+}
+
+/**
+ * Appends a structured [Periodo:YYYY-MM] tag to transaction notes for reliable tracking
+ * of early/advance payments across TPV, Ficha 360°, and member payment history.
+ */
+export function buildBillingPeriodNote(
+  rawNotes: string | undefined,
+  period: BillingPeriodOption | null
+): string | undefined {
+  const trimmed = (rawNotes ?? '').trim();
+  if (!period) return trimmed || undefined;
+  const tag = period.isAdvance
+    ? `[Periodo:${period.key}] Pago adelantado (${period.monthLabel})`
+    : `[Periodo:${period.key}] Cuota ${period.monthLabel}`;
+  const combined = trimmed ? `${tag} · ${trimmed}` : tag;
+  return combined.slice(0, 260);
+}
+
+/**
+ * Extracts the covered billing month (YYYY-MM) from a membership transaction.
+ * Checks explicit [Periodo:YYYY-MM] tag in notes first, then Spanish month+year in concept,
+ * and falls back to the transaction's dateIso month.
+ */
+export function extractBillingPeriodKeyFromTransaction(
+  tx: Pick<AccountingTransaction, 'concept' | 'notes' | 'dateIso'>
+): string {
+  const noteTag = tx.notes?.match(/\[Periodo:(\d{4}-\d{2})\]/);
+  if (noteTag) return noteTag[1];
+
+  const conceptText = tx.concept || '';
+  for (let i = 0; i < SPANISH_MONTH_NAMES.length; i++) {
+    const monthName = SPANISH_MONTH_NAMES[i];
+    const rx = new RegExp(`\\b${monthName}\\s+(\\d{4})\\b`, 'i');
+    const m = conceptText.match(rx);
+    if (m) {
+      return `${m[1]}-${String(i + 1).padStart(2, '0')}`;
+    }
+  }
+
+  return (tx.dateIso || getLocalDateIso()).slice(0, 7);
+}
+
+export interface MemberAdvanceCoverage {
+  currentMonthKey: string;
+  paidPeriodKeys: string[];
+  isCurrentMonthPaid: boolean;
+  latestCoveredMonthKey: string | null;
+  latestCoveredMonthLabel: string | null;
+  hasAdvancePayment: boolean;
+  nextUnpaidPeriod: BillingPeriodOption;
+  nextDueDateLabel: string;
+}
+
+/**
+ * Computes which billing months a member has already paid (including advance/early payments)
+ * and recommends the next unpaid billing period so reception can accept early payments cleanly.
+ */
+export function computeMemberAdvanceCoverage(
+  transactions: AccountingTransaction[],
+  target: {
+    memberId?: string | null;
+    uid?: string | null;
+    memberCode?: string | null;
+    memberName?: string | null;
+    billingDay?: number | null;
+  },
+  referenceDate: Date = new Date()
+): MemberAdvanceCoverage {
+  const currentMonthKey = `${referenceDate.getFullYear()}-${String(
+    referenceDate.getMonth() + 1
+  ).padStart(2, '0')}`;
+  const memberTxs = filterTransactionsForMember(transactions, target).filter(
+    (tx) =>
+      tx.status === 'cobrada' &&
+      (tx.category === 'mensualidad' ||
+        tx.category === 'trimestral' ||
+        tx.source === 'renovacion')
+  );
+
+  const coveredSet = new Set<string>();
+  for (const tx of memberTxs) {
+    const startKey = extractBillingPeriodKeyFromTransaction(tx);
+    coveredSet.add(startKey);
+    if (tx.category === 'trimestral') {
+      coveredSet.add(addMonthsToMonthKey(startKey, 1));
+      coveredSet.add(addMonthsToMonthKey(startKey, 2));
+    }
+  }
+
+  const paidPeriodKeys = Array.from(coveredSet).sort();
+  const isCurrentMonthPaid = coveredSet.has(currentMonthKey);
+  const latestCoveredMonthKey =
+    paidPeriodKeys.length > 0 ? paidPeriodKeys[paidPeriodKeys.length - 1] : null;
+  const hasAdvancePayment = Boolean(
+    latestCoveredMonthKey && latestCoveredMonthKey > currentMonthKey
+  );
+
+  // Pick next unpaid month starting from current month (or next month if current is paid)
+  let nextOffset = 0;
+  let nextKey = currentMonthKey;
+  while (coveredSet.has(nextKey) && nextOffset < 6) {
+    nextOffset += 1;
+    nextKey = addMonthsToMonthKey(currentMonthKey, nextOffset);
+  }
+
+  const nextUnpaidPeriod: BillingPeriodOption = {
+    key: nextKey,
+    offsetMonths: nextOffset,
+    monthLabel: formatMonthKeyLabel(nextKey),
+    shortTag:
+      nextOffset === 0
+        ? 'Mes actual'
+        : nextOffset === 1
+          ? 'Adelanto +1 mes'
+          : `Adelanto +${nextOffset} meses`,
+    isAdvance: nextOffset > 0,
+  };
+
+  const safeBillingDay = Math.max(1, Math.min(28, Math.round(target.billingDay ?? 5)));
+  const nextDueMonthKey =
+    latestCoveredMonthKey && latestCoveredMonthKey >= currentMonthKey
+      ? addMonthsToMonthKey(latestCoveredMonthKey, 1)
+      : currentMonthKey;
+  const nextDueDateLabel = `Día ${safeBillingDay} de ${formatMonthKeyLabel(nextDueMonthKey)}`;
+
+  return {
+    currentMonthKey,
+    paidPeriodKeys,
+    isCurrentMonthPaid,
+    latestCoveredMonthKey,
+    latestCoveredMonthLabel: latestCoveredMonthKey
+      ? formatMonthKeyLabel(latestCoveredMonthKey)
+      : null,
+    hasAdvancePayment,
+    nextUnpaidPeriod,
+    nextDueDateLabel,
+  };
+}
+

@@ -135,7 +135,7 @@ export function computeNextMemberNumber(
 ): number {
   let maxSeen = 0;
   for (const m of members) {
-    if (typeof m.memberNumber === 'number' && Number.isFinite(m.memberNumber)) {
+    if (typeof m.memberNumber === 'number' && Number.isFinite(m.memberNumber) && m.memberNumber >= 1) {
       maxSeen = Math.max(maxSeen, Math.floor(m.memberNumber));
     }
     const fromCode = extractNumberFromMemberCode(m.memberCode);
@@ -143,12 +143,103 @@ export function computeNextMemberNumber(
       maxSeen = Math.max(maxSeen, fromCode);
     }
   }
-  const fromMembers = maxSeen + 1;
+  if (maxSeen > 0) {
+    return maxSeen + 1;
+  }
   const fromConfig =
-    typeof configuredNext === 'number' && Number.isFinite(configuredNext)
+    typeof configuredNext === 'number' && Number.isFinite(configuredNext) && configuredNext >= 1
       ? Math.floor(configuredNext)
       : 1;
-  return Math.max(1, fromMembers, fromConfig);
+  return Math.max(1, fromConfig);
+}
+
+function normalizeMemberLookupText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export function isJoseMartinezCerveraRecord(member: { id: string; name: string }): boolean {
+  if (member.id === 'real_jose_cervera') return true;
+  const norm = normalizeMemberLookupText(member.name);
+  return norm.includes('jose') && norm.includes('cervera');
+}
+
+export interface CorrelativeMemberAssignment {
+  id: string;
+  memberNumber: number;
+  memberCode: string;
+  changed: boolean;
+}
+
+/**
+ * Assigns strictly correlative member numbers starting at 1 (FD-0001),
+ * always guaranteeing José Martínez Cervera holds #1 (FD-0001).
+ */
+export function computeCorrelativeMemberRenumbering<
+  T extends { id: string; name: string; memberNumber?: number; memberCode?: string }
+>(members: T[]): { assignments: CorrelativeMemberAssignment[]; nextMemberNumber: number } {
+  if (members.length === 0) {
+    return { assignments: [], nextMemberNumber: 1 };
+  }
+
+  const ordered = [...members].sort((a, b) => {
+    const aIsFounderOne = isJoseMartinezCerveraRecord(a);
+    const bIsFounderOne = isJoseMartinezCerveraRecord(b);
+    if (aIsFounderOne && !bIsFounderOne) return -1;
+    if (!aIsFounderOne && bIsFounderOne) return 1;
+
+    const aNum =
+      typeof a.memberNumber === 'number' && a.memberNumber >= 1
+        ? a.memberNumber
+        : (extractNumberFromMemberCode(a.memberCode) ?? Number.MAX_SAFE_INTEGER);
+    const bNum =
+      typeof b.memberNumber === 'number' && b.memberNumber >= 1
+        ? b.memberNumber
+        : (extractNumberFromMemberCode(b.memberCode) ?? Number.MAX_SAFE_INTEGER);
+    if (aNum !== bNum) return aNum - bNum;
+    return normalizeMemberLookupText(a.name).localeCompare(normalizeMemberLookupText(b.name));
+  });
+
+  const assignments: CorrelativeMemberAssignment[] = ordered.map((member, index) => {
+    const nextNum = index + 1;
+    const nextCode = formatSequentialMemberCode(nextNum);
+    const changed = member.memberNumber !== nextNum || member.memberCode !== nextCode;
+    return {
+      id: member.id,
+      memberNumber: nextNum,
+      memberCode: nextCode,
+      changed,
+    };
+  });
+
+  return {
+    assignments,
+    nextMemberNumber: ordered.length + 1,
+  };
+}
+
+export function isLikelyNonGoogleEmail(email: string): boolean {
+  const clean = email.trim().toLowerCase();
+  const atIndex = clean.lastIndexOf('@');
+  if (atIndex <= 0 || atIndex === clean.length - 1) return false;
+  const domain = clean.slice(atIndex + 1);
+  if (domain === 'gmail.com' || domain === 'googlemail.com') return false;
+  return (
+    domain.includes('hotmail.') ||
+    domain.includes('outlook.') ||
+    domain.includes('live.') ||
+    domain.includes('msn.') ||
+    domain.includes('yahoo.') ||
+    domain.includes('icloud.') ||
+    domain.includes('me.com') ||
+    domain.includes('proton') ||
+    domain.includes('gmx.') ||
+    domain.includes('telefonica.') ||
+    domain.includes('terra.')
+  );
 }
 
 export function getOnDutyCoachDisplayLabel(onDutyCoachId: OnDutyCoachId): string {

@@ -52,6 +52,8 @@ import {
   OFFICIAL_GYM_TARIFFS,
   TORO_MANCUERNAS_AVATAR_URL,
   WEEK_PASS_PRICE_EUR,
+  buildBillingPeriodConcept,
+  buildBillingPeriodNote,
   buildCashRegisterHistoryDays,
   buildDailyRevenueChartSeries,
   buildExactDenominationsForAmount,
@@ -60,8 +62,11 @@ import {
   calculateMembershipQuote,
   computeDailyCashSummary,
   computeDrawerTotalFromDenominations,
+  computeMemberAdvanceCoverage,
+  extractBillingPeriodKeyFromTransaction,
   formatEur,
   formatTimeHHmm,
+  getBillingPeriodOptions,
   getLocalDateIso,
   isValidEmailAddress,
   matchesMemberSearchQuery,
@@ -201,6 +206,10 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   const [memberSearchQuery, setMemberSearchQuery] = useState<string>('');
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
   const [walkInName, setWalkInName] = useState<string>('');
+  const billingPeriodOptions = useMemo(() => getBillingPeriodOptions(new Date(), 3), []);
+  const [posBillingPeriodKey, setPosBillingPeriodKey] = useState<string>(
+    () => billingPeriodOptions[0]?.key ?? getLocalDateIso().slice(0, 7)
+  );
   const [posConcept, setPosConcept] = useState<string>('Cuota Mensual');
   const [posCategory, setPosCategory] = useState<AccountingSaleCategory>('mensualidad');
   const [posBaseEur, setPosBaseEur] = useState<string>(String(MEMBERSHIP_PRICE_MONTHLY_EUR));
@@ -212,6 +221,17 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   const [lastChargedTxId, setLastChargedTxId] = useState<string | null>(null);
   const [posNotice, setPosNotice] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(
     null
+  );
+
+  const isMembershipCategory = posCategory === 'mensualidad' || posCategory === 'trimestral';
+  const activeBillingPeriod = useMemo(
+    () =>
+      isMembershipCategory
+        ? billingPeriodOptions.find((opt) => opt.key === posBillingPeriodKey) ??
+          billingPeriodOptions[0] ??
+          null
+        : null,
+    [billingPeriodOptions, isMembershipCategory, posBillingPeriodKey]
   );
 
   // Membership & Discount Calculator state
@@ -305,27 +325,65 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     [activeShiftStartMs, selectedDateIso, transactions]
   );
 
-  // Double-charge protection: lock payment buttons when just charged OR when this member already paid this category today
+  const selectedMemberCoverage = useMemo(
+    () =>
+      selectedMember
+        ? computeMemberAdvanceCoverage(transactions, {
+            memberId: selectedMember.id,
+            uid: selectedMember.uid,
+            memberCode: selectedMember.memberCode,
+            memberName: selectedMember.name,
+            billingDay: selectedMember.billingDay,
+          })
+        : null,
+    [selectedMember, transactions]
+  );
+
+  // Double-charge protection: lock payment buttons when just charged OR when this member already paid this exact category + period today.
+  // Switching to an advance month (Pago adelantado) intentionally unlocks so members can pay early before their billing date.
   const lockedPaidTx = useMemo<AccountingTransaction | null>(() => {
     if (lastChargedTxId) {
       const recent = transactions.find(
         (t) => t.id === lastChargedTxId && t.status === 'cobrada'
       );
-      if (recent) return recent;
+      if (recent) {
+        if (
+          isMembershipCategory &&
+          activeBillingPeriod &&
+          (recent.category === 'mensualidad' || recent.category === 'trimestral') &&
+          extractBillingPeriodKeyFromTransaction(recent) !== activeBillingPeriod.key
+        ) {
+          // User switched to a different advance billing month -> unlock for that period
+        } else {
+          return recent;
+        }
+      }
     }
     if (selectedMember) {
-      const existingToday = dayTransactions.find(
-        (t) =>
-          t.status === 'cobrada' &&
-          t.category === posCategory &&
-          ((t.memberId &&
+      const existingToday = dayTransactions.find((t) => {
+        if (t.status !== 'cobrada' || t.category !== posCategory) return false;
+        const matchesMember =
+          (t.memberId &&
             (t.memberId === selectedMember.id || t.memberId === selectedMember.uid)) ||
-            (selectedMember.memberCode && t.memberCode === selectedMember.memberCode))
-      );
+          Boolean(selectedMember.memberCode && t.memberCode === selectedMember.memberCode);
+        if (!matchesMember) return false;
+        if (isMembershipCategory && activeBillingPeriod) {
+          return extractBillingPeriodKeyFromTransaction(t) === activeBillingPeriod.key;
+        }
+        return true;
+      });
       if (existingToday) return existingToday;
     }
     return null;
-  }, [dayTransactions, lastChargedTxId, posCategory, selectedMember, transactions]);
+  }, [
+    activeBillingPeriod,
+    dayTransactions,
+    isMembershipCategory,
+    lastChargedTxId,
+    posCategory,
+    selectedMember,
+    transactions,
+  ]);
 
   const baseSummary = useMemo(
     () =>
@@ -591,6 +649,13 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           posDiscountPct > 0
             ? ` · ${posDiscountLabel || `Dto -${posDiscountPct}%`}`
             : '';
+        const baseGroupConcept = `${groupSplitPlanLabel} · Grupo/Familia (${i + 1}/${groupSplitSlots.length}${discountTag})`;
+        const finalGroupConcept = activeBillingPeriod
+          ? buildBillingPeriodConcept(baseGroupConcept, activeBillingPeriod)
+          : baseGroupConcept;
+        const rawGroupNotes = posNotes.trim()
+          ? `${posNotes.trim()} · Pago dividido entre ${groupSplitSlots.length} socios (total ${formatEur(posFinalEur)})`
+          : `Pago familiar/grupal dividido entre ${groupSplitSlots.length} socios (total ${formatEur(posFinalEur)})`;
         const tx: AccountingTransaction = {
           id: `tx_${baseTimeMs}_${i}_${Math.random().toString(36).slice(2, 5)}`,
           receiptNumber,
@@ -599,7 +664,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           memberId: memberObj?.id,
           memberCode: memberObj?.memberCode,
           memberName: memberDisplayName,
-          concept: `${groupSplitPlanLabel} · Grupo/Familia (${i + 1}/${groupSplitSlots.length}${discountTag})`,
+          concept: finalGroupConcept,
           category: posCategory,
           paymentMethod: method,
           baseAmountEur: share.baseAmountEur,
@@ -609,9 +674,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           status: 'cobrada',
           source: 'tpv',
           recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
-          notes: posNotes.trim()
-            ? `${posNotes.trim()} · Pago dividido entre ${groupSplitSlots.length} socios (total ${formatEur(posFinalEur)})`
-            : `Pago familiar/grupal dividido entre ${groupSplitSlots.length} socios (total ${formatEur(posFinalEur)})`,
+          notes: activeBillingPeriod
+            ? buildBillingPeriodNote(rawGroupNotes, activeBillingPeriod)
+            : rawGroupNotes,
           createdAtMs: baseTimeMs + i,
         };
         runningTxs.unshift(tx);
@@ -668,6 +733,13 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       : walkInName.trim() || 'Cliente mostrador';
 
     const now = new Date();
+    const rawConcept = posConcept.trim() || 'Cobro TPV';
+    const finalConcept = activeBillingPeriod
+      ? buildBillingPeriodConcept(rawConcept, activeBillingPeriod)
+      : rawConcept;
+    const finalNotes = activeBillingPeriod
+      ? buildBillingPeriodNote(posNotes, activeBillingPeriod)
+      : posNotes.trim() || undefined;
     const tx: AccountingTransaction = {
       id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       receiptNumber: buildNextReceiptNumber(selectedDateIso, transactions),
@@ -676,7 +748,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       memberId: selectedMember?.id,
       memberCode: selectedMember?.memberCode,
       memberName: memberDisplayName,
-      concept: posConcept.trim() || 'Cobro TPV',
+      concept: finalConcept,
       category: posCategory,
       paymentMethod: method,
       baseAmountEur: parsedPosBase,
@@ -686,7 +758,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       status: 'cobrada',
       source: 'tpv',
       recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
-      notes: posNotes.trim() || undefined,
+      notes: finalNotes,
       createdAtMs: now.getTime(),
     };
 
@@ -1638,6 +1710,108 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               </div>
             )}
 
+            {isMembershipCategory && (
+              <div className="rounded-xl bg-[#0B111C] border border-sky-400/35 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <CalendarDays className="w-4 h-4 text-sky-300 shrink-0" />
+                    <span className="text-xs font-bold text-white">
+                      Mes / Periodo a cobrar (permite Pago Adelantado)
+                    </span>
+                  </div>
+                  {activeBillingPeriod?.isAdvance && (
+                    <span className="text-[11px] font-bold text-amber-300">
+                      Pago adelantado · Entra en la Caja Z de hoy
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {billingPeriodOptions.map((opt) => {
+                    const isSelected = activeBillingPeriod?.key === opt.key;
+                    const alreadyPaidForMember = Boolean(
+                      selectedMemberCoverage?.paidPeriodKeys.includes(opt.key)
+                    );
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => {
+                          setPosBillingPeriodKey(opt.key);
+                          setLastChargedTxId(null);
+                          setPosNotice(null);
+                        }}
+                        className={`min-h-[44px] px-2.5 py-1.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                          isSelected
+                            ? opt.isAdvance
+                              ? 'bg-amber-400/20 border-amber-400 text-amber-100'
+                              : 'bg-sky-500/20 border-sky-400 text-white'
+                            : 'bg-[#060910] border-slate-700/80 text-slate-300 hover:border-white/30'
+                        }`}
+                      >
+                        <p className="text-xs font-bold leading-tight truncate">
+                          {opt.monthLabel}
+                        </p>
+                        <p
+                          className={`text-[10px] font-semibold mt-0.5 truncate ${
+                            alreadyPaidForMember
+                              ? 'text-emerald-400'
+                              : opt.isAdvance
+                                ? 'text-amber-300'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {alreadyPaidForMember ? '✓ Ya pagado' : opt.shortTag}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedMember && selectedMemberCoverage && (
+                  <div className="rounded-lg bg-[#060910] border border-white/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="space-y-0.5">
+                      <p className="text-slate-200">
+                        <strong className="text-white">{selectedMember.name}</strong> · Día de cobro:{' '}
+                        <strong className="text-amber-300 font-mono">
+                          día {selectedMember.billingDay ?? 5}
+                        </strong>
+                        {selectedMemberCoverage.latestCoveredMonthLabel && (
+                          <>
+                            {' · '}Cubierto hasta:{' '}
+                            <strong className="text-emerald-400">
+                              {selectedMemberCoverage.latestCoveredMonthLabel}
+                            </strong>
+                          </>
+                        )}
+                      </p>
+                      <p className="text-slate-400">
+                        Próximo vencimiento estimado: {selectedMemberCoverage.nextDueDateLabel}
+                      </p>
+                    </div>
+                    {selectedMemberCoverage.nextUnpaidPeriod.isAdvance &&
+                      activeBillingPeriod?.key !== selectedMemberCoverage.nextUnpaidPeriod.key && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPosBillingPeriodKey(selectedMemberCoverage.nextUnpaidPeriod.key);
+                            setLastChargedTxId(null);
+                            setPosNotice({
+                              tone: 'ok',
+                              text: `Periodo cambiado a Pago Adelantado (${selectedMemberCoverage.nextUnpaidPeriod.monthLabel}) para ${selectedMember.name}. Ya puedes cobrarlo en Metálico o Tarjeta.`,
+                            });
+                          }}
+                          className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-[11px] font-black cursor-pointer shrink-0"
+                        >
+                          Adelantar {selectedMemberCoverage.nextUnpaidPeriod.monthLabel}
+                        </button>
+                      )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 
               <label className="block space-y-1 sm:col-span-2">
@@ -1651,6 +1825,14 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   }}
                   className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-sm text-white focus:outline-none focus:border-amber-400"
                 />
+                {activeBillingPeriod && (
+                  <p className="text-[11px] text-slate-400">
+                    Ticket final:{' '}
+                    <span className="text-sky-300 font-semibold">
+                      {buildBillingPeriodConcept(posConcept, activeBillingPeriod)}
+                    </span>
+                  </p>
+                )}
               </label>
 
               <label className="block space-y-1">
@@ -1854,6 +2036,35 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
               {lockedPaidTx && (
                 <div className="flex flex-wrap items-center gap-2">
+                  {isMembershipCategory &&
+                    billingPeriodOptions.find(
+                      (o) => o.isAdvance && o.key !== activeBillingPeriod?.key
+                    ) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextOpt =
+                            selectedMemberCoverage?.nextUnpaidPeriod &&
+                            selectedMemberCoverage.nextUnpaidPeriod.key !== activeBillingPeriod?.key
+                              ? selectedMemberCoverage.nextUnpaidPeriod
+                              : billingPeriodOptions.find(
+                                  (o) => o.isAdvance && o.key !== activeBillingPeriod?.key
+                                );
+                          if (!nextOpt) return;
+                          setPosBillingPeriodKey(nextOpt.key);
+                          setLastChargedTxId(null);
+                          setPosNotice({
+                            tone: 'ok',
+                            text: `Modo Pago Adelantado activado (${nextOpt.monthLabel}). El dinero entra en la caja de hoy y el ticket queda imputado al mes siguiente.`,
+                          });
+                        }}
+                        className="min-h-[42px] px-4 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border-2 border-amber-400/75 text-amber-100 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
+                      >
+                        <CalendarDays className="w-4 h-4 text-amber-300" />
+                        Adelantar siguiente mes
+                      </button>
+                    )}
+
                   <button
                     type="button"
                     disabled={voidingLocked}

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FIXED_CASH_FLOAT_EUR,
+  buildBillingPeriodConcept,
+  buildBillingPeriodNote,
   buildCashRegisterHistoryDays,
   buildDailyRevenueChartSeries,
   buildExactDenominationsForAmount,
@@ -13,10 +15,13 @@ import {
   calculateSpanishInvoiceBreakdown,
   computeDailyCashSummary,
   computeDrawerTotalFromDenominations,
+  computeMemberAdvanceCoverage,
   computeMemberPaymentSummary,
   consumeGymAccessToroToken,
+  extractBillingPeriodKeyFromTransaction,
   filterInvoicesForMember,
   filterTransactionsForMember,
+  getBillingPeriodOptions,
   matchesMemberSearchQuery,
   mergeOrAddGymAccessToroPack,
   splitGroupQuoteAmongMembers,
@@ -483,5 +488,97 @@ test('buildPurchaseTicketMessageText formats receipt number, concept, method, an
   assert.match(text, /39,60 €/);
   assert.match(text, /-10%/);
 });
+
+test('billing period helpers support early advance payments across year rollover without double-charge conflicts', () => {
+  const decRef = new Date(2026, 11, 20); // 2026-12-20
+  const options = getBillingPeriodOptions(decRef, 2);
+  assert.equal(options.length, 3);
+  assert.equal(options[0].key, '2026-12');
+  assert.equal(options[0].isAdvance, false);
+  assert.equal(options[0].monthLabel, 'Diciembre 2026');
+  assert.equal(options[1].key, '2027-01');
+  assert.equal(options[1].isAdvance, true);
+  assert.equal(options[1].monthLabel, 'Enero 2027');
+  assert.equal(options[2].key, '2027-02');
+
+  const advConcept = buildBillingPeriodConcept('Cuota Mensual', options[1]);
+  assert.equal(advConcept, 'Cuota Mensual · Adelanto Enero 2027');
+  assert.ok(advConcept.length <= 155);
+
+  const advNote = buildBillingPeriodNote('Pagado antes del día 5', options[1]);
+  assert.match(advNote ?? '', /\[Periodo:2027-01\]/);
+
+  const txs: AccountingTransaction[] = [
+    {
+      id: 'tx_dec',
+      receiptNumber: 'FD-261205-001',
+      dateIso: '2026-12-05',
+      timeLabel: '10:00',
+      memberId: 'uid_jose',
+      memberCode: 'FD-0001',
+      memberName: 'José Martínez Cervera',
+      concept: buildBillingPeriodConcept('Cuota Mensual', options[0]),
+      category: 'mensualidad',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      status: 'cobrada',
+      source: 'renovacion',
+      recordedByName: 'Dirección',
+      notes: buildBillingPeriodNote(undefined, options[0]),
+      createdAtMs: 1000,
+    },
+  ];
+
+  assert.equal(extractBillingPeriodKeyFromTransaction(txs[0]), '2026-12');
+
+  const covBeforeAdvance = computeMemberAdvanceCoverage(
+    txs,
+    { memberId: 'uid_jose', memberCode: 'FD-0001', billingDay: 5 },
+    decRef
+  );
+  assert.equal(covBeforeAdvance.isCurrentMonthPaid, true);
+  assert.equal(covBeforeAdvance.hasAdvancePayment, false);
+  assert.equal(covBeforeAdvance.nextUnpaidPeriod.key, '2027-01');
+  assert.equal(covBeforeAdvance.nextUnpaidPeriod.isAdvance, true);
+  assert.equal(covBeforeAdvance.nextDueDateLabel, 'Día 5 de Enero 2027');
+
+  // Now member pays January 2027 early on Dec 20
+  txs.push({
+    id: 'tx_jan_adv',
+    receiptNumber: 'FD-261220-002',
+    dateIso: '2026-12-20',
+    timeLabel: '18:00',
+    memberId: 'uid_jose',
+    memberCode: 'FD-0001',
+    memberName: 'José Martínez Cervera',
+    concept: advConcept,
+    category: 'mensualidad',
+    paymentMethod: 'tarjeta',
+    baseAmountEur: 44,
+    discountPct: 0,
+    finalAmountEur: 44,
+    status: 'cobrada',
+    source: 'tpv',
+    recordedByName: 'Dirección',
+    notes: advNote,
+    createdAtMs: 2000,
+  });
+
+  assert.equal(extractBillingPeriodKeyFromTransaction(txs[1]), '2027-01');
+
+  const covAfterAdvance = computeMemberAdvanceCoverage(
+    txs,
+    { memberId: 'uid_jose', memberCode: 'FD-0001', billingDay: 5 },
+    decRef
+  );
+  assert.equal(covAfterAdvance.hasAdvancePayment, true);
+  assert.equal(covAfterAdvance.latestCoveredMonthKey, '2027-01');
+  assert.equal(covAfterAdvance.latestCoveredMonthLabel, 'Enero 2027');
+  assert.equal(covAfterAdvance.nextUnpaidPeriod.key, '2027-02');
+  assert.equal(covAfterAdvance.nextDueDateLabel, 'Día 5 de Febrero 2027');
+});
+
 
 

@@ -6,6 +6,7 @@ import {
   buildStaffQrPayload,
   buildToroActivityPack,
   calculatePurchasePoints,
+  computeCorrelativeMemberRenumbering,
   computeNextMemberNumber,
   computeShiftMinutes,
   formatMinutesAsHours,
@@ -13,11 +14,12 @@ import {
   getLowDemandClasses,
   getTopDemandedClasses,
   isEndOfMonthAttendanceReminder,
+  isLikelyNonGoogleEmail,
   parseStaffQrPayload,
 } from './direccionLogic';
 import type { GymClassSession, StaffTimeLog } from '../types/gym';
 
-test('sequential member numbering formats codes cleanly and increments beyond highest existing number', () => {
+test('sequential member numbering formats codes cleanly and stays correlative from active members', () => {
   assert.equal(formatSequentialMemberCode(1), 'FD-0001');
   assert.equal(formatSequentialMemberCode(42), 'FD-0042');
   assert.equal(
@@ -27,7 +29,36 @@ test('sequential member numbering formats codes cleanly and increments beyond hi
     ),
     20
   );
+  // Ignores stale oversized configuredNext when active members exist
+  assert.equal(
+    computeNextMemberNumber(
+      [{ memberCode: 'FD-0001', memberNumber: 1 }, { memberCode: 'FD-0006', memberNumber: 6 }],
+      79
+    ),
+    7
+  );
   assert.equal(computeNextMemberNumber([], 5), 5);
+});
+
+test('correlative renumbering puts Jose Martinez Cervera at #1 (FD-0001) and closes gaps', () => {
+  const result = computeCorrelativeMemberRenumbering([
+    { id: 'real_jose_hernandez', name: 'Jose Hernandez', memberNumber: 1, memberCode: 'FD-0001' },
+    { id: 'real_jose_cervera', name: 'Jose Martinez Cervera', memberNumber: 8, memberCode: 'FD-0008' },
+    { id: 'walkin_jesus', name: 'Jesus Perez', memberNumber: 79, memberCode: 'FD-0079' },
+  ]);
+  assert.deepEqual(
+    result.assignments.map((a) => [a.id, a.memberNumber, a.memberCode]),
+    [
+      ['real_jose_cervera', 1, 'FD-0001'],
+      ['real_jose_hernandez', 2, 'FD-0002'],
+      ['walkin_jesus', 3, 'FD-0003'],
+    ]
+  );
+  assert.equal(result.nextMemberNumber, 4);
+
+  assert.equal(isLikelyNonGoogleEmail('usuario@hotmail.com'), true);
+  assert.equal(isLikelyNonGoogleEmail('usuario@outlook.es'), true);
+  assert.equal(isLikelyNonGoogleEmail('usuario@gmail.com'), false);
 });
 
 test('staff QR payloads round-trip cleanly and reject member QR strings', () => {

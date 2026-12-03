@@ -38,7 +38,7 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
   onCheckIn,
   onSetFeeStatus,
   isCloudSynced = false,
-  canSimulateFee = true,
+  canSimulateFee = false,
 }) => {
   const [alarmTriggered, setAlarmTriggered] = useState(false);
 
@@ -67,6 +67,7 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
   const accessEvaluation = evaluateTurnstileAccess(profile.feeStatus);
 
   const handleScanTurnstile = () => {
+    if (!canSimulateFee) return;
     if (!accessEvaluation.allowed) {
       setAlarmTriggered(true);
       return;
@@ -105,7 +106,7 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
                 Control de Acceso
               </h2>
               <p className="text-xs text-slate-400 mt-1">
-                FitnessDreams Benidorm · Pase QR Escaneable
+                FitnessDreams Benidorm · Pase QR Oficial
               </p>
             </div>
           </div>
@@ -151,18 +152,22 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
             </div>
           </div>
 
-          {/* Cloud sync badge OR Demo fee toggle */}
-          {isCloudSynced && !canSimulateFee ? (
+          {/* Read-only staff validation badge (members can never modify fee status here) */}
+          {!canSimulateFee ? (
             <div className="rounded-xl bg-[#06080D] border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
               <span className="text-slate-300 flex items-center gap-1.5">
-                <Wifi className="w-3.5 h-3.5 text-emerald-400" />
-                Cuota validada en directo con recepción
+                {isCloudSynced ? (
+                  <Wifi className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#00A8FF] shrink-0" />
+                )}
+                Estado de cuota gestionado solo por Dirección y Coach
               </span>
-              <span className="font-mono text-[#33C1FF]">{memberCode}</span>
+              <span className="font-mono text-[#33C1FF] shrink-0">{memberCode}</span>
             </div>
           ) : (
             <div className="rounded-xl bg-[#06080D] border border-white/10 p-2 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-slate-400 pl-2">Simular estado cuota:</span>
+              <span className="text-[11px] text-slate-400 pl-2">Prueba staff estado cuota:</span>
               <div className="inline-flex gap-1">
                 <button
                   type="button"
@@ -239,7 +244,7 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
             <div className="mt-2.5 flex items-center gap-2 text-xs text-slate-700 font-mono tabular-nums">
               <span className="font-bold">{memberCode}</span>
               <span aria-hidden="true">·</span>
-              <span>{isOverdue ? 'Cuota pendiente · Lector avisará en rojo' : 'Listo para el móvil lector'}</span>
+              <span>{isOverdue ? 'Cuota pendiente · Lector avisará en rojo' : 'Listo para el lector de recepción'}</span>
             </div>
           </div>
 
@@ -255,7 +260,7 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
             </span>
           </div>
 
-          {/* Turnstile Scan Action */}
+          {/* Turnstile Status (Read-only for Members; staff simulation removed from Member App) */}
           {profile.checkedInToday && !isOverdue ? (
             <div className="rounded-xl bg-[#00A8FF]/12 border border-[#00A8FF]/30 px-4 py-3.5 flex items-center gap-2.5">
               <Check className="w-5 h-5 text-[#33C1FF] shrink-0" />
@@ -264,6 +269,37 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
                 <p className="text-xs text-slate-300">
                   Hoy a las {profile.lastCheckInTime} · Racha activa: {profile.streakDays} días
                 </p>
+              </div>
+            </div>
+          ) : !canSimulateFee ? (
+            <div
+              className={`rounded-xl px-4 py-3.5 border flex items-center gap-2.5 ${
+                isOverdue
+                  ? 'bg-red-950/45 border-red-500/40 text-red-100'
+                  : 'bg-[#00A8FF]/10 border-[#00A8FF]/30 text-slate-200'
+              }`}
+            >
+              {isOverdue ? (
+                <ShieldAlert className="w-5 h-5 text-red-400 shrink-0" />
+              ) : (
+                <DoorOpen className="w-5 h-5 text-[#33C1FF] shrink-0" />
+              )}
+              <div className="text-xs leading-relaxed">
+                {isOverdue ? (
+                  <>
+                    <p className="font-bold text-red-300">Acceso pendiente de validación</p>
+                    <p className="text-red-100/85">
+                      Pasa por mostrador de Dirección o recepción para regularizar tu cuota y reactivar tu pase.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="font-bold text-white">Pase QR oficial activo</p>
+                    <p className="text-slate-300">
+                      Muéstralo en recepción o al Coach para registrar tu entrada y sumar tu hábito diario.
+                    </p>
+                  </>
+                )}
               </div>
             </div>
           ) : (

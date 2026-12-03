@@ -60,6 +60,7 @@ import {
   fetchClubOperationsConfigFromServer,
   fetchDailyCashClosuresFromServer,
   fetchLiveMemberInvoicesFromServer,
+  fetchLiveMemberPrivateContact,
   fetchLiveMessagesFromServer,
   logLiveWorkoutSession,
   markLiveClosureEmailSent,
@@ -210,8 +211,10 @@ import {
 } from './utils/gymLogic';
 import {
   buildToroActivityPack,
+  computeCorrelativeMemberRenumbering,
   computeNextMemberNumber,
   computeShiftMinutes,
+  extractNumberFromMemberCode,
   formatSequentialMemberCode,
   getOnDutyCoachDisplayLabel,
 } from './utils/direccionLogic';
@@ -843,6 +846,21 @@ export default function App() {
             streakDays: Math.max(prev.profile.streakDays, selfDoc.streakDays),
           },
         }));
+        void fetchLiveMemberPrivateContact(authUser.uid)
+          .then((contact) => {
+            if (!contact) return;
+            setState((prev) => ({
+              ...prev,
+              profile: {
+                ...prev.profile,
+                email: contact.email || prev.profile.email,
+                phone: contact.phone || prev.profile.phone,
+              },
+            }));
+          })
+          .catch(() => {
+            // Optional private contact hydration
+          });
       })
     );
 
@@ -1909,9 +1927,26 @@ export default function App() {
     const effectiveAdmin = Boolean(
       authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
     );
+    const resolvedMemberNumber =
+      typeof updates.memberNumber === 'number' &&
+      Number.isFinite(updates.memberNumber) &&
+      updates.memberNumber >= 1
+        ? Math.min(999999, Math.max(1, Math.floor(updates.memberNumber)))
+        : undefined;
+    const resolvedMemberCode =
+      typeof updates.memberCode === 'string' && updates.memberCode.trim()
+        ? sanitizeMemberCode(updates.memberCode)
+        : resolvedMemberNumber !== undefined
+          ? formatSequentialMemberCode(resolvedMemberNumber)
+          : undefined;
+
     const isCloudMember = effectiveAdmin && liveMembers.some((m) => m.id === memberId);
     if (isCloudMember) {
-      await updateLiveMemberFullProfile(memberId, updates);
+      await updateLiveMemberFullProfile(memberId, {
+        ...updates,
+        ...(resolvedMemberNumber !== undefined ? { memberNumber: resolvedMemberNumber } : {}),
+        ...(resolvedMemberCode !== undefined ? { memberCode: resolvedMemberCode } : {}),
+      });
       setLiveMembers((prev) =>
         prev.map((m) =>
           m.id === memberId
@@ -1919,6 +1954,8 @@ export default function App() {
                 ...m,
                 name: updates.name ?? m.name,
                 alias: updates.alias !== undefined ? updates.alias : m.alias,
+                memberNumber: resolvedMemberNumber ?? m.memberNumber,
+                memberCode: resolvedMemberCode ?? m.memberCode,
                 avatarUrl: updates.avatarUrl !== undefined ? updates.avatarUrl : m.avatarUrl,
                 phone: updates.phone !== undefined ? updates.phone : m.phone,
                 email: updates.email !== undefined ? updates.email : m.email,
@@ -1944,6 +1981,8 @@ export default function App() {
           ...seededOrLocal,
           name: updates.name ?? seededOrLocal.name,
           alias: updates.alias !== undefined ? updates.alias : seededOrLocal.alias,
+          memberNumber: resolvedMemberNumber ?? seededOrLocal.memberNumber,
+          memberCode: resolvedMemberCode ?? seededOrLocal.memberCode,
           avatarUrl: updates.avatarUrl !== undefined ? updates.avatarUrl : seededOrLocal.avatarUrl,
           phone: updates.phone !== undefined ? updates.phone : seededOrLocal.phone,
           email: updates.email !== undefined ? updates.email : seededOrLocal.email,
@@ -1979,6 +2018,8 @@ export default function App() {
               ...m,
               name: updates.name ?? m.name,
               alias: updates.alias !== undefined ? updates.alias : m.alias,
+              memberNumber: resolvedMemberNumber ?? m.memberNumber,
+              memberCode: resolvedMemberCode ?? m.memberCode,
               avatarUrl: updates.avatarUrl !== undefined ? updates.avatarUrl : m.avatarUrl,
               phone: updates.phone !== undefined ? updates.phone : m.phone,
               email: updates.email !== undefined ? updates.email : m.email,
@@ -1997,6 +2038,8 @@ export default function App() {
               ...m,
               name: updates.name ?? m.name,
               alias: updates.alias !== undefined ? updates.alias : m.alias,
+              memberNumber: resolvedMemberNumber ?? m.memberNumber,
+              memberTag: resolvedMemberCode ?? m.memberTag,
               avatarUrl: updates.avatarUrl !== undefined ? updates.avatarUrl : m.avatarUrl,
               phone: updates.phone !== undefined ? updates.phone : m.phone,
               email: updates.email !== undefined ? updates.email : m.email,
@@ -2032,15 +2075,128 @@ export default function App() {
   };
 
   const handleDeleteMember = async (memberId: string): Promise<void> => {
-    if (isLiveAdmin && liveMembers.some((m) => m.id === memberId)) {
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    const shouldDeleteInCloud =
+      effectiveAdmin &&
+      memberId !== 'current-user' &&
+      (liveMembers.some((m) => m.id === memberId) || !memberId.startsWith('local_pilot_'));
+
+    if (shouldDeleteInCloud) {
       await deleteLiveMember(memberId);
       setLiveMembers((prev) => prev.filter((m) => m.id !== memberId));
     }
+
+    const remainingLive = liveMembers.filter((m) => m.id !== memberId);
+    const remainingLocal = localDemoMembers.filter((m) => m.id !== memberId);
+    const nextCorrelative = computeNextMemberNumber(
+      effectiveAdmin && remainingLive.length > 0 ? remainingLive : remainingLocal,
+      1
+    );
+
     setState((prev) => ({
       ...prev,
       walkInMembers: prev.walkInMembers.filter((m) => m.id !== memberId),
       clubMembers: prev.clubMembers.filter((m) => m.id !== memberId),
+      clubOperationsConfig: {
+        ...prev.clubOperationsConfig,
+        nextMemberNumber: nextCorrelative,
+      },
     }));
+
+    setLocalDemoFeeOverrides((prev) => {
+      if (!(memberId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[memberId];
+      return copy;
+    });
+    setLocalDemoSettingsOverrides((prev) => {
+      if (!(memberId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[memberId];
+      return copy;
+    });
+
+    if (effectiveAdmin && authUser) {
+      await saveClubOperationsConfig({
+        onDutyCoachId: effectiveOperationsConfig.onDutyCoachId,
+        shiftNote: effectiveOperationsConfig.shiftNote,
+        nextMemberNumber: nextCorrelative,
+        cashOpeningDateIso: effectiveOperationsConfig.cashOpeningDateIso,
+        cashOpeningAtMs: effectiveOperationsConfig.cashOpeningAtMs,
+        cashOpeningByName: effectiveOperationsConfig.cashOpeningByName,
+        cashFloatEur: effectiveOperationsConfig.cashFloatEur,
+        issuerCif: effectiveOperationsConfig.issuerCif,
+        updatedByUid: authUser.uid,
+      }).catch(() => {});
+    }
+  };
+
+  const handleRenumberMembersCorrelatively = async (): Promise<{
+    updatedCount: number;
+    nextMemberNumber: number;
+    savedToCloud: boolean;
+  }> => {
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    const sourceList = effectiveAdmin && liveMembers.length > 0 ? liveMembers : localDemoMembers;
+    const { assignments, nextMemberNumber } = computeCorrelativeMemberRenumbering(sourceList);
+    const assignmentMap = new Map(assignments.map((a) => [a.id, a]));
+    const changed = assignments.filter((a) => a.changed);
+
+    let savedToCloud = false;
+    if (effectiveAdmin && authUser) {
+      for (const item of changed) {
+        if (liveMembers.some((m) => m.id === item.id)) {
+          await updateLiveMemberFullProfile(item.id, {
+            memberNumber: item.memberNumber,
+            memberCode: item.memberCode,
+          });
+        }
+      }
+      await saveClubOperationsConfig({
+        onDutyCoachId: effectiveOperationsConfig.onDutyCoachId,
+        shiftNote: effectiveOperationsConfig.shiftNote,
+        nextMemberNumber,
+        cashOpeningDateIso: effectiveOperationsConfig.cashOpeningDateIso,
+        cashOpeningAtMs: effectiveOperationsConfig.cashOpeningAtMs,
+        cashOpeningByName: effectiveOperationsConfig.cashOpeningByName,
+        cashFloatEur: effectiveOperationsConfig.cashFloatEur,
+        issuerCif: effectiveOperationsConfig.issuerCif,
+        updatedByUid: authUser.uid,
+      });
+      savedToCloud = true;
+    }
+
+    setLiveMembers((prev) =>
+      prev.map((m) => {
+        const hit = assignmentMap.get(m.id);
+        return hit ? { ...m, memberNumber: hit.memberNumber, memberCode: hit.memberCode } : m;
+      })
+    );
+    setState((prev) => ({
+      ...prev,
+      walkInMembers: prev.walkInMembers.map((m) => {
+        const hit = assignmentMap.get(m.id);
+        return hit ? { ...m, memberNumber: hit.memberNumber, memberCode: hit.memberCode } : m;
+      }),
+      clubMembers: prev.clubMembers.map((m) => {
+        const hit = assignmentMap.get(m.id);
+        return hit ? { ...m, memberNumber: hit.memberNumber, memberTag: hit.memberCode } : m;
+      }),
+      clubOperationsConfig: {
+        ...prev.clubOperationsConfig,
+        nextMemberNumber,
+      },
+    }));
+
+    return {
+      updatedCount: changed.length,
+      nextMemberNumber,
+      savedToCloud,
+    };
   };
 
   const handleSyncRealRosterToCloud = async (
@@ -2864,11 +3020,20 @@ export default function App() {
     alias: string;
     email: string;
     phone: string;
+    memberNumberInput?: string;
     goal: string;
     avatarUrl: string;
   }) => {
     const cleanAlias = getDisplayAlias(data.alias, data.name);
     const assignedTier = state.profile.tier || 'Socio Club';
+    const rawNum = data.memberNumberInput?.trim() || '';
+    const explicitNum = rawNum ? extractNumberFromMemberCode(rawNum) ?? undefined : undefined;
+    const explicitCode = explicitNum
+      ? formatSequentialMemberCode(explicitNum)
+      : rawNum
+        ? sanitizeMemberCode(rawNum)
+        : undefined;
+
     setState((prev) => {
       const nextProfile: MemberProfile = {
         ...prev.profile,
@@ -2879,6 +3044,8 @@ export default function App() {
         phone: data.phone,
         goal: data.goal,
         avatarUrl: data.avatarUrl,
+        ...(explicitNum ? { memberNumber: explicitNum } : {}),
+        ...(explicitCode ? { founderNumber: explicitCode } : {}),
       };
       return {
         ...prev,
@@ -2929,6 +3096,8 @@ export default function App() {
           goal: data.goal,
           tier: assignedTier,
           avatarUrl: data.avatarUrl || authUser.photoURL || undefined,
+          memberNumber: explicitNum,
+          memberCode: explicitCode,
         });
         setLiveMemberSelfReadyId(synced.id);
         setState((prev) => ({
@@ -2936,6 +3105,7 @@ export default function App() {
           profile: {
             ...prev.profile,
             memberId: synced.id,
+            memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
             founderNumber: synced.memberCode,
             feeStatus: synced.feeStatus,
             tier: synced.tier,
@@ -2969,20 +3139,36 @@ export default function App() {
   const handleSaveProfileFromModal = async (updates: {
     name: string;
     alias: string;
+    email: string;
     phone: string;
+    memberNumberInput?: string;
     goal: string;
     avatarUrl: string;
-  }) => {
+  }): Promise<{ savedToCloud: boolean; memberCode?: string; error?: string }> => {
     const cleanAlias = getDisplayAlias(updates.alias, updates.name);
+    const cleanEmail = updates.email.trim() || state.profile.email || authUser?.email || '';
+    const rawNum = updates.memberNumberInput?.trim() || '';
+    const explicitNum = rawNum ? extractNumberFromMemberCode(rawNum) ?? undefined : undefined;
+    const explicitCode = explicitNum
+      ? formatSequentialMemberCode(explicitNum)
+      : rawNum
+        ? sanitizeMemberCode(rawNum)
+        : undefined;
+    const nextFounderNumber = explicitCode || state.profile.founderNumber;
+
     setState((prev) => ({
       ...prev,
       profile: {
         ...prev.profile,
+        isRegistered: true,
         name: updates.name,
         alias: cleanAlias,
+        email: cleanEmail,
         phone: updates.phone,
         goal: updates.goal,
         avatarUrl: updates.avatarUrl,
+        ...(explicitNum ? { memberNumber: explicitNum } : {}),
+        founderNumber: nextFounderNumber,
       },
       leaderboard: prev.leaderboard.map((entry) =>
         entry.isCurrentUser
@@ -3006,20 +3192,61 @@ export default function App() {
       ),
     }));
 
-    if (authUser) {
-      try {
-        await upsertSignedInMemberProfile(authUser, {
-          name: updates.name,
-          alias: cleanAlias,
-          email: state.profile.email || authUser.email || '',
-          phone: updates.phone,
-          goal: updates.goal,
-          tier: state.profile.tier,
-          avatarUrl: updates.avatarUrl || authUser.photoURL || undefined,
-        });
-      } catch {
-        // Keep local update smoothly
-      }
+    if (!authUser) {
+      return {
+        savedToCloud: false,
+        memberCode: nextFounderNumber,
+        error: 'Conecta tu cuenta Google arriba para sincronizar estos cambios con Dirección.',
+      };
+    }
+
+    try {
+      const synced = await upsertSignedInMemberProfile(authUser, {
+        name: updates.name,
+        alias: cleanAlias,
+        email: cleanEmail,
+        phone: updates.phone,
+        goal: updates.goal,
+        tier: state.profile.tier,
+        avatarUrl: updates.avatarUrl || authUser.photoURL || undefined,
+        memberNumber: explicitNum,
+        memberCode: explicitCode,
+      });
+      setLiveMemberSelfReadyId(synced.id);
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          memberId: synced.id,
+          name: synced.name,
+          alias: synced.alias || cleanAlias,
+          email: synced.email || cleanEmail,
+          phone: synced.phone || updates.phone,
+          goal: synced.goal,
+          avatarUrl: synced.avatarUrl || updates.avatarUrl,
+          memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
+          founderNumber: synced.memberCode,
+          feeStatus: synced.feeStatus,
+          tier: synced.tier,
+          monthlyFee: synced.monthlyFee,
+          billingDay: synced.billingDay ?? prev.profile.billingDay,
+        },
+      }));
+      setLiveMembers((prev) =>
+        prev.some((m) => m.id === synced.id)
+          ? prev.map((m) => (m.id === synced.id ? { ...m, ...synced } : m))
+          : prev
+      );
+      return { savedToCloud: true, memberCode: synced.memberCode };
+    } catch (err) {
+      return {
+        savedToCloud: false,
+        memberCode: nextFounderNumber,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo guardar en la nube. Revisa tu conexión e inténtalo de nuevo.',
+      };
     }
   };
 
@@ -4764,6 +4991,7 @@ export default function App() {
             onUpdateMemberReceptionSettings={handleUpdateMemberReceptionSettings}
             onUpdateMemberFullProfile={handleUpdateMemberFullProfile}
             onDeleteMember={handleDeleteMember}
+            onRenumberMembersCorrelatively={handleRenumberMembersCorrelatively}
             onSyncRealRosterToCloud={handleSyncRealRosterToCloud}
             onCreateWalkInMember={handleCreateWalkInMember}
             onRefreshLiveMembers={handleRefreshLiveMembers}
@@ -4965,7 +5193,7 @@ export default function App() {
         onCheckIn={handleCheckIn}
         onSetFeeStatus={handleSetFeeStatus}
         isCloudSynced={Boolean(authUser)}
-        canSimulateFee={!authUser || isLiveAdmin}
+        canSimulateFee={false}
       />
 
       {/* Member Profile Modal: Datos + Alias + Pagos (solo lectura) + Bonos Toro (8 fichas) + Puntos QR */}
@@ -4973,6 +5201,9 @@ export default function App() {
         isOpen={isProfileModalOpen}
         onClose={() => setIsProfileModalOpen(false)}
         profile={state.profile}
+        authUser={authUser}
+        onSignInGoogle={handleSignInGoogle}
+        onSignOutGoogle={handleSignOutGoogle}
         paymentHistory={memberPaymentHistory}
         invoices={memberOwnInvoices}
         onSaveProfile={handleSaveProfileFromModal}

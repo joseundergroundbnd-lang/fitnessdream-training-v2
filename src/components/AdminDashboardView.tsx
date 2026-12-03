@@ -12,10 +12,12 @@ import {
   Eye,
   FileText,
   Flame,
+  Hash,
   Lock,
   Mail,
   Megaphone,
   MessageSquare,
+  Pencil,
   Plus,
   Printer,
   QrCode,
@@ -67,17 +69,23 @@ import {
   getAtRiskMembers,
 } from '../utils/gymLogic';
 import {
+  buildBillingPeriodConcept,
+  buildBillingPeriodNote,
   buildNextReceiptNumber,
+  computeMemberAdvanceCoverage,
   computeMemberPaymentSummary,
+  extractBillingPeriodKeyFromTransaction,
   filterInvoicesForMember,
   filterTransactionsForMember,
   formatEur,
   formatTimeHHmm,
+  getBillingPeriodOptions,
   getLocalDateIso,
   getTierBasePriceEur,
   mapTierToSaleCategory,
   matchesMemberSearchQuery,
   mergeOrAddGymAccessToroPack,
+  type BillingPeriodOption,
 } from '../utils/accountingLogic';
 import {
   buildInvoiceHtmlDocument,
@@ -88,19 +96,23 @@ import {
 import { sendMemberInvoiceEmail } from '../services/gmailAccountingService';
 import {
   buildToroActivityPack,
+  extractNumberFromMemberCode,
   formatMembershipDisplay,
+  formatSequentialMemberCode,
   getLowDemandClasses,
   getTopDemandedClasses,
+  isLikelyNonGoogleEmail,
   TORO_PACK_CATALOG,
 } from '../utils/direccionLogic';
 import { buildMemberDossierSummary } from '../utils/coachInsights';
 import { mergeCoachDirectoryMembers, type DirectoryMemberWithSource } from '../utils/memberSync';
-import type {
-  LiveAccessLog,
-  LiveClassBookingDoc,
-  LiveGymMember,
-  LiveWorkoutLogDoc,
-  MemberFullProfileUpdateInput,
+import {
+  fetchLiveMemberPrivateContact,
+  type LiveAccessLog,
+  type LiveClassBookingDoc,
+  type LiveGymMember,
+  type LiveWorkoutLogDoc,
+  type MemberFullProfileUpdateInput,
 } from '../services/liveGymService';
 import type { AuthorizedStaffRecord, AuthorizedStaffRole } from '../utils/staffAuth';
 import type { NotificationPermissionState } from '../utils/notifications';
@@ -187,6 +199,11 @@ interface AdminDashboardViewProps {
     updates: MemberFullProfileUpdateInput
   ) => Promise<void>;
   onDeleteMember?: (memberId: string) => Promise<void>;
+  onRenumberMembersCorrelatively?: () => Promise<{
+    updatedCount: number;
+    nextMemberNumber: number;
+    savedToCloud: boolean;
+  }>;
   onSyncRealRosterToCloud?: (
     deleteOthers: boolean
   ) => Promise<{ createdOrUpdated: number; deletedCount: number; savedToCloud: boolean }>;
@@ -311,6 +328,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onUpdateMemberReceptionSettings,
   onUpdateMemberFullProfile,
   onDeleteMember,
+  onRenumberMembersCorrelatively,
   onSyncRealRosterToCloud,
   onCreateWalkInMember,
   onRefreshLiveMembers,
@@ -364,6 +382,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [editDraft, setEditDraft] = useState<{
     name: string;
     alias: string;
+    memberNumber: string;
     phone: string;
     email: string;
     goal: string;
@@ -375,6 +394,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   }>({
     name: '',
     alias: '',
+    memberNumber: '',
     phone: '',
     email: '',
     goal: '',
@@ -385,6 +405,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     feeStatus: 'pendiente',
   });
   const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState<string | null>(null);
+  const [renumberingMembers, setRenumberingMembers] = useState(false);
+  const [justDeletedNotice, setJustDeletedNotice] = useState<string | null>(null);
 
   // Retention outreach state inside Estadísticas
   const [selectedRiskMemberId, setSelectedRiskMemberId] = useState<string | null>(null);
@@ -400,10 +422,103 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [challengeError, setChallengeError] = useState<string | null>(null);
   const [challengeSuccess, setChallengeSuccess] = useState<string | null>(null);
 
-  const directoryMembers = useMemo<DirectoryMemberWithSource[]>(
-    () => mergeCoachDirectoryMembers(isLiveAdmin ? liveMembers : [], localDemoMembers),
-    [isLiveAdmin, liveMembers, localDemoMembers]
-  );
+  const directoryMembers = useMemo<DirectoryMemberWithSource[]>(() => {
+    const merged = mergeCoachDirectoryMembers(isLiveAdmin ? liveMembers : [], localDemoMembers);
+    return [...merged].sort((a, b) => {
+      const aNum =
+        typeof a.memberNumber === 'number' && a.memberNumber >= 1
+          ? a.memberNumber
+          : (extractNumberFromMemberCode(a.memberCode) ?? Number.MAX_SAFE_INTEGER);
+      const bNum =
+        typeof b.memberNumber === 'number' && b.memberNumber >= 1
+          ? b.memberNumber
+          : (extractNumberFromMemberCode(b.memberCode) ?? Number.MAX_SAFE_INTEGER);
+      if (aNum !== bNum) return aNum - bNum;
+      return a.name.localeCompare(b.name, 'es');
+    });
+  }, [isLiveAdmin, liveMembers, localDemoMembers]);
+
+  const openMemberEditor = (member: DirectoryMemberWithSource) => {
+    const resolvedNum =
+      typeof member.memberNumber === 'number' && member.memberNumber >= 1
+        ? member.memberNumber
+        : extractNumberFromMemberCode(member.memberCode);
+    setSelectedDirectoryMemberId(member.id);
+    setConfirmDeleteMemberId(null);
+    setEditingMemberId(member.id);
+    setEditDraft({
+      name: member.name,
+      alias: member.alias ?? '',
+      memberNumber: resolvedNum ? String(resolvedNum) : '',
+      phone: member.phone ?? '',
+      email: member.email ?? '',
+      goal: member.goal ?? '',
+      assignedCoach: member.assignedCoach || 'Javi Busta',
+      tier: member.tier,
+      monthlyFee: String(member.monthlyFee ?? 44),
+      billingDay: member.billingDay ?? 1,
+      feeStatus: member.feeStatus,
+    });
+    if (isLiveAdmin && member.id !== 'current-user' && !member.id.startsWith('local_pilot_')) {
+      void fetchLiveMemberPrivateContact(member.id).then((contact) => {
+        if (!contact.email && !contact.phone) return;
+        setEditDraft((prev) => ({
+          ...prev,
+          email: prev.email || contact.email,
+          phone: prev.phone || contact.phone,
+        }));
+      });
+    }
+  };
+
+  const handleDeleteMemberWithFeedback = async (member: DirectoryMemberWithSource) => {
+    if (!onDeleteMember) return;
+    setBusyUserAction(true);
+    try {
+      const deletedName = member.name;
+      await onDeleteMember(member.id);
+      setConfirmDeleteMemberId(null);
+      setEditingMemberId((prev) => (prev === member.id ? null : prev));
+      setSelectedDirectoryMemberId((prev) => (prev === member.id ? '' : prev));
+      setUserActionTone('ok');
+      setUserActionNotice(`Socio eliminado correctamente: ${deletedName}.`);
+      setJustDeletedNotice(
+        `«${deletedName}» ha sido eliminado de la base de datos. Ya puedes hacerle un alta nueva limpia.`
+      );
+      window.setTimeout(() => setUserActionNotice(null), 5000);
+    } catch (err) {
+      setUserActionTone('warn');
+      setUserActionNotice(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo eliminar el socio. Comprueba tu conexión Google de Dirección.'
+      );
+    } finally {
+      setBusyUserAction(false);
+    }
+  };
+
+  const handleRenumberAction = async () => {
+    if (!onRenumberMembersCorrelatively) return;
+    setRenumberingMembers(true);
+    try {
+      const res = await onRenumberMembersCorrelatively();
+      setUserActionTone('ok');
+      setUserActionNotice(
+        `Números ordenados correlativamente desde el #1 (José Martínez Cervera = FD-0001). ${
+          res.updatedCount > 0 ? `${res.updatedCount} fichas actualizadas.` : 'Ya estaban ordenados.'
+        } Siguiente alta: ${formatSequentialMemberCode(res.nextMemberNumber)}.`
+      );
+      window.setTimeout(() => setUserActionNotice(null), 5500);
+    } catch (err) {
+      setUserActionTone('warn');
+      setUserActionNotice(
+        err instanceof Error ? err.message : 'No se pudieron renumerar los socios.'
+      );
+    } finally {
+      setRenumberingMembers(false);
+    }
+  };
 
   const filteredDirectoryMembers = useMemo(() => {
     const q = userSearch.trim();
@@ -427,10 +542,33 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     [directoryMembers, filteredDirectoryMembers, selectedDirectoryMemberId]
   );
 
-  // Detect if active member already has an active fee/membership payment today (double-charge lock)
+  const activeMemberCoverage = useMemo(
+    () =>
+      activeDirectoryMember
+        ? computeMemberAdvanceCoverage(accountingTransactions, {
+            memberId: activeDirectoryMember.id,
+            uid: activeDirectoryMember.uid,
+            memberCode: activeDirectoryMember.memberCode,
+            memberName: activeDirectoryMember.name,
+            billingDay: activeDirectoryMember.billingDay,
+          })
+        : null,
+    [accountingTransactions, activeDirectoryMember]
+  );
+
+  const nextAdvancePeriod = useMemo<BillingPeriodOption>(() => {
+    const options = getBillingPeriodOptions(new Date(), 3);
+    if (activeMemberCoverage?.nextUnpaidPeriod?.isAdvance) {
+      return activeMemberCoverage.nextUnpaidPeriod;
+    }
+    return options[1] ?? options[0];
+  }, [activeMemberCoverage]);
+
+  // Detect if active member already has an active current-month fee payment today (double-charge lock)
   const activeTodayMemberFeeTx = useMemo<AccountingTransaction | null>(() => {
     if (!activeDirectoryMember) return null;
     const todayIso = getLocalDateIso();
+    const currentMonthKey = todayIso.slice(0, 7);
     const memberTxs = filterTransactionsForMember(accountingTransactions, {
       memberId: activeDirectoryMember.id,
       uid: activeDirectoryMember.uid,
@@ -444,7 +582,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           tx.dateIso === todayIso &&
           (tx.category === 'mensualidad' ||
             tx.category === 'trimestral' ||
-            tx.source === 'renovacion')
+            tx.source === 'renovacion') &&
+          extractBillingPeriodKeyFromTransaction(tx) === currentMonthKey
       ) ?? null
     );
   }, [accountingTransactions, activeDirectoryMember]);
@@ -584,17 +723,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     });
   };
 
-  const handleQuickCollectMemberFee = async (method: PaymentMethod) => {
+  const handleQuickCollectMemberFee = async (
+    method: PaymentMethod,
+    advancePeriod?: BillingPeriodOption
+  ) => {
     if (!activeDirectoryMember) return;
-    // Double-charge protection: block duplicate charge if already paid today
-    if (activeTodayMemberFeeTx) {
+    const now = new Date();
+    const todayIso = getLocalDateIso(now);
+    const defaultPeriod = getBillingPeriodOptions(now, 1)[0];
+    const targetPeriod = advancePeriod ?? defaultPeriod;
+
+    // Double-charge protection: block duplicate charge ONLY for the exact same period today
+    if (!advancePeriod && activeTodayMemberFeeTx) {
       setUserActionTone('warn');
       setUserActionNotice(
-        `¡AVISO: Ya cobrado hoy! ${activeDirectoryMember.name} ya tiene cobrada la cuota (${formatEur(
+        `¡AVISO: Cuota del mes actual ya cobrada hoy! ${activeDirectoryMember.name} ya tiene cobrada la cuota (${formatEur(
           activeTodayMemberFeeTx.finalAmountEur
         )} en ${
           activeTodayMemberFeeTx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'
-        } · ${activeTodayMemberFeeTx.receiptNumber}). No se ha duplicado. Si te equivocaste, pulsa «Borrar cobro».`
+        } · ${activeTodayMemberFeeTx.receiptNumber}). Si quiere dejar pagado el mes siguiente, usa los botones «Adelantar ${nextAdvancePeriod.monthLabel}».`
       );
       return;
     }
@@ -605,11 +752,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         activeDirectoryMember.monthlyFee > 0
           ? activeDirectoryMember.monthlyFee
           : getTierBasePriceEur(activeDirectoryMember.tier) || 44;
-      const now = new Date();
-      const todayIso = getLocalDateIso(now);
       if (activeDirectoryMember.feeStatus === 'pendiente') {
         await onToggleLiveMemberFee(activeDirectoryMember.id, 'al-dia');
       }
+      const baseConcept = `Cobro ${formatMembershipDisplay(activeDirectoryMember.tier, amount).planLabel}`;
       const res = await onRecordAccountingSale({
         id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         receiptNumber: buildNextReceiptNumber(todayIso, accountingTransactions),
@@ -618,7 +764,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         memberId: activeDirectoryMember.id,
         memberCode: activeDirectoryMember.memberCode,
         memberName: activeDirectoryMember.name,
-        concept: `Cobro ${formatMembershipDisplay(activeDirectoryMember.tier, amount).planLabel}`,
+        concept: buildBillingPeriodConcept(baseConcept, targetPeriod),
         category: mapTierToSaleCategory(activeDirectoryMember.tier),
         paymentMethod: method,
         baseAmountEur: amount,
@@ -627,15 +773,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         status: 'cobrada',
         source: 'renovacion',
         recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
+        notes: buildBillingPeriodNote(
+          targetPeriod.isAdvance ? 'Pago adelantado antes de fecha de cobro' : undefined,
+          targetPeriod
+        ),
         createdAtMs: now.getTime(),
       });
       setUserActionTone(res.savedToCloud ? 'ok' : 'warn');
       setUserActionNotice(
-        `COBRADO ${formatEur(amount)} (${
+        `${targetPeriod.isAdvance ? `PAGO ADELANTADO (${targetPeriod.monthLabel}) COBRADO` : 'COBRADO'} ${formatEur(amount)} (${
           method === 'efectivo' ? 'Metálico' : 'Tarjeta'
         }) para ${activeDirectoryMember.name}.${
           res.savedToCloud
-            ? ' Guardado en la nube.'
+            ? ' Guardado en la nube y ticket enviado a su App Socio.'
             : ` Guardado local (${res.error || 'conecta Google para sincronizar'}).`
         }`
       );
@@ -871,6 +1021,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           isRefreshingMembers={isRefreshingMembers}
           onOpenTurnstileScanner={onOpenTurnstileScanner}
           onNavigateTab={(target) => setSubtab(target)}
+          onEditMemberFromReception={(memberId) => {
+            const found = directoryMembers.find((m) => m.id === memberId);
+            setSubtab('usuarios');
+            if (found) {
+              openMemberEditor(found);
+            } else {
+              setSelectedDirectoryMemberId(memberId);
+            }
+          }}
+          onDeleteMember={onDeleteMember}
+          onRenumberMembersCorrelatively={onRenumberMembersCorrelatively}
         />
       )}
 
@@ -907,14 +1068,53 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left 4 cols: Searchable Member Directory */}
           <div className="lg:col-span-4 rounded-2xl bg-[#0D121B] border border-amber-400/25 p-4 sm:p-5 space-y-4">
-            <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                Directorio Completo de Socios
-              </p>
-              <h2 className="text-xl font-bold text-white mt-0.5">
-                Buscar por nombre, alias o nº socio
-              </h2>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  Directorio Completo de Socios
+                </p>
+                <h2 className="text-xl font-bold text-white mt-0.5">
+                  Buscar por nombre, alias o nº socio
+                </h2>
+              </div>
+              {onRenumberMembersCorrelatively && (
+                <button
+                  type="button"
+                  disabled={renumberingMembers}
+                  onClick={() => void handleRenumberAction()}
+                  title="Ordenar todos los números desde el 1 (José Martínez Cervera = #1)"
+                  className="min-h-[34px] px-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-[11px] font-bold text-amber-200 inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <Hash className="w-3.5 h-3.5" />
+                  <span>{renumberingMembers ? 'Ordenando...' : 'Ordenar #1…'}</span>
+                </button>
+              )}
             </div>
+
+            {justDeletedNotice && (
+              <div className="rounded-xl bg-emerald-950/50 border border-emerald-500/45 p-3 space-y-2 text-xs text-emerald-100">
+                <p className="font-semibold">{justDeletedNotice}</p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setJustDeletedNotice(null);
+                      setSubtab('recepcion');
+                    }}
+                    className="min-h-[32px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-[11px] font-black cursor-pointer"
+                  >
+                    Ir a hacer alta nueva
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setJustDeletedNotice(null)}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-white/10 text-[11px] text-slate-200 cursor-pointer"
+                  >
+                    Cerrar
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -966,16 +1166,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   const isSelected = activeDirectoryMember?.id === m.id;
                   const isOverdue = m.feeStatus === 'pendiente';
                   const planText = formatMembershipDisplay(m.tier, m.monthlyFee).planLabel;
+                  const isConfirmingRowDelete = confirmDeleteMemberId === m.id;
+                  const displayNum =
+                    typeof m.memberNumber === 'number' && m.memberNumber >= 1
+                      ? `#${m.memberNumber}`
+                      : m.memberCode;
                   return (
-                    <button
+                    <div
                       key={m.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedDirectoryMemberId(m.id);
-                        setConfirmDeleteMemberId(null);
-                      }}
-                      aria-pressed={isSelected}
-                      className={`w-full p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                      className={`rounded-xl border transition-all p-2.5 space-y-2 ${
                         isSelected
                           ? 'bg-amber-400/15 border-amber-400'
                           : isOverdue
@@ -983,34 +1182,98 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             : 'bg-[#06080D] border-white/10 hover:border-white/25'
                       }`}
                     >
-                      <MemberAvatar
-                        name={m.name}
-                        avatarUrl={m.avatarUrl}
-                        size="sm"
-                        accent={isOverdue ? 'gold' : 'emerald'}
-                        onClick={() => setLightboxMember(m)}
-                        title={`Ver foto de ${m.name}`}
-                      />
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="text-sm font-bold text-white truncate">{m.name}</p>
-                          <span className="text-[11px] font-mono text-amber-300 shrink-0">
-                            {m.memberCode}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
-                          {m.alias && <span className="text-amber-200 font-mono">@{m.alias}</span>}
-                          <span className="text-slate-400">{planText}</span>
-                          <span
-                            className={`font-bold ${
-                              isOverdue ? 'text-rose-400' : 'text-emerald-400'
-                            }`}
-                          >
-                            · {isOverdue ? 'Pendiente' : 'Al día'}
-                          </span>
-                        </div>
+                      <div className="flex items-center gap-2.5">
+                        <MemberAvatar
+                          name={m.name}
+                          avatarUrl={m.avatarUrl}
+                          size="sm"
+                          accent={isOverdue ? 'gold' : 'emerald'}
+                          onClick={() => setLightboxMember(m)}
+                          title={`Ver foto de ${m.name}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedDirectoryMemberId(m.id);
+                            setConfirmDeleteMemberId(null);
+                          }}
+                          aria-pressed={isSelected}
+                          className="min-w-0 flex-1 text-left space-y-0.5 cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-bold text-white truncate">{m.name}</p>
+                            <span className="text-[11px] font-mono font-bold text-amber-300 shrink-0">
+                              {displayNum} · {m.memberCode}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                            {m.alias && <span className="text-amber-200 font-mono">@{m.alias}</span>}
+                            <span className="text-slate-400">{planText}</span>
+                            <span
+                              className={`font-bold ${
+                                isOverdue ? 'text-rose-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              · {isOverdue ? 'Pendiente' : 'Al día'}
+                            </span>
+                          </div>
+                        </button>
                       </div>
-                    </button>
+
+                      {/* Quick Edit & Delete controls right on each member row */}
+                      {(onUpdateMemberFullProfile || onDeleteMember) && (
+                        <div className="flex items-center justify-end gap-1.5 pt-1.5 border-t border-white/8">
+                          {isConfirmingRowDelete ? (
+                            <>
+                              <span className="text-[10px] text-rose-200 mr-auto">
+                                ¿Eliminar definitivamente?
+                              </span>
+                              <button
+                                type="button"
+                                disabled={busyUserAction}
+                                onClick={() => void handleDeleteMemberWithFeedback(m)}
+                                className="min-h-[28px] px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                              >
+                                Sí, borrar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMemberId(null)}
+                                className="min-h-[28px] px-2 rounded-lg bg-white/10 text-[11px] text-slate-200 cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              {onUpdateMemberFullProfile && (
+                                <button
+                                  type="button"
+                                  onClick={() => openMemberEditor(m)}
+                                  className="min-h-[28px] px-2.5 rounded-lg bg-white/8 hover:bg-amber-400/20 border border-white/12 hover:border-amber-400/50 text-[11px] font-semibold text-amber-100 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  Editar
+                                </button>
+                              )}
+                              {onDeleteMember && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedDirectoryMemberId(m.id);
+                                    setConfirmDeleteMemberId(m.id);
+                                  }}
+                                  className="min-h-[28px] px-2.5 rounded-lg bg-rose-950/40 hover:bg-rose-600/35 border border-rose-500/35 text-[11px] font-semibold text-rose-200 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  Eliminar
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   );
                 })
               )}
@@ -1124,19 +1387,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               if (editingMemberId === activeDirectoryMember.id) {
                                 setEditingMemberId(null);
                               } else {
-                                setEditingMemberId(activeDirectoryMember.id);
-                                setEditDraft({
-                                  name: activeDirectoryMember.name,
-                                  alias: activeDirectoryMember.alias ?? '',
-                                  phone: activeDirectoryMember.phone ?? '',
-                                  email: activeDirectoryMember.email ?? '',
-                                  goal: activeDirectoryMember.goal ?? '',
-                                  assignedCoach: activeDirectoryMember.assignedCoach || 'Javi Busta',
-                                  tier: activeDirectoryMember.tier,
-                                  monthlyFee: String(activeDirectoryMember.monthlyFee ?? 44),
-                                  billingDay: activeDirectoryMember.billingDay ?? 1,
-                                  feeStatus: activeDirectoryMember.feeStatus,
-                                });
+                                openMemberEditor(activeDirectoryMember);
                               }
                             }}
                             className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
@@ -1145,6 +1396,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 : 'bg-[#131B28] hover:border-amber-400 border-white/15 text-white'
                             }`}
                           >
+                            <Pencil className="w-3.5 h-3.5" />
                             <span>
                               {editingMemberId === activeDirectoryMember.id
                                 ? 'Cerrar edición'
@@ -1168,21 +1420,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               <button
                                 type="button"
                                 disabled={busyUserAction}
-                                onClick={async () => {
-                                  setBusyUserAction(true);
-                                  try {
-                                    const deletedName = activeDirectoryMember.name;
-                                    await onDeleteMember(activeDirectoryMember.id);
-                                    setConfirmDeleteMemberId(null);
-                                    setEditingMemberId(null);
-                                    setSelectedDirectoryMemberId('');
-                                    setUserActionNotice(`Socio eliminado: ${deletedName}.`);
-                                    window.setTimeout(() => setUserActionNotice(null), 3500);
-                                  } finally {
-                                    setBusyUserAction(false);
-                                  }
-                                }}
-                                className="min-h-[38px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer"
+                                onClick={() => void handleDeleteMemberWithFeedback(activeDirectoryMember)}
+                                className="min-h-[38px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer disabled:opacity-50"
                               >
                                 Confirmar borrar
                               </button>
@@ -1202,7 +1441,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               className="min-h-[38px] px-3 rounded-xl bg-rose-950/35 hover:bg-rose-600/30 border border-rose-500/40 text-xs font-semibold text-rose-200 inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                              Borrar
+                              Eliminar Socio
                             </button>
                           )
                         )}
@@ -1218,9 +1457,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               const parsedFee = Number.parseFloat(
                                 editDraft.monthlyFee.replace(',', '.')
                               );
+                              const parsedMemberNum = Number.parseInt(
+                                editDraft.memberNumber.trim(),
+                                10
+                              );
+                              const validMemberNum =
+                                Number.isFinite(parsedMemberNum) && parsedMemberNum >= 1
+                                  ? parsedMemberNum
+                                  : undefined;
                               await onUpdateMemberFullProfile(activeDirectoryMember.id, {
                                 name: editDraft.name.trim() || activeDirectoryMember.name,
                                 alias: editDraft.alias.trim(),
+                                ...(validMemberNum !== undefined
+                                  ? {
+                                      memberNumber: validMemberNum,
+                                      memberCode: formatSequentialMemberCode(validMemberNum),
+                                    }
+                                  : {}),
                                 phone: editDraft.phone.trim(),
                                 email: editDraft.email.trim(),
                                 goal: editDraft.goal.trim() || 'Sala general',
@@ -1231,11 +1484,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 feeStatus: editDraft.feeStatus,
                               });
                               setEditingMemberId(null);
+                              setUserActionTone('ok');
                               setUserActionNotice(
-                                `Ficha actualizada para ${editDraft.name.trim() || activeDirectoryMember.name}.`
+                                `Ficha actualizada para ${editDraft.name.trim() || activeDirectoryMember.name}${
+                                  validMemberNum
+                                    ? ` (${formatSequentialMemberCode(validMemberNum)})`
+                                    : ''
+                                }.`
                               );
-                              window.setTimeout(() => setUserActionNotice(null), 3500);
+                              window.setTimeout(() => setUserActionNotice(null), 4000);
                             } catch (err) {
+                              setUserActionTone('warn');
                               setUserActionNotice(
                                 err instanceof Error
                                   ? err.message
@@ -1248,7 +1507,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           className="rounded-xl bg-[#06080D] border border-amber-400/45 p-4 space-y-3"
                         >
                           <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                            Editar Ficha del Socio desde Cero
+                            Editar Ficha del Socio (Nombre, Nº de Socio, Correo, Tarifa…)
                           </p>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <label className="block space-y-1">
@@ -1263,17 +1522,40 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
                               />
                             </label>
-                            <label className="block space-y-1">
-                              <span className="text-[11px] text-slate-400">Alias (@)</span>
-                              <input
-                                type="text"
-                                value={editDraft.alias}
-                                onChange={(e) =>
-                                  setEditDraft((d) => ({ ...d, alias: e.target.value }))
-                                }
-                                className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
-                              />
-                            </label>
+                            <div className="grid grid-cols-2 gap-2">
+                              <label className="block space-y-1">
+                                <span className="text-[11px] text-slate-400">
+                                  Nº de Socio{' '}
+                                  {Number.parseInt(editDraft.memberNumber, 10) >= 1 && (
+                                    <span className="font-mono text-amber-300">
+                                      ({formatSequentialMemberCode(Number.parseInt(editDraft.memberNumber, 10))})
+                                    </span>
+                                  )}
+                                </span>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max="999999"
+                                  value={editDraft.memberNumber}
+                                  onChange={(e) =>
+                                    setEditDraft((d) => ({ ...d, memberNumber: e.target.value }))
+                                  }
+                                  placeholder="1"
+                                  className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-amber-400/40 px-3 text-xs font-mono text-amber-200 focus:outline-none focus:border-amber-400"
+                                />
+                              </label>
+                              <label className="block space-y-1">
+                                <span className="text-[11px] text-slate-400">Alias (@)</span>
+                                <input
+                                  type="text"
+                                  value={editDraft.alias}
+                                  onChange={(e) =>
+                                    setEditDraft((d) => ({ ...d, alias: e.target.value }))
+                                  }
+                                  className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+                                />
+                              </label>
+                            </div>
                             <label className="block space-y-1">
                               <span className="text-[11px] text-slate-400">Teléfono</span>
                               <input
@@ -1287,7 +1569,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               />
                             </label>
                             <label className="block space-y-1">
-                              <span className="text-[11px] text-slate-400">Correo electrónico</span>
+                              <span className="text-[11px] text-slate-400">
+                                Correo electrónico (Google / Gmail)
+                              </span>
                               <input
                                 type="email"
                                 value={editDraft.email}
@@ -1297,6 +1581,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 placeholder="socio@gmail.com"
                                 className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
                               />
+                              {isLikelyNonGoogleEmail(editDraft.email) && (
+                                <p className="text-[11px] text-amber-300 leading-snug">
+                                  Aviso: para iniciar sesión en la App de Socio se usa cuenta de
+                                  Google. Recomendamos cambiarlo a un correo @gmail.com.
+                                </p>
+                              )}
                             </label>
                             <label className="block space-y-1">
                               <span className="text-[11px] text-slate-400">Objetivo / Actividad</span>
@@ -1499,6 +1789,48 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         >
                           + 1 Semana (25 € · 7 Toros)
                         </button>
+                      </div>
+
+                      {/* Pago Adelantado row: allows collecting next month before billingDay even if already al-dia */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-500/8 border border-amber-400/30 px-3 py-2">
+                        <div className="text-[11px] space-y-0.5">
+                          <p className="font-bold text-amber-200">
+                            Pago adelantado ({nextAdvancePeriod.monthLabel})
+                            {activeMemberCoverage?.hasAdvancePayment &&
+                              activeMemberCoverage.latestCoveredMonthLabel && (
+                                <span className="ml-2 text-emerald-300 font-semibold">
+                                  · Ya cubierto hasta {activeMemberCoverage.latestCoveredMonthLabel}
+                                </span>
+                              )}
+                          </p>
+                          <p className="text-slate-400">
+                            Si el socio paga antes de su día de cobro (día {activeDirectoryMember.billingDay ?? 5}), entra en la Caja Z de hoy e imputa al mes siguiente.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busyUserAction}
+                            onClick={() =>
+                              void handleQuickCollectMemberFee('efectivo', nextAdvancePeriod)
+                            }
+                            className="min-h-[34px] px-3 rounded-lg bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/60 text-[11px] font-bold text-amber-100 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Banknote className="w-3.5 h-3.5 text-amber-300" />
+                            Adelantar Metálico ({nextAdvancePeriod.monthLabel})
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyUserAction}
+                            onClick={() =>
+                              void handleQuickCollectMemberFee('tarjeta', nextAdvancePeriod)
+                            }
+                            className="min-h-[34px] px-3 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 text-[11px] font-bold text-sky-100 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <CreditCard className="w-3.5 h-3.5 text-sky-300" />
+                            Adelantar Tarjeta ({nextAdvancePeriod.monthLabel})
+                          </button>
+                        </div>
                       </div>
 
                       {onUpdateMemberReceptionSettings && (

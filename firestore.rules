@@ -1021,6 +1021,7 @@ service cloud.firestore {
             'alias',
             'avatarUrl',
             'memberNumber',
+            'memberCode',
             'tier',
             'goal',
             'feeStatus',
@@ -1039,12 +1040,15 @@ service cloud.firestore {
             'updatedAt'
           ]))
           ||
-          // Tier 2: Member can ONLY edit their own name, alias, goal, and avatarUrl (Reception assigns tier, feeStatus, billingDay & loyaltyPoints)
+          // Tier 2: Member can edit their own personal identity data (name, alias, goal, avatarUrl, memberCode, memberNumber)
+          // Reception/Admin exclusively controls tier, feeStatus, monthlyFee, billingDay, loyaltyPoints & activityPacks
           (isOwner(memberId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'name',
             'alias',
             'goal',
             'avatarUrl',
+            'memberCode',
+            'memberNumber',
             'updatedAt'
           ]))
         );

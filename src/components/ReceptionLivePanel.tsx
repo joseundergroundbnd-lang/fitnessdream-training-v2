@@ -7,13 +7,16 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Hash,
   KeyRound,
   LogIn,
   LogOut,
   Mail,
+  Pencil,
   Plus,
   QrCode,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
@@ -48,9 +51,11 @@ import {
   buildClubOperationalAlerts,
   buildToroActivityPack,
   computeNextMemberNumber,
+  extractNumberFromMemberCode,
   formatMembershipDisplay,
   formatSequentialMemberCode,
   getOnDutyCoachDisplayLabel,
+  isLikelyNonGoogleEmail,
   MEMBERSHIP_PLAN_CATALOG,
   TORO_PACK_CATALOG,
 } from '../utils/direccionLogic';
@@ -111,6 +116,13 @@ interface ReceptionLivePanelProps {
   isRefreshingMembers?: boolean;
   onOpenTurnstileScanner: () => void;
   onNavigateTab: (tab: 'usuarios' | 'estadisticas' | 'fichajes') => void;
+  onEditMemberFromReception?: (memberId: string) => void;
+  onDeleteMember?: (memberId: string) => Promise<void>;
+  onRenumberMembersCorrelatively?: () => Promise<{
+    updatedCount: number;
+    nextMemberNumber: number;
+    savedToCloud: boolean;
+  }>;
 }
 
 export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
@@ -135,6 +147,9 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   isRefreshingMembers = false,
   onOpenTurnstileScanner,
   onNavigateTab,
+  onEditMemberFromReception,
+  onDeleteMember,
+  onRenumberMembersCorrelatively,
 }) => {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -186,15 +201,47 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   const [savingStaff, setSavingStaff] = useState(false);
   const [staffNotice, setStaffNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
-  const displayedMembers = isLiveAdmin && liveMembers.length > 0 ? liveMembers : localDemoMembers;
+  const [quickMemberSearch, setQuickMemberSearch] = useState('');
+  const [confirmQuickDeleteId, setConfirmQuickDeleteId] = useState<string | null>(null);
+  const [deletingQuickId, setDeletingQuickId] = useState<string | null>(null);
+  const [renumberingQuick, setRenumberingQuick] = useState(false);
+  const [quickListNotice, setQuickListNotice] = useState<{
+    tone: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  const displayedMembers = useMemo(() => {
+    const base = isLiveAdmin && liveMembers.length > 0 ? liveMembers : localDemoMembers;
+    return [...base].sort((a, b) => {
+      const aNum =
+        typeof a.memberNumber === 'number' && a.memberNumber >= 1
+          ? a.memberNumber
+          : (extractNumberFromMemberCode(a.memberCode) ?? Number.MAX_SAFE_INTEGER);
+      const bNum =
+        typeof b.memberNumber === 'number' && b.memberNumber >= 1
+          ? b.memberNumber
+          : (extractNumberFromMemberCode(b.memberCode) ?? Number.MAX_SAFE_INTEGER);
+      if (aNum !== bNum) return aNum - bNum;
+      return a.name.localeCompare(b.name, 'es');
+    });
+  }, [isLiveAdmin, liveMembers, localDemoMembers]);
+
+  const filteredQuickMembers = useMemo(() => {
+    const q = quickMemberSearch.trim().toLowerCase();
+    if (!q) return displayedMembers;
+    return displayedMembers.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        (m.alias ?? '').toLowerCase().includes(q) ||
+        (m.email ?? '').toLowerCase().includes(q) ||
+        m.memberCode.toLowerCase().includes(q) ||
+        String(m.memberNumber ?? '').includes(q)
+    );
+  }, [displayedMembers, quickMemberSearch]);
 
   const nextMemberNumber = useMemo(
-    () =>
-      computeNextMemberNumber(
-        [...liveMembers, ...localDemoMembers],
-        clubOperationsConfig.nextMemberNumber
-      ),
-    [clubOperationsConfig.nextMemberNumber, liveMembers, localDemoMembers]
+    () => computeNextMemberNumber(displayedMembers, clubOperationsConfig.nextMemberNumber),
+    [clubOperationsConfig.nextMemberNumber, displayedMembers]
   );
 
   const nextMemberCode = useMemo(
@@ -745,7 +792,9 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                 />
               </label>
               <label className="block space-y-1 sm:col-span-2">
-                <span className="text-xs font-semibold text-slate-300">Correo electrónico</span>
+                <span className="text-xs font-semibold text-slate-300">
+                  Correo electrónico (cuenta de Google / Gmail recomendada)
+                </span>
                 <input
                   type="email"
                   value={email}
@@ -753,6 +802,14 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                   placeholder="Ej. carlos.mendoza@gmail.com"
                   className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                 />
+                {isLikelyNonGoogleEmail(email) && (
+                  <p className="rounded-lg bg-amber-950/55 border border-amber-400/50 px-3 py-2 text-[11px] text-amber-200 leading-snug">
+                    Aviso: el acceso a la App de Socio usa inicio con Google. Los correos{' '}
+                    <strong>@hotmail / @outlook / @yahoo</strong> no funcionan salvo que estén
+                    vinculados a una cuenta de Google; usa preferiblemente un{' '}
+                    <strong>@gmail.com</strong>.
+                  </p>
+                )}
               </label>
             </div>
 
@@ -983,6 +1040,195 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
               </div>
             )}
           </form>
+
+          {/* Quick Member Directory inside Recepción y Altas: Edit / Delete / Correlative #1 */}
+          {(onEditMemberFromReception || onDeleteMember) && (
+            <div className="rounded-2xl bg-[#0D121B] border border-amber-400/25 p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                    <UserCheck className="w-5 h-5 text-amber-300" />
+                    Socios Registrados ({displayedMembers.length}) · Editar o Eliminar
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Números correlativos desde el #1 (José Martínez Cervera = FD-0001). Corrige o
+                    borra un socio aquí para darle de alta de nuevo.
+                  </p>
+                </div>
+
+                {onRenumberMembersCorrelatively && (
+                  <button
+                    type="button"
+                    disabled={renumberingQuick}
+                    onClick={async () => {
+                      setRenumberingQuick(true);
+                      setQuickListNotice(null);
+                      try {
+                        const res = await onRenumberMembersCorrelatively();
+                        setQuickListNotice({
+                          tone: 'ok',
+                          text: `Numeración correlativa aplicada (#1 José Martínez Cervera = FD-0001). Próxima alta: ${formatSequentialMemberCode(res.nextMemberNumber)}.`,
+                        });
+                      } catch (err) {
+                        setQuickListNotice({
+                          tone: 'err',
+                          text:
+                            err instanceof Error
+                              ? err.message
+                              : 'No se pudo renumerar la lista.',
+                        });
+                      } finally {
+                        setRenumberingQuick(false);
+                      }
+                    }}
+                    className="min-h-[36px] px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-xs font-bold text-amber-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Hash className="w-3.5 h-3.5" />
+                    {renumberingQuick ? 'Ordenando...' : 'Ordenar #1, #2, #3…'}
+                  </button>
+                )}
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={quickMemberSearch}
+                  onChange={(e) => setQuickMemberSearch(e.target.value)}
+                  placeholder="Buscar socio por nombre, correo o número (ej. 1, FD-0001)..."
+                  className="w-full min-h-[40px] pl-9 pr-3 rounded-xl bg-[#06080D] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              {quickListNotice && (
+                <div
+                  role={quickListNotice.tone === 'err' ? 'alert' : 'status'}
+                  className={`rounded-xl px-3.5 py-2.5 border text-xs font-semibold flex items-center justify-between gap-2 ${
+                    quickListNotice.tone === 'err'
+                      ? 'bg-rose-950/55 border-rose-500/45 text-rose-100'
+                      : 'bg-emerald-950/50 border-emerald-500/45 text-emerald-100'
+                  }`}
+                >
+                  <span>{quickListNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setQuickListNotice(null)}
+                    aria-label="Cerrar aviso"
+                    className="opacity-70 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <div className="divide-y divide-white/8 border-t border-white/8 max-h-80 overflow-y-auto">
+                {filteredQuickMembers.map((m) => {
+                  const num =
+                    typeof m.memberNumber === 'number' && m.memberNumber >= 1
+                      ? m.memberNumber
+                      : extractNumberFromMemberCode(m.memberCode);
+                  const confirming = confirmQuickDeleteId === m.id;
+                  const busy = deletingQuickId === m.id;
+                  return (
+                    <div
+                      key={m.id}
+                      className="py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="min-w-[34px] h-[28px] px-1.5 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-200 font-mono font-black text-xs flex items-center justify-center shrink-0">
+                          #{num ?? '—'}
+                        </span>
+                        <MemberAvatar
+                          name={m.name}
+                          avatarUrl={m.avatarUrl}
+                          size="xs"
+                          accent={m.feeStatus === 'pendiente' ? 'gold' : 'emerald'}
+                        />
+                        <div className="min-w-0">
+                          <p className="font-bold text-white truncate">
+                            {m.name}{' '}
+                            <span className="font-mono text-[11px] font-normal text-amber-300">
+                              · {m.memberCode}
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-slate-400 truncate">
+                            {m.email || formatMembershipDisplay(m.tier, m.monthlyFee).planLabel}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {confirming ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                if (!onDeleteMember) return;
+                                setDeletingQuickId(m.id);
+                                setQuickListNotice(null);
+                                try {
+                                  await onDeleteMember(m.id);
+                                  setConfirmQuickDeleteId(null);
+                                  setQuickListNotice({
+                                    tone: 'ok',
+                                    text: `Socio «${m.name}» eliminado. Ya puedes registrarlo de nuevo arriba en el formulario de Alta.`,
+                                  });
+                                } catch (err) {
+                                  setQuickListNotice({
+                                    tone: 'err',
+                                    text:
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'No se pudo eliminar el socio.',
+                                  });
+                                } finally {
+                                  setDeletingQuickId(null);
+                                }
+                              }}
+                              className="min-h-[32px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                            >
+                              {busy ? 'Borrando...' : 'Confirmar borrar'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmQuickDeleteId(null)}
+                              className="min-h-[32px] px-2.5 rounded-lg bg-white/10 text-[11px] text-slate-200 cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {onEditMemberFromReception && (
+                              <button
+                                type="button"
+                                onClick={() => onEditMemberFromReception(m.id)}
+                                className="min-h-[32px] px-2.5 rounded-lg bg-[#131B28] hover:border-amber-400 border border-white/15 text-[11px] font-semibold text-white inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3 text-amber-300" />
+                                Editar
+                              </button>
+                            )}
+                            {onDeleteMember && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmQuickDeleteId(m.id)}
+                                className="min-h-[32px] px-2.5 rounded-lg bg-rose-950/35 hover:bg-rose-600/35 border border-rose-500/40 text-[11px] font-semibold text-rose-200 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                Eliminar
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Live Turnstile Access Log Feed */}
           <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-4">
