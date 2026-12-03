@@ -32,6 +32,7 @@ import type {
   ClubOperationsConfig,
   DailyCashClosure,
   FeeStatus,
+  MemberInvoice,
   MembershipTier,
   MemberSuggestion,
   OnDutyCoachId,
@@ -161,8 +162,10 @@ export interface LiveWorkoutLogDoc {
   title: string;
   dateIso: string;
   dayLabel: string;
+  timeLabel?: string;
   muscleGroups: import('../types/gym').MuscleGroup[];
   exerciseNames: string[];
+  exerciseSummaries?: string[];
   totalSets: number;
   totalVolumeKg: number;
   durationMin: number;
@@ -2040,8 +2043,11 @@ export async function logLiveWorkoutSession(params: {
   memberId: string;
   memberName: string;
   title: string;
+  dateIso?: string;
+  timeLabel?: string;
   muscleGroups: import('../types/gym').MuscleGroup[];
   exerciseNames: string[];
+  exerciseSummaries?: string[];
   totalSets: number;
   totalVolumeKg: number;
   durationMin: number;
@@ -2049,11 +2055,18 @@ export async function logLiveWorkoutSession(params: {
   const cleanMemberId = sanitizeId(params.memberId);
   const logId = sanitizeId(`wk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
   const now = new Date();
-  const dateIso = now.toISOString().slice(0, 10);
+  const localDateIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+  const dateIso = clampText(params.dateIso || localDateIso, 20, localDateIso);
   const dayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
   const dayLabel = `${dayNames[now.getDay()]} ${String(now.getDate()).padStart(2, '0')}/${String(
     now.getMonth() + 1
   ).padStart(2, '0')}`;
+  const fallbackTimeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
+    now.getMinutes()
+  ).padStart(2, '0')}`;
+  const timeLabel = clampText(params.timeLabel || fallbackTimeLabel, 12, fallbackTimeLabel);
 
   const uniqueMuscles = Array.from(new Set(params.muscleGroups)).slice(0, 10);
   if (uniqueMuscles.length === 0) {
@@ -2063,23 +2076,34 @@ export async function logLiveWorkoutSession(params: {
     .map((n) => clampText(n, 100))
     .filter(Boolean)
     .slice(0, 20);
+  const cleanSummaries = (params.exerciseSummaries ?? [])
+    .map((s) => clampText(s, 180))
+    .filter(Boolean)
+    .slice(0, 20);
+
+  const payload: Record<string, unknown> = {
+    logId,
+    memberId: cleanMemberId,
+    memberName: clampText(params.memberName, 100, 'Socio'),
+    title: clampText(params.title, 120, 'Sesión en Sala'),
+    dateIso,
+    dayLabel,
+    timeLabel,
+    muscleGroups: uniqueMuscles,
+    exerciseNames: cleanExercises,
+    totalSets: Math.min(200, Math.max(0, Math.round(params.totalSets || 0))),
+    totalVolumeKg: Math.min(500000, Math.max(0, Math.round(params.totalVolumeKg || 0))),
+    durationMin: Math.min(360, Math.max(1, Math.round(params.durationMin || 45))),
+    createdAt: serverTimestamp(),
+  };
+
+  if (cleanSummaries.length > 0) {
+    payload.exerciseSummaries = cleanSummaries;
+  }
 
   try {
     await withCloudWriteTimeout(
-      setDoc(doc(db, 'workoutLogs', logId), {
-        logId,
-        memberId: cleanMemberId,
-        memberName: clampText(params.memberName, 100, 'Socio'),
-        title: clampText(params.title, 120, 'Sesión en Sala'),
-        dateIso,
-        dayLabel,
-        muscleGroups: uniqueMuscles,
-        exerciseNames: cleanExercises,
-        totalSets: Math.min(200, Math.max(0, Math.round(params.totalSets || 0))),
-        totalVolumeKg: Math.min(500000, Math.max(0, Math.round(params.totalVolumeKg || 0))),
-        durationMin: Math.min(360, Math.max(1, Math.round(params.durationMin || 45))),
-        createdAt: serverTimestamp(),
-      }),
+      setDoc(doc(db, 'workoutLogs', logId), payload),
       'guardar el entrenamiento completado',
       6000
     );
@@ -2112,10 +2136,14 @@ export function subscribeLiveWorkoutLogs(
             title: String(d.title ?? 'Sesión en sala'),
             dateIso: String(d.dateIso ?? ''),
             dayLabel: String(d.dayLabel ?? 'Reciente'),
+            timeLabel: typeof d.timeLabel === 'string' && d.timeLabel ? d.timeLabel : undefined,
             muscleGroups: Array.isArray(d.muscleGroups)
               ? (d.muscleGroups.map(String) as import('../types/gym').MuscleGroup[])
               : [],
             exerciseNames: Array.isArray(d.exerciseNames) ? d.exerciseNames.map(String) : [],
+            exerciseSummaries: Array.isArray(d.exerciseSummaries)
+              ? d.exerciseSummaries.map(String)
+              : undefined,
             totalSets: Number(d.totalSets ?? 0),
             totalVolumeKg: Number(d.totalVolumeKg ?? 0),
             durationMin: Number(d.durationMin ?? 45),
@@ -2167,6 +2195,7 @@ function mapClubOperationsConfigDoc(d: DocumentData): ClubOperationsConfig {
       typeof d.cashFloatEur === 'number' && Number.isFinite(d.cashFloatEur)
         ? roundEur(d.cashFloatEur)
         : undefined,
+    issuerCif: typeof d.issuerCif === 'string' ? d.issuerCif : undefined,
     updatedAtLabel: ts.label.slice(0, 5),
   };
 }
@@ -2203,6 +2232,7 @@ export async function saveClubOperationsConfig(params: {
   cashOpeningAtMs?: number;
   cashOpeningByName?: string;
   cashFloatEur?: number;
+  issuerCif?: string;
 }): Promise<void> {
   const ref = doc(db, 'clubConfig', 'operations');
   const payload: Record<string, unknown> = {
@@ -2227,6 +2257,9 @@ export async function saveClubOperationsConfig(params: {
   }
   if (typeof params.cashFloatEur === 'number' && Number.isFinite(params.cashFloatEur) && params.cashFloatEur >= 0) {
     payload.cashFloatEur = Math.min(10000, roundEur(params.cashFloatEur));
+  }
+  if (typeof params.issuerCif === 'string') {
+    payload.issuerCif = clampText(params.issuerCif, 32);
   }
   try {
     await withCloudWriteTimeout(
@@ -3077,6 +3110,166 @@ export async function deletePhotoCaptureSession(sessionId: string): Promise<void
     // Best-effort cleanup
   }
 }
+
+// ---------------------------------------------------------------------------
+// 15. Official Member Invoices (/memberInvoices/{invoiceId})
+// ---------------------------------------------------------------------------
+
+function mapMemberInvoiceDoc(id: string, d: DocumentData): MemberInvoice {
+  return {
+    id,
+    invoiceNumber: String(d.invoiceNumber ?? id),
+    dateIso: String(d.dateIso ?? ''),
+    timeLabel: String(d.timeLabel ?? '00:00'),
+    issuerName: String(d.issuerName ?? 'FitnessDreams Benidorm'),
+    issuerCif: typeof d.issuerCif === 'string' ? d.issuerCif : '',
+    issuerAddress: String(d.issuerAddress ?? 'Benidorm (Alicante)'),
+    issuerEmail: String(d.issuerEmail ?? 'fitnessdream472@gmail.com'),
+    memberId: typeof d.memberId === 'string' && d.memberId ? d.memberId : undefined,
+    memberCode: typeof d.memberCode === 'string' && d.memberCode ? d.memberCode : undefined,
+    memberName: String(d.memberName ?? 'Socio'),
+    memberEmail: typeof d.memberEmail === 'string' && d.memberEmail ? d.memberEmail : undefined,
+    memberNif: typeof d.memberNif === 'string' && d.memberNif ? d.memberNif : undefined,
+    memberAddress:
+      typeof d.memberAddress === 'string' && d.memberAddress ? d.memberAddress : undefined,
+    concept: String(d.concept ?? 'Servicio Gimnasio'),
+    paymentMethod: d.paymentMethod === 'efectivo' ? 'efectivo' : 'tarjeta',
+    taxRatePct: Number(d.taxRatePct ?? 21),
+    subtotalBaseEur: roundEur(Number(d.subtotalBaseEur ?? 0)),
+    taxAmountEur: roundEur(Number(d.taxAmountEur ?? 0)),
+    totalEur: roundEur(Number(d.totalEur ?? 0)),
+    linkedTransactionId:
+      typeof d.linkedTransactionId === 'string' && d.linkedTransactionId
+        ? d.linkedTransactionId
+        : undefined,
+    linkedReceiptNumber:
+      typeof d.linkedReceiptNumber === 'string' && d.linkedReceiptNumber
+        ? d.linkedReceiptNumber
+        : undefined,
+    sentToEmail: typeof d.sentToEmail === 'string' && d.sentToEmail ? d.sentToEmail : undefined,
+    sentToEmailAtIso:
+      typeof d.sentToEmailAtIso === 'string' && d.sentToEmailAtIso
+        ? d.sentToEmailAtIso
+        : undefined,
+    notes: typeof d.notes === 'string' && d.notes ? d.notes : undefined,
+    createdByName: String(d.createdByName ?? 'Dirección FitnessDreams'),
+    createdAtMs: Number(d.createdAtMs ?? Date.now()),
+  };
+}
+
+export function subscribeLiveMemberInvoices(
+  isAdminUser: boolean,
+  uid: string,
+  onData: (invoices: MemberInvoice[]) => void
+): Unsubscribe {
+  const col = collection(db, 'memberInvoices');
+  const q = isAdminUser
+    ? query(col, limit(300))
+    : query(col, where('memberId', '==', sanitizeId(uid)), limit(100));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((snap) => mapMemberInvoiceDoc(snap.id, snap.data()))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list);
+    },
+    (error) => {
+      console.warn('[FitnessDreams] Error suscripción memberInvoices:', error);
+    }
+  );
+}
+
+export async function fetchLiveMemberInvoicesFromServer(
+  isAdminUser: boolean,
+  uid: string
+): Promise<MemberInvoice[]> {
+  const col = collection(db, 'memberInvoices');
+  const q = isAdminUser
+    ? query(col, limit(300))
+    : query(col, where('memberId', '==', sanitizeId(uid)), limit(100));
+  const snapshot = await getDocsFromServer(q);
+  return snapshot.docs
+    .map((snap) => mapMemberInvoiceDoc(snap.id, snap.data()))
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
+export async function saveLiveMemberInvoice(params: {
+  invoice: MemberInvoice;
+  createdByUid: string;
+}): Promise<void> {
+  const { invoice } = params;
+  const invoiceId = sanitizeId(invoice.id);
+  const payload: Record<string, unknown> = {
+    invoiceId,
+    invoiceNumber: clampText(invoice.invoiceNumber, 40, 'FAC-0001'),
+    dateIso: clampText(invoice.dateIso, 16, '2026-01-01'),
+    timeLabel: clampText(invoice.timeLabel, 16, '09:00'),
+    issuerName: clampText(invoice.issuerName, 120, 'FitnessDreams Benidorm'),
+    issuerCif: clampText(invoice.issuerCif ?? '', 32),
+    issuerAddress: clampText(invoice.issuerAddress, 200, 'Benidorm (Alicante)'),
+    issuerEmail: clampText(invoice.issuerEmail, 160, 'fitnessdream472@gmail.com'),
+    memberName: clampText(invoice.memberName, 120, 'Socio'),
+    concept: clampText(invoice.concept, 200, 'Cuota Gimnasio'),
+    paymentMethod: invoice.paymentMethod === 'efectivo' ? 'efectivo' : 'tarjeta',
+    taxRatePct: Math.max(0, Math.min(50, roundEur(invoice.taxRatePct))),
+    subtotalBaseEur: Math.max(0, Math.min(50000, roundEur(invoice.subtotalBaseEur))),
+    taxAmountEur: Math.max(0, Math.min(50000, roundEur(invoice.taxAmountEur))),
+    totalEur: Math.max(0, Math.min(50000, roundEur(invoice.totalEur))),
+    createdByUid: sanitizeId(params.createdByUid),
+    createdByName: clampText(invoice.createdByName, 80, 'Dirección FitnessDreams'),
+    createdAtMs: Math.max(0, Math.round(invoice.createdAtMs || Date.now())),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (invoice.memberId?.trim()) payload.memberId = sanitizeId(invoice.memberId);
+  if (invoice.memberCode?.trim()) payload.memberCode = clampText(invoice.memberCode, 32);
+  if (invoice.memberEmail?.trim()) payload.memberEmail = clampText(invoice.memberEmail, 160);
+  if (invoice.memberNif?.trim()) payload.memberNif = clampText(invoice.memberNif, 32);
+  if (invoice.memberAddress?.trim()) payload.memberAddress = clampText(invoice.memberAddress, 200);
+  if (invoice.linkedTransactionId?.trim()) {
+    payload.linkedTransactionId = sanitizeId(invoice.linkedTransactionId);
+  }
+  if (invoice.linkedReceiptNumber?.trim()) {
+    payload.linkedReceiptNumber = clampText(invoice.linkedReceiptNumber, 40);
+  }
+  if (invoice.sentToEmail?.trim()) payload.sentToEmail = clampText(invoice.sentToEmail, 160);
+  if (invoice.sentToEmailAtIso?.trim()) {
+    payload.sentToEmailAtIso = clampText(invoice.sentToEmailAtIso, 40);
+  }
+  if (invoice.notes?.trim()) payload.notes = clampText(invoice.notes, 300);
+
+  try {
+    await withCloudWriteTimeout(
+      setDoc(doc(db, 'memberInvoices', invoiceId), payload),
+      'guardar la factura en la nube'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `memberInvoices/${invoiceId}`);
+  }
+}
+
+export async function markLiveMemberInvoiceEmailSent(params: {
+  invoiceId: string;
+  recipientEmail: string;
+  sentAtIso: string;
+}): Promise<void> {
+  const cleanId = sanitizeId(params.invoiceId);
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'memberInvoices', cleanId), {
+        sentToEmail: clampText(params.recipientEmail, 160),
+        sentToEmailAtIso: clampText(params.sentAtIso, 40),
+        updatedAt: serverTimestamp(),
+      }),
+      'registrar el envío por email de la factura'
+    );
+  } catch (error) {
+    console.warn('[FitnessDreams] Aviso actualizando envío email de factura:', error);
+  }
+}
+
 
 
 

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { buildAppTutorialVideo } from './src/server/appTutorialsBuilder';
 import { buildCoachTutorialVideo } from './src/server/coachTutorialBuilder';
+import { buildGestionTutorialVideo } from './src/server/gestionTutorialBuilder';
 import { buildSetupTutorialVideo } from './src/server/setupTutorialBuilder';
 import { buildNarratedSpotVideo } from './src/server/spotAudioBuilder';
 import {
@@ -95,11 +96,28 @@ async function startServer() {
     }
   });
 
+  app.post('/api/gestion-video/build', async (req, res) => {
+    try {
+      const forceRegenerate = Boolean(req.body?.forceRegenerate);
+      const result = await buildGestionTutorialVideo(__dirname, forceRegenerate);
+      res.json({ ok: true, ...result });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      res.status(500).json({ ok: false, error: message });
+    }
+  });
+
   app.post('/api/app-tutorials/build', async (req, res) => {
     try {
       const rawKey = req.body?.appKey;
+      if (rawKey === 'gestion') {
+        const forceRegenerate = Boolean(req.body?.forceRegenerate);
+        const result = await buildGestionTutorialVideo(__dirname, forceRegenerate);
+        res.json({ ok: true, ...result });
+        return;
+      }
       if (rawKey !== 'socio' && rawKey !== 'coach' && rawKey !== 'direccion') {
-        res.status(400).json({ ok: false, error: 'appKey inválido (usa socio, coach o direccion).' });
+        res.status(400).json({ ok: false, error: 'appKey inválido (usa socio, coach, direccion o gestion).' });
         return;
       }
       const forceRegenerate = Boolean(req.body?.forceRegenerate);
@@ -115,13 +133,63 @@ async function startServer() {
   app.use('/dossier', express.static(path.join(__dirname, 'public', 'dossier')));
 
   if (process.env.NODE_ENV !== 'production') {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer },
+        ws: hmrDisabled ? false : undefined,
       },
       appType: 'spa',
     });
+
+    if (hmrDisabled) {
+      app.get('/@vite/client', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(`const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url) {
+  return url;
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+      });
+    }
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(__dirname, 'dist');

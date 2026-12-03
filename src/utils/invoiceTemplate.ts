@@ -1,0 +1,503 @@
+import type { AccountingTransaction, MemberInvoice } from '../types/gym';
+import { formatEur } from './accountingLogic';
+
+export const DEFAULT_ISSUER_NAME = 'FitnessDreams Benidorm';
+export const DEFAULT_ISSUER_ADDRESS = 'Av. de Beniardà, Benidorm (Alicante), España';
+export const DEFAULT_ISSUER_EMAIL = 'fitnessdream472@gmail.com';
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatDateEs(dateIso: string): string {
+  const parts = dateIso.split('-');
+  if (parts.length !== 3) return dateIso;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+/**
+ * Generates a clean, official Spanish A4 HTML invoice ready to preview, download,
+ * attach to Gmail, or print/save as PDF on any desktop or mobile browser.
+ */
+export function buildInvoiceHtmlDocument(invoice: MemberInvoice): string {
+  const cifDisplay = invoice.issuerCif.trim()
+    ? escapeHtml(invoice.issuerCif.trim())
+    : 'Pendiente de CIF (rellenar por Dirección)';
+  const paymentLabel =
+    invoice.paymentMethod === 'efectivo' ? 'Efectivo (Metálico)' : 'Tarjeta bancaria / TPV';
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Factura ${escapeHtml(invoice.invoiceNumber)} · ${escapeHtml(invoice.issuerName)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 18px;
+      background: #f1f5f9;
+      color: #0f172a;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .sheet {
+      max-width: 780px;
+      margin: 0 auto;
+      background: #ffffff;
+      border-radius: 16px;
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 18px 45px rgba(15, 23, 42, 0.08);
+      overflow: hidden;
+    }
+    .header {
+      background: linear-gradient(135deg, #070b14 0%, #111827 100%);
+      color: #ffffff;
+      padding: 28px 32px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 20px;
+      flex-wrap: wrap;
+      border-bottom: 4px solid #f59e0b;
+    }
+    .brand-tag {
+      font-size: 11px;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: #fbbf24;
+      font-weight: 700;
+      margin: 0 0 6px;
+    }
+    .brand-title {
+      font-size: 24px;
+      font-weight: 800;
+      margin: 0 0 8px;
+      letter-spacing: -0.02em;
+    }
+    .issuer-meta {
+      font-size: 12.5px;
+      color: #cbd5e1;
+      line-height: 1.55;
+      margin: 0;
+    }
+    .invoice-badge {
+      text-align: right;
+      min-width: 210px;
+    }
+    .invoice-badge .label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+      color: #fbbf24;
+      font-weight: 700;
+    }
+    .invoice-badge .number {
+      font-size: 22px;
+      font-weight: 800;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      margin: 4px 0 8px;
+    }
+    .invoice-badge .date {
+      font-size: 12.5px;
+      color: #cbd5e1;
+    }
+    .body {
+      padding: 28px 32px 32px;
+    }
+    .parties {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: #64748b;
+    }
+    .card .name {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+      margin: 0 0 6px;
+    }
+    .card p {
+      margin: 2px 0;
+      font-size: 12.5px;
+      color: #334155;
+      line-height: 1.45;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 22px;
+    }
+    thead th {
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      text-align: left;
+      padding: 11px 14px;
+    }
+    thead th.num, tbody td.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    tbody td {
+      padding: 14px;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13.5px;
+      color: #0f172a;
+      vertical-align: top;
+    }
+    .subtext {
+      display: block;
+      font-size: 11.5px;
+      color: #64748b;
+      margin-top: 4px;
+    }
+    .totals-wrap {
+      display: flex;
+      justify-content: flex-end;
+      margin-bottom: 24px;
+    }
+    .totals {
+      width: 100%;
+      max-width: 310px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 14px 18px;
+    }
+    .totals-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      color: #334155;
+      padding: 5px 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .totals-row.grand {
+      border-top: 2px solid #0f172a;
+      margin-top: 8px;
+      padding-top: 10px;
+      font-size: 17px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      font-size: 12px;
+      color: #92400e;
+      margin-bottom: 18px;
+    }
+    .footer {
+      border-top: 1px solid #e2e8f0;
+      padding-top: 14px;
+      font-size: 11.5px;
+      color: #64748b;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .print-bar {
+      max-width: 780px;
+      margin: 0 auto 14px;
+      display: flex;
+      justify-content: flex-end;
+    }
+    .print-btn {
+      background: #0f172a;
+      color: #fbbf24;
+      border: none;
+      border-radius: 10px;
+      padding: 10px 18px;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .sheet { box-shadow: none; border: none; border-radius: 0; }
+      .print-bar { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="print-bar">
+    <button class="print-btn" onclick="window.print()">Imprimir / Guardar en PDF</button>
+  </div>
+  <main class="sheet">
+    <header class="header">
+      <div>
+        <p class="brand-tag">Factura Oficial · Gimnasio</p>
+        <h1 class="brand-title">${escapeHtml(invoice.issuerName)}</h1>
+        <p class="issuer-meta">
+          CIF / NIF: <strong>${cifDisplay}</strong><br />
+          ${escapeHtml(invoice.issuerAddress)}<br />
+          ${escapeHtml(invoice.issuerEmail)}
+        </p>
+      </div>
+      <div class="invoice-badge">
+        <div class="label">Factura Nº</div>
+        <div class="number">${escapeHtml(invoice.invoiceNumber)}</div>
+        <div class="date">Fecha emisión: <strong>${escapeHtml(formatDateEs(invoice.dateIso))}</strong> (${escapeHtml(invoice.timeLabel)})</div>
+        ${
+          invoice.linkedReceiptNumber
+            ? `<div class="date">Ref. Ticket TPV: ${escapeHtml(invoice.linkedReceiptNumber)}</div>`
+            : ''
+        }
+      </div>
+    </header>
+
+    <section class="body">
+      <div class="parties">
+        <div class="card">
+          <h3>Datos del Emisor</h3>
+          <p class="name">${escapeHtml(invoice.issuerName)}</p>
+          <p><strong>CIF/NIF:</strong> ${cifDisplay}</p>
+          <p>${escapeHtml(invoice.issuerAddress)}</p>
+          <p>${escapeHtml(invoice.issuerEmail)}</p>
+        </div>
+        <div class="card">
+          <h3>Datos del Cliente / Socio</h3>
+          <p class="name">${escapeHtml(invoice.memberName)}</p>
+          ${invoice.memberCode ? `<p><strong>Nº Socio:</strong> ${escapeHtml(invoice.memberCode)}</p>` : ''}
+          ${invoice.memberNif?.trim() ? `<p><strong>DNI / NIF:</strong> ${escapeHtml(invoice.memberNif.trim())}</p>` : ''}
+          ${invoice.memberAddress?.trim() ? `<p><strong>Dirección:</strong> ${escapeHtml(invoice.memberAddress.trim())}</p>` : ''}
+          ${invoice.memberEmail?.trim() ? `<p><strong>Email:</strong> ${escapeHtml(invoice.memberEmail.trim())}</p>` : ''}
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Concepto / Servicio</th>
+            <th class="num">Base Imponible</th>
+            <th class="num">IVA (${invoice.taxRatePct}%)</th>
+            <th class="num">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>
+              <strong>${escapeHtml(invoice.concept)}</strong>
+              ${
+                invoice.notes?.trim()
+                  ? `<span class="subtext">${escapeHtml(invoice.notes.trim())}</span>`
+                  : ''
+              }
+            </td>
+            <td class="num">${escapeHtml(formatEur(invoice.subtotalBaseEur))}</td>
+            <td class="num">${escapeHtml(formatEur(invoice.taxAmountEur))}</td>
+            <td class="num"><strong>${escapeHtml(formatEur(invoice.totalEur))}</strong></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="totals-wrap">
+        <div class="totals">
+          <div class="totals-row">
+            <span>Base Imponible</span>
+            <span>${escapeHtml(formatEur(invoice.subtotalBaseEur))}</span>
+          </div>
+          <div class="totals-row">
+            <span>IVA (${invoice.taxRatePct}%)</span>
+            <span>${escapeHtml(formatEur(invoice.taxAmountEur))}</span>
+          </div>
+          <div class="totals-row grand">
+            <span>TOTAL FACTURA</span>
+            <span>${escapeHtml(formatEur(invoice.totalEur))}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="meta-strip">
+        <span><strong>Estado:</strong> PAGADA</span>
+        <span><strong>Forma de pago:</strong> ${escapeHtml(paymentLabel)}</span>
+        <span><strong>Emitida por:</strong> ${escapeHtml(invoice.createdByName)}</span>
+      </div>
+
+      <footer class="footer">
+        <span>${escapeHtml(invoice.issuerName)} · Documento de facturación oficial.</span>
+        <span>Conserva esta factura para tu contabilidad o empresa.</span>
+      </footer>
+    </section>
+  </main>
+</body>
+</html>`;
+}
+
+/**
+ * Generates a clean downloadable purchase receipt ticket for any member payment.
+ */
+export function buildReceiptTicketHtmlDocument(tx: AccountingTransaction): string {
+  const paymentLabel =
+    tx.paymentMethod === 'efectivo' ? 'Metálico (Efectivo)' : 'Tarjeta bancaria / TPV';
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ticket ${escapeHtml(tx.receiptNumber)} · ${escapeHtml(DEFAULT_ISSUER_NAME)}</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 28px 16px;
+      background: #0b1120;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #0f172a;
+    }
+    .ticket {
+      max-width: 390px;
+      margin: 0 auto;
+      background: #ffffff;
+      border-radius: 14px;
+      padding: 24px 22px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    }
+    .center { text-align: center; }
+    h1 { margin: 0 0 4px; font-size: 18px; letter-spacing: 0.04em; }
+    .sub { font-size: 11px; color: #64748b; margin: 0 0 14px; }
+    .divider { border-top: 1px dashed #94a3b8; margin: 12px 0; }
+    .row { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; margin: 6px 0; }
+    .row strong { text-align: right; }
+    .total { font-size: 18px; font-weight: 800; margin-top: 10px; }
+    .badge {
+      display: inline-block;
+      margin-top: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: ${tx.status === 'anulada' ? '#fee2e2' : '#dcfce7'};
+      color: ${tx.status === 'anulada' ? '#991b1b' : '#166534'};
+    }
+    .print-btn {
+      display: block;
+      width: 100%;
+      margin-top: 18px;
+      padding: 10px;
+      border: none;
+      border-radius: 10px;
+      background: #0f172a;
+      color: #fbbf24;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .ticket { box-shadow: none; }
+      .print-btn { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <article class="ticket">
+    <div class="center">
+      <h1>FITNESSDREAMS BENIDORM</h1>
+      <p class="sub">TICKET DE COMPRA OFICIAL<br />${escapeHtml(DEFAULT_ISSUER_ADDRESS)}</p>
+    </div>
+    <div class="divider"></div>
+    <div class="row"><span>Ticket Nº</span><strong>${escapeHtml(tx.receiptNumber)}</strong></div>
+    <div class="row"><span>Fecha</span><strong>${escapeHtml(formatDateEs(tx.dateIso))} · ${escapeHtml(tx.timeLabel)}</strong></div>
+    <div class="row"><span>Socio</span><strong>${escapeHtml(tx.memberName)}</strong></div>
+    ${tx.memberCode ? `<div class="row"><span>Nº Socio</span><strong>${escapeHtml(tx.memberCode)}</strong></div>` : ''}
+    <div class="divider"></div>
+    <div class="row"><span>Concepto</span><strong>${escapeHtml(tx.concept)}</strong></div>
+    ${
+      tx.discountPct > 0
+        ? `<div class="row"><span>Tarifa base</span><strong>${escapeHtml(formatEur(tx.baseAmountEur))}</strong></div>
+           <div class="row"><span>Descuento</span><strong>-${tx.discountPct}%</strong></div>`
+        : ''
+    }
+    <div class="row"><span>Pago</span><strong>${escapeHtml(paymentLabel)}</strong></div>
+    <div class="divider"></div>
+    <div class="row total"><span>TOTAL (IVA inc.)</span><strong>${escapeHtml(formatEur(tx.finalAmountEur))}</strong></div>
+    ${tx.notes?.trim() ? `<p class="sub" style="margin-top:10px;">Nota: ${escapeHtml(tx.notes.trim())}</p>` : ''}
+    <div class="center">
+      <span class="badge">${tx.status === 'anulada' ? 'TICKET ANULADO' : 'PAGO CONFIRMADO'}</span>
+      <p class="sub" style="margin-top:10px;">Atendido por: ${escapeHtml(tx.recordedByName)}</p>
+    </div>
+    <button class="print-btn" onclick="window.print()">Imprimir / Guardar PDF</button>
+  </article>
+</body>
+</html>`;
+}
+
+export function downloadHtmlFile(filename: string, html: string): void {
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+export function downloadInvoiceDocument(invoice: MemberInvoice): void {
+  const safeNum = invoice.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
+  downloadHtmlFile(`Factura-${safeNum}-FitnessDreams.html`, buildInvoiceHtmlDocument(invoice));
+}
+
+export function downloadReceiptTicketDocument(tx: AccountingTransaction): void {
+  const safeNum = tx.receiptNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
+  downloadHtmlFile(`Ticket-${safeNum}-FitnessDreams.html`, buildReceiptTicketHtmlDocument(tx));
+}
+
+export function printHtmlDocument(html: string): void {
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow?.document;
+  if (!doc || !iframe.contentWindow) {
+    document.body.removeChild(iframe);
+    return;
+  }
+  doc.open();
+  doc.write(html);
+  doc.close();
+  window.setTimeout(() => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } finally {
+      window.setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      }, 1500);
+    }
+  }, 250);
+}

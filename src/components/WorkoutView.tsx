@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Calculator,
+  CalendarCheck,
   Check,
+  CheckCircle2,
   Clock,
   Dumbbell,
   MessageSquare,
@@ -23,6 +25,7 @@ import type {
   ClubOperationsConfig,
   CoachProfile,
   CoachRoutine,
+  CompletedWorkout,
   DirectMessage,
   MemberProfile,
   MuscleGroup,
@@ -45,7 +48,10 @@ import {
   formatPyramidSummary,
   normalizeEquipmentCategory,
 } from '../utils/routineBuilder';
-import { getOnDutyCoachId } from '../utils/memberExperience';
+import {
+  buildExerciseSnapshotsFromActive,
+  getOnDutyCoachId,
+} from '../utils/memberExperience';
 import { getOnDutyCoachDisplayLabel } from '../utils/direccionLogic';
 
 interface WorkoutViewProps {
@@ -58,6 +64,8 @@ interface WorkoutViewProps {
     totalSets: number;
     durationMin: number;
   }) => void;
+  todayCompletedWorkouts?: CompletedWorkout[];
+  onViewTodayInRing?: () => void;
   activeCoach: CoachProfile;
   onSelectCoach: (coachId: string) => void;
   coachRoutines: CoachRoutine[];
@@ -84,6 +92,8 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
   activeExercises,
   onUpdateExercises,
   onFinishWorkout,
+  todayCompletedWorkouts = [],
+  onViewTodayInRing,
   activeCoach,
   onSelectCoach,
   coachRoutines,
@@ -336,20 +346,27 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
   };
 
   const handleFinishSession = () => {
-    if (stats.completedSets === 0) {
-      showToast('Marca al menos una serie completada antes de guardar el entreno en tu Aro.');
+    if (activeExercises.length === 0) {
+      showToast('Añade al menos un ejercicio antes de marcar la rutina como terminada.');
       return;
     }
+    const snap = buildExerciseSnapshotsFromActive(activeExercises);
+    const resolvedTitle =
+      activeWorkoutTitle.trim() ||
+      (snap.muscleGroups.length > 0
+        ? `Entreno ${snap.muscleGroups.slice(0, 2).join(' + ')}`
+        : 'Entrenamiento del día');
+
     onFinishWorkout({
-      title: activeWorkoutTitle,
-      totalVolumeKg: stats.totalVolumeKg,
-      totalSets: stats.completedSets,
-      durationMin: Math.max(25, stats.completedSets * 4 + stats.totalCardioMin),
+      title: resolvedTitle,
+      totalVolumeKg: snap.effectiveVolumeKg,
+      totalSets: snap.effectiveCompletedSets,
+      durationMin: Math.max(25, snap.effectiveCompletedSets * 4 + snap.effectiveCardioMin),
     });
     setRestSecondsLeft(0);
     showToast(
-      `Entreno guardado en tu Aro de Constancia: ${stats.totalVolumeKg.toLocaleString('es-ES')} kg${
-        stats.totalCardioMin > 0 ? ` + ${stats.totalCardioMin} min cardio` : ''
+      `Rutina terminada y pasada al Aro Semanal: ${snap.effectiveVolumeKg.toLocaleString('es-ES')} kg${
+        snap.effectiveCardioMin > 0 ? ` + ${snap.effectiveCardioMin} min cardio` : ''
       }.`
     );
   };
@@ -698,8 +715,17 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
           {/* Active Session Summary Bar */}
           <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1">
-              <p className="text-xs font-semibold text-[#33C1FF]">Sesión en curso</p>
-              <h2 className="text-2xl font-bold text-white">{activeWorkoutTitle}</h2>
+              <p className="text-xs font-semibold text-[#33C1FF]">
+                {activeExercises.length > 0 ? 'Sesión en curso' : 'Rutina de hoy'}
+              </p>
+              <h2 className="text-2xl font-bold text-white">
+                {activeWorkoutTitle.trim() ||
+                  (activeExercises.length > 0
+                    ? 'Entreno libre del día'
+                    : todayCompletedWorkouts.length > 0
+                    ? 'Entrenamiento de hoy terminado'
+                    : 'Sin rutina activa hoy')}
+              </h2>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
                 <span>
                   Series hechas:{' '}
@@ -751,10 +777,15 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
               <button
                 type="button"
                 onClick={handleFinishSession}
-                className="min-h-[44px] px-5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                disabled={activeExercises.length === 0}
+                className={`min-h-[44px] px-5 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap transition-colors ${
+                  activeExercises.length === 0
+                    ? 'bg-[#131B28] text-slate-500 border border-white/10 cursor-not-allowed'
+                    : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] cursor-pointer'
+                }`}
               >
                 <Check className="w-4 h-4" />
-                Finalizar y guardar en Aro
+                Rutina terminada · Guardar en Aro
               </button>
             </div>
           </div>
@@ -856,12 +887,42 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
 
           {/* Active Exercises Cards */}
           {activeExercises.length === 0 ? (
-            <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-8 text-center space-y-2">
-              <p className="text-base font-bold text-white">Añade tu primer ejercicio arriba</p>
-              <p className="text-xs text-slate-400">
-                O cambia a «Con Coach» para cargar una rutina personalizada de Javi o Joel.
-              </p>
-            </div>
+            todayCompletedWorkouts.length > 0 ? (
+              <div className="rounded-2xl bg-emerald-950/20 border border-emerald-500/35 p-6 sm:p-8 text-center space-y-4">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-6 h-6 text-emerald-400" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-lg font-bold text-white">
+                    ¡Rutina de hoy terminada y pasada al Aro Semanal!
+                  </p>
+                  <p className="text-xs text-slate-300 max-w-md mx-auto">
+                    «{todayCompletedWorkouts[0].title}» ({todayCompletedWorkouts[0].totalSets} series
+                    · {todayCompletedWorkouts[0].totalVolumeKg.toLocaleString('es-ES')} kg) ya está
+                    guardada en el día de hoy de tu Aro Semanal.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  {onViewTodayInRing && (
+                    <button
+                      type="button"
+                      onClick={onViewTodayInRing}
+                      className="min-h-[44px] px-5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <CalendarCheck className="w-4 h-4" />
+                      Ver mi rutina en el Aro Semanal
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-8 text-center space-y-2">
+                <p className="text-base font-bold text-white">Añade tu primer ejercicio arriba</p>
+                <p className="text-xs text-slate-400">
+                  O cambia a «Con Coach» para cargar una rutina personalizada de Javi o Joel.
+                </p>
+              </div>
+            )
           ) : (
             <div className="space-y-4">
               {activeExercises.map((ex) => {

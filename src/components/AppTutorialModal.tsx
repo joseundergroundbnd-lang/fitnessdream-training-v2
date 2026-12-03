@@ -49,6 +49,9 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
 
   const asset = getAppTutorialAsset(appKey);
   const isGold = asset.accentColor === 'gold';
+  const showPdfTab = asset.hasPdf !== false;
+  const isWidescreen = asset.videoAspect === '16:9';
+  const effectiveTab: TutorialModalTab = showPdfTab ? activeTab : 'video';
 
   const borderAccent = isGold ? 'border-amber-400/50' : 'border-[#00A8FF]/50';
   const textAccent = isGold ? 'text-amber-300' : 'text-[#33C1FF]';
@@ -138,31 +141,33 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === 'video'}
+              aria-selected={effectiveTab === 'video'}
               onClick={() => setActiveTab('video')}
               className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                activeTab === 'video' ? primaryBtn : 'text-slate-300 hover:text-white'
+                effectiveTab === 'video' ? primaryBtn : 'text-slate-300 hover:text-white'
               }`}
             >
               <PlayCircle className="w-4 h-4 shrink-0" />
               <span>Vídeo Tutorial (Voz {asset.voiceName})</span>
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'pdf'}
-              onClick={() => setActiveTab('pdf')}
-              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                activeTab === 'pdf' ? primaryBtn : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <FileText className="w-4 h-4 shrink-0" />
-              <span>Guía Completa PDF ({asset.pdfPageCount} págs.)</span>
-            </button>
+            {showPdfTab && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === 'pdf'}
+                onClick={() => setActiveTab('pdf')}
+                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  effectiveTab === 'pdf' ? primaryBtn : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <FileText className="w-4 h-4 shrink-0" />
+                <span>Guía Completa PDF ({asset.pdfPageCount} págs.)</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
-            {activeTab === 'video' ? (
+            {effectiveTab === 'video' ? (
               <button
                 type="button"
                 onClick={() => void handleDownload(asset.videoUrl, asset.videoFilename)}
@@ -203,12 +208,20 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-          {activeTab === 'video' ? (
+          {effectiveTab === 'video' ? (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              {/* Vertical Mobile Video Player */}
-              <div className="lg:col-span-5 flex flex-col items-center">
+              {/* Video Player (9:16 vertical or 16:9 widescreen desktop HD) */}
+              <div
+                className={
+                  isWidescreen
+                    ? 'lg:col-span-7 flex flex-col items-center'
+                    : 'lg:col-span-5 flex flex-col items-center'
+                }
+              >
                 <div
-                  className={`w-full max-w-[320px] rounded-2xl overflow-hidden border ${borderAccent} bg-[#06080D] shadow-xl`}
+                  className={`w-full ${
+                    isWidescreen ? 'max-w-full' : 'max-w-[320px]'
+                  } rounded-2xl overflow-hidden border ${borderAccent} bg-[#06080D] shadow-xl`}
                 >
                   <video
                     key={asset.videoUrl}
@@ -217,7 +230,9 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
                     controls
                     playsInline
                     preload="metadata"
-                    className="w-full aspect-[9/16] bg-[#06080D] object-contain"
+                    className={`w-full ${
+                      isWidescreen ? 'aspect-video' : 'aspect-[9/16]'
+                    } bg-[#06080D] object-contain`}
                   >
                     Tu navegador no admite la reproducción de vídeo WebM.
                   </video>
@@ -225,14 +240,16 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
                 <p className="mt-2.5 text-[11px] text-slate-400 flex items-center gap-1.5 text-center">
                   <Volume2 className={`w-3.5 h-3.5 shrink-0 ${textAccent}`} />
                   <span>
-                    Formato móvil HD con locución profesional en español (
+                    {isWidescreen
+                      ? 'Formato escritorio HD 16:9 con locución en español de España ('
+                      : 'Formato móvil HD con locución profesional en español ('}
                     <strong className={textAccent}>Voz {asset.voiceName}</strong>). Sube el volumen.
                   </span>
                 </p>
               </div>
 
-              {/* 5-Step Real Example Breakdown */}
-              <div className="lg:col-span-7 space-y-3">
+              {/* Step-by-Step Breakdown */}
+              <div className={isWidescreen ? 'lg:col-span-5 space-y-3' : 'lg:col-span-7 space-y-3'}>
                 <div className="rounded-xl bg-[#070B11] border border-white/10 p-3.5">
                   <p className={`text-[11px] font-bold uppercase tracking-wider ${textAccent}`}>
                     Recorrido Completo Desde Cero · Qué Verás en el Vídeo

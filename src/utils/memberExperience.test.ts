@@ -1,18 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildExerciseSnapshotsFromActive,
+  buildWeeklyRingSchedule,
   computeConstancyPeriodStats,
   computeGymBroExerciseLeaderboard,
   consumeActivityPackToken,
   encodeGymBroQrPayload,
+  formatLocalDateIso,
+  getCurrentWeekDateSlots,
+  getMondayBasedDayIndex,
   getOnDutyCoachId,
   isNewDumbbellChallengeLeader,
   isNewStrengthLiftLeader,
+  mergeMemberWorkoutsWithCloudLogs,
   parseGymBroQrPayload,
   redeemLoyaltyPoints,
   refundActivityPackToken,
 } from './memberExperience.ts';
-import type { ActivityPack, ChallengeAttempt, PeerWorkoutChallenge, StrengthLiftAttempt } from '../types/gym.ts';
+import type {
+  ActiveExercise,
+  ActivityPack,
+  ChallengeAttempt,
+  CompletedWorkout,
+  PeerWorkoutChallenge,
+  StrengthLiftAttempt,
+} from '../types/gym.ts';
 
 test('computeConstancyPeriodStats calculates semanal, mensual, and anual percentages accurately', () => {
   const profile = {
@@ -165,3 +178,107 @@ test('isNewDumbbellChallengeLeader and isNewStrengthLiftLeader detect new #1 rec
     false
   );
 });
+
+test('getMondayBasedDayIndex and getCurrentWeekDateSlots map Monday=0 through Sunday=6', () => {
+  // Wednesday Dec 2, 2026
+  const wed = new Date(2026, 11, 2, 18, 0);
+  assert.equal(getMondayBasedDayIndex(wed), 2);
+  assert.equal(formatLocalDateIso(wed), '2026-12-02');
+
+  // Sunday Dec 6, 2026
+  const sun = new Date(2026, 11, 6, 10, 0);
+  assert.equal(getMondayBasedDayIndex(sun), 6);
+
+  const slots = getCurrentWeekDateSlots(wed);
+  assert.equal(slots.length, 7);
+  assert.equal(slots[0].shortLabel, 'L');
+  assert.equal(slots[0].dateIso, '2026-11-30');
+  assert.equal(slots[2].isToday, true);
+  assert.equal(slots[2].fullLabel, 'Miércoles');
+  assert.equal(slots[6].dateIso, '2026-12-06');
+});
+
+test('buildExerciseSnapshotsFromActive captures marked sets or falls back to all active sets', () => {
+  const active: ActiveExercise[] = [
+    {
+      id: 'ex-1',
+      machineCode: 'TJ-01',
+      machineName: 'Press Pecho Telju',
+      category: 'Máquinas Telju',
+      trackingMode: 'strength',
+      muscleGroup: 'Pecho',
+      restSeconds: 90,
+      sets: [
+        { id: 's1', weightKg: 60, reps: 10, rir: 2, completed: false },
+        { id: 's2', weightKg: 65, reps: 8, rir: 1, completed: false },
+      ],
+    },
+  ];
+
+  // None ticked -> includes all sets so 1-tap finish works smoothly
+  const fallback = buildExerciseSnapshotsFromActive(active);
+  assert.equal(fallback.snapshots.length, 1);
+  assert.equal(fallback.effectiveCompletedSets, 2);
+  assert.equal(fallback.effectiveVolumeKg, 60 * 10 + 65 * 8);
+  assert.equal(fallback.muscleGroups[0], 'Pecho');
+
+  // Tick only first set -> includes only completed set
+  active[0].sets[0].completed = true;
+  const ticked = buildExerciseSnapshotsFromActive(active);
+  assert.equal(ticked.effectiveCompletedSets, 1);
+  assert.equal(ticked.effectiveVolumeKg, 600);
+});
+
+test('mergeMemberWorkoutsWithCloudLogs deduplicates and buildWeeklyRingSchedule attaches workouts to exact day', () => {
+  const wed = new Date(2026, 11, 2, 19, 30);
+  const local: CompletedWorkout[] = [
+    {
+      id: 'cw-1',
+      title: 'Pecho y Tríceps',
+      dateLabel: 'Miércoles 02/12',
+      dateIso: '2026-12-02',
+      totalVolumeKg: 4200,
+      totalSets: 12,
+      durationMin: 48,
+    },
+  ];
+  const cloud = [
+    {
+      id: 'wk_cloud_dup',
+      memberId: 'uid-1',
+      title: 'Pecho y Tríceps',
+      dateIso: '2026-12-02',
+      dayLabel: 'Mié 02/12',
+      muscleGroups: ['Pecho'] as ('Pecho')[],
+      exerciseNames: ['Press Pecho Telju'],
+      totalSets: 12,
+      totalVolumeKg: 4200,
+      durationMin: 48,
+    },
+    {
+      id: 'wk_cloud_mon',
+      memberId: 'uid-1',
+      title: 'Pierna Completa',
+      dateIso: '2026-11-30',
+      dayLabel: 'Lun 30/11',
+      timeLabel: '18:10',
+      muscleGroups: ['Cuádriceps'] as ('Cuádriceps')[],
+      exerciseNames: ['Prensa 45°'],
+      exerciseSummaries: ['Prensa 45° · 4 series · hasta 160 kg'],
+      totalSets: 16,
+      totalVolumeKg: 9800,
+      durationMin: 55,
+    },
+  ];
+
+  const merged = mergeMemberWorkoutsWithCloudLogs(local, cloud, 'uid-1');
+  assert.equal(merged.length, 2);
+
+  const schedule = buildWeeklyRingSchedule(merged, [false, false, false, false, false, false, false], wed);
+  assert.equal(schedule[0].done, true);
+  assert.equal(schedule[0].workouts[0].title, 'Pierna Completa');
+  assert.equal(schedule[2].done, true);
+  assert.equal(schedule[2].workouts[0].title, 'Pecho y Tríceps');
+  assert.equal(schedule[3].done, false);
+});
+

@@ -14,14 +14,16 @@ export interface AppTutorialCue {
   text: string;
 }
 
+export type MobileTutorialAppKey = Exclude<TutorialAppKey, 'gestion'>;
+
 export interface AppTutorialBuildSpec {
-  appKey: TutorialAppKey;
+  appKey: MobileTutorialAppKey;
   outputFileName: string;
   voiceStyle: string;
   cues: AppTutorialCue[];
 }
 
-export const APP_TUTORIAL_SPECS: Record<TutorialAppKey, AppTutorialBuildSpec> = {
+export const APP_TUTORIAL_SPECS: Record<MobileTutorialAppKey, AppTutorialBuildSpec> = {
   socio: {
     appKey: 'socio',
     outputFileName: 'Video-Guia-Completa-App-Socio.webm',
@@ -123,7 +125,7 @@ export const APP_TUTORIAL_SPECS: Record<TutorialAppKey, AppTutorialBuildSpec> = 
   },
 };
 
-function createGeminiClient(): GoogleGenAI {
+export function createGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY no está configurada en el servidor.');
@@ -138,7 +140,7 @@ function createGeminiClient(): GoogleGenAI {
   });
 }
 
-async function getMediaDurationSeconds(filePath: string): Promise<number> {
+export async function getMediaDurationSeconds(filePath: string): Promise<number> {
   const { stdout } = await execFileAsync('ffprobe', [
     '-v',
     'error',
@@ -152,7 +154,7 @@ async function getMediaDurationSeconds(filePath: string): Promise<number> {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 6.0;
 }
 
-async function generateEnceladusVoiceClip(
+export async function generateEnceladusVoiceClip(
   ai: GoogleGenAI,
   cue: AppTutorialCue,
   voiceStyle: string,
@@ -247,10 +249,10 @@ async function generateEnceladusVoiceClip(
 
 export async function buildAppTutorialVideo(
   projectRoot: string,
-  appKey: TutorialAppKey,
+  appKey: MobileTutorialAppKey,
   forceRegenerateClips = false
 ): Promise<{
-  appKey: TutorialAppKey;
+  appKey: MobileTutorialAppKey;
   outputPath: string;
   artifactPath: string;
   durationSec: number;

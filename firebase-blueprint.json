@@ -808,6 +808,14 @@
         "exerciseNames": {
           "type": "array"
         },
+        "exerciseSummaries": {
+          "type": "array",
+          "description": "Optional per-exercise sets/reps/weight summaries so members can tap any day on their weekly ring and inspect the exact routine trained."
+        },
+        "timeLabel": {
+          "type": "string",
+          "maxLength": 12
+        },
         "totalSets": {
           "type": "number"
         },
@@ -877,6 +885,10 @@
         },
         "cashFloatEur": {
           "type": "number"
+        },
+        "issuerCif": {
+          "type": "string",
+          "maxLength": 32
         },
         "updatedByUid": {
           "type": "string",
@@ -1282,6 +1294,163 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MemberInvoice": {
+      "title": "MemberInvoice",
+      "description": "Official gym invoice issued from TPV, persisted in the member profile for download and accessible from Direccion.",
+      "type": "object",
+      "properties": {
+        "invoiceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invoiceNumber": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "dateIso": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 16
+        },
+        "timeLabel": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 16
+        },
+        "issuerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "issuerCif": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "issuerAddress": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "issuerEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "memberId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "memberCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "memberEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "memberNif": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "memberAddress": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "concept": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["efectivo", "tarjeta"]
+        },
+        "taxRatePct": {
+          "type": "number"
+        },
+        "subtotalBaseEur": {
+          "type": "number"
+        },
+        "taxAmountEur": {
+          "type": "number"
+        },
+        "totalEur": {
+          "type": "number"
+        },
+        "linkedTransactionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "linkedReceiptNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "sentToEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "sentToEmailAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "invoiceId",
+        "invoiceNumber",
+        "dateIso",
+        "timeLabel",
+        "issuerName",
+        "issuerCif",
+        "issuerAddress",
+        "issuerEmail",
+        "memberName",
+        "concept",
+        "paymentMethod",
+        "taxRatePct",
+        "subtotalBaseEur",
+        "taxAmountEur",
+        "totalEur",
+        "createdByUid",
+        "createdByName",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1356,6 +1525,10 @@
     "/photoCaptureSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/PhotoCaptureSession" },
       "description": "Staff-only mobile QR camera bridge sessions for transferring a member portrait photo from smartphone to Reception PC."
+    },
+    "/memberInvoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/MemberInvoice" },
+      "description": "Official gym invoices emitted from TPV, saved to the member profile for download and accessible by Direccion."
     }
   }
 }

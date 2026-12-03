@@ -59,9 +59,11 @@ import {
   fetchAllLiveMembersFromServer,
   fetchClubOperationsConfigFromServer,
   fetchDailyCashClosuresFromServer,
+  fetchLiveMemberInvoicesFromServer,
   fetchLiveMessagesFromServer,
   logLiveWorkoutSession,
   markLiveClosureEmailSent,
+  markLiveMemberInvoiceEmailSent,
   publishClubAnnouncement,
   publishLiveRoutine,
   recordLiveAccountingTransaction,
@@ -70,6 +72,7 @@ import {
   replyToLiveMemberSuggestion,
   saveClubOperationsConfig,
   saveLiveDailyCashClosure,
+  saveLiveMemberInvoice,
   sendLiveMessage,
   setLiveMemberFeeStatus,
   submitLiveMemberSuggestion,
@@ -81,6 +84,7 @@ import {
   subscribeDailyCashClosures,
   subscribeLiveAccessLogs,
   subscribeLiveClassBookings,
+  subscribeLiveMemberInvoices,
   subscribeLiveMemberSelf,
   subscribeLiveMessages,
   subscribeLiveRoutines,
@@ -183,6 +187,7 @@ import type {
   HabitItem,
   LoyaltyReward,
   MainTab,
+  MemberInvoice,
   MemberProfile,
   MembershipTier,
   MemberSuggestion,
@@ -211,11 +216,16 @@ import {
   getOnDutyCoachDisplayLabel,
 } from './utils/direccionLogic';
 import {
+  buildExerciseSnapshotsFromActive,
   consumeActivityPackToken,
+  formatLocalDateIso,
   getDisplayAlias,
+  getMondayBasedDayIndex,
   incrementConstancyCounters,
+  mergeMemberWorkoutsWithCloudLogs,
   redeemLoyaltyPoints,
   refundActivityPackToken,
+  WEEK_FULL_LABELS,
 } from './utils/memberExperience';
 import {
   buildActiveExercisesFromCoachRoutine,
@@ -230,8 +240,11 @@ import {
 } from './utils/appIdentity';
 import {
   FIXED_CASH_FLOAT_EUR,
+  buildInvoiceNoticeMessageText,
   buildNextReceiptNumber,
+  buildPurchaseTicketMessageText,
   consumeGymAccessToroToken,
+  filterInvoicesForMember,
   filterTransactionsForMember,
   formatTimeHHmm,
   getLocalDateIso,
@@ -294,6 +307,7 @@ interface PersistedState {
   staffTimeLogs: StaffTimeLog[];
   accountingTransactions: AccountingTransaction[];
   dailyCashClosures: DailyCashClosure[];
+  memberInvoices: MemberInvoice[];
   accountingEmailRecipients: string[];
 }
 
@@ -362,6 +376,7 @@ function loadInitialState(): PersistedState {
     staffTimeLogs: INITIAL_STAFF_TIME_LOGS,
     accountingTransactions: [],
     dailyCashClosures: [],
+    memberInvoices: [],
     accountingEmailRecipients: [OFFICIAL_GYM_EMAIL, BOOTSTRAPPED_OWNER_EMAIL],
   };
 
@@ -483,6 +498,9 @@ function loadInitialState(): PersistedState {
       dailyCashClosures: Array.isArray(parsed.dailyCashClosures)
         ? parsed.dailyCashClosures
         : defaults.dailyCashClosures,
+      memberInvoices: Array.isArray(parsed.memberInvoices)
+        ? parsed.memberInvoices
+        : defaults.memberInvoices,
       accountingEmailRecipients:
         Array.isArray(parsed.accountingEmailRecipients) && parsed.accountingEmailRecipients.length > 0
           ? parsed.accountingEmailRecipients
@@ -523,7 +541,7 @@ export default function App() {
   const [editingProfile, setEditingProfile] = useState(false);
   const [presentationKitTab, setPresentationKitTab] = useState<PresentationKitTab | null>(null);
   const [appTutorialModal, setAppTutorialModal] = useState<{
-    appKey: 'socio' | 'coach' | 'direccion';
+    appKey: 'socio' | 'coach' | 'direccion' | 'gestion';
     tab: TutorialModalTab;
   } | null>(null);
 
@@ -552,6 +570,7 @@ export default function App() {
   >([]);
   const [liveMemberOwnPayments, setLiveMemberOwnPayments] = useState<AccountingTransaction[]>([]);
   const [liveDailyCashClosures, setLiveDailyCashClosures] = useState<DailyCashClosure[]>([]);
+  const [liveMemberInvoices, setLiveMemberInvoices] = useState<MemberInvoice[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<{
     tone: 'success' | 'warning' | 'info';
@@ -570,6 +589,7 @@ export default function App() {
   const [requestedWorkoutSubtab, setRequestedWorkoutSubtab] = useState<
     'activo' | 'coach' | 'mensajes' | 'catalogo' | null
   >(null);
+  const [requestedRingDateIso, setRequestedRingDateIso] = useState<string | null>(null);
   const workspaceModeRef = useRef<AppWorkspaceMode>(workspaceMode);
   const seenLiveMsgIdsRef = useRef<Set<string>>(new Set());
   const messagesHydratedRef = useRef<boolean>(false);
@@ -944,6 +964,7 @@ export default function App() {
     unsubs.push(subscribeClubAnnouncements(isLiveAdmin, setLiveAnnouncements));
     unsubs.push(subscribeMemberSuggestions(isLiveAdmin, authUser.uid, setLiveSuggestions));
     unsubs.push(subscribeClubOperationsConfig(setLiveOperationsConfig));
+    unsubs.push(subscribeLiveMemberInvoices(isLiveAdmin, authUser.uid, setLiveMemberInvoices));
 
     // 3. Admin-only real members directory & authorized gym/coach accounts
     if (isLiveAdmin) {
@@ -1306,6 +1327,30 @@ export default function App() {
       b.closedAtIso.localeCompare(a.closedAtIso)
     );
   }, [liveDailyCashClosures, state.dailyCashClosures]);
+
+  const mergedMemberInvoices = useMemo<MemberInvoice[]>(() => {
+    if (liveMemberInvoices.length === 0) return state.memberInvoices;
+    const liveIds = new Set(liveMemberInvoices.map((inv) => inv.id));
+    const localOnly = state.memberInvoices.filter((inv) => !liveIds.has(inv.id));
+    return [...liveMemberInvoices, ...localOnly].sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [liveMemberInvoices, state.memberInvoices]);
+
+  const memberOwnInvoices = useMemo<MemberInvoice[]>(
+    () =>
+      filterInvoicesForMember(mergedMemberInvoices, {
+        memberId: state.profile.memberId,
+        uid: authUser?.uid,
+        memberCode: state.profile.founderNumber,
+        memberName: state.profile.name,
+      }),
+    [
+      authUser?.uid,
+      mergedMemberInvoices,
+      state.profile.founderNumber,
+      state.profile.memberId,
+      state.profile.name,
+    ]
+  );
 
   const memberPaymentHistory = useMemo<AccountingTransaction[]>(() => {
     const matchedFromAll = filterTransactionsForMember(mergedAccountingTransactions, {
@@ -2311,9 +2356,172 @@ export default function App() {
         tier: nextTier,
         activityPacks: nextPacks,
       });
+      await handleToggleLiveMemberFee(grantGymPass.memberId, 'al-dia');
+    } else if (
+      enrichedTx.memberId &&
+      (enrichedTx.category === 'mensualidad' || enrichedTx.category === 'trimestral')
+    ) {
+      if (enrichedTx.category === 'trimestral') {
+        await handleUpdateMemberReceptionSettings(enrichedTx.memberId, {
+          tier: 'Trimestral',
+        });
+      }
+      await handleToggleLiveMemberFee(enrichedTx.memberId, 'al-dia');
+    }
+
+    // Automatically deliver purchase receipt ticket message to the member's App Socio chat (+ push)
+    if (enrichedTx.memberId) {
+      try {
+        await handleSendDirectMessage({
+          coachId: 'recepcion',
+          memberId: enrichedTx.memberId,
+          senderRole: 'coach',
+          senderName: 'Recepción FitnessDreams',
+          kind: 'text',
+          text: buildPurchaseTicketMessageText(enrichedTx),
+        });
+      } catch (ticketErr) {
+        console.warn('[FitnessDreams] Aviso enviando ticket de compra al socio:', ticketErr);
+      }
     }
 
     return { savedToCloud, error: cloudError };
+  };
+
+  const handleRecordGroupAccountingSales = async (
+    items: Array<{
+      tx: AccountingTransaction;
+      grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' };
+    }>
+  ): Promise<{ savedCount: number; cloudSyncedCount: number; error?: string }> => {
+    let savedCount = 0;
+    let cloudSyncedCount = 0;
+    let firstError: string | undefined;
+    for (const item of items) {
+      const res = await handleRecordAccountingSale(item.tx, item.grantGymPass);
+      savedCount += 1;
+      if (res.savedToCloud) cloudSyncedCount += 1;
+      if (res.error && !firstError) firstError = res.error;
+    }
+    return { savedCount, cloudSyncedCount, error: firstError };
+  };
+
+  const handleSaveMemberInvoice = async (
+    invoice: MemberInvoice
+  ): Promise<{ savedToCloud: boolean; error?: string }> => {
+    let savedToCloud = false;
+    let cloudError: string | undefined;
+    const enriched: MemberInvoice = {
+      ...invoice,
+      createdByName:
+        authUser?.displayName || authUser?.email || invoice.createdByName || 'Dirección FitnessDreams',
+      createdAtMs: invoice.createdAtMs || Date.now(),
+    };
+
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+
+    if (effectiveAdmin && authUser) {
+      try {
+        await saveLiveMemberInvoice({
+          invoice: enriched,
+          createdByUid: authUser.uid,
+        });
+        savedToCloud = true;
+        setLiveMemberInvoices((prev) => [
+          enriched,
+          ...prev.filter((item) => item.id !== enriched.id),
+        ]);
+      } catch (err) {
+        savedToCloud = false;
+        cloudError =
+          err instanceof Error ? err.message : 'No se pudo guardar la factura en la nube.';
+        console.error('[FitnessDreams] Error guardando factura en la nube:', err);
+      }
+
+      // Persist company CIF into ClubOperationsConfig if Dirección filled it in
+      const cleanCif = enriched.issuerCif.trim();
+      if (cleanCif && cleanCif !== (effectiveOperationsConfig.issuerCif ?? '').trim()) {
+        const nextCfg: ClubOperationsConfig = {
+          ...effectiveOperationsConfig,
+          issuerCif: cleanCif,
+        };
+        setState((prev) => ({ ...prev, clubOperationsConfig: nextCfg }));
+        setLiveOperationsConfig(nextCfg);
+        void saveClubOperationsConfig({
+          onDutyCoachId: nextCfg.onDutyCoachId,
+          shiftNote: nextCfg.shiftNote,
+          nextMemberNumber: nextCfg.nextMemberNumber,
+          cashOpeningDateIso: nextCfg.cashOpeningDateIso,
+          cashOpeningAtMs: nextCfg.cashOpeningAtMs,
+          cashOpeningByName: nextCfg.cashOpeningByName,
+          cashFloatEur: nextCfg.cashFloatEur,
+          issuerCif: cleanCif,
+          updatedByUid: authUser.uid,
+        }).catch(() => {});
+      }
+    } else if (enriched.issuerCif.trim()) {
+      const cleanCif = enriched.issuerCif.trim();
+      setState((prev) => ({
+        ...prev,
+        clubOperationsConfig: {
+          ...prev.clubOperationsConfig,
+          issuerCif: cleanCif,
+        },
+      }));
+    }
+
+    setState((prev) => ({
+      ...prev,
+      memberInvoices: [enriched, ...prev.memberInvoices.filter((item) => item.id !== enriched.id)],
+    }));
+
+    // Notify the member in their App Socio chat that their official invoice is ready in Mi Perfil
+    if (enriched.memberId) {
+      try {
+        await handleSendDirectMessage({
+          coachId: 'recepcion',
+          memberId: enriched.memberId,
+          senderRole: 'coach',
+          senderName: 'Recepción FitnessDreams',
+          kind: 'text',
+          text: buildInvoiceNoticeMessageText(enriched),
+        });
+      } catch (invMsgErr) {
+        console.warn('[FitnessDreams] Aviso enviando notificación de factura al socio:', invMsgErr);
+      }
+    }
+
+    return { savedToCloud, error: cloudError };
+  };
+
+  const handleMarkMemberInvoiceEmailSent = async (
+    invoiceId: string,
+    recipientEmail: string,
+    sentAtIso: string
+  ): Promise<void> => {
+    setState((prev) => ({
+      ...prev,
+      memberInvoices: prev.memberInvoices.map((inv) =>
+        inv.id === invoiceId
+          ? { ...inv, sentToEmail: recipientEmail, sentToEmailAtIso: sentAtIso }
+          : inv
+      ),
+    }));
+    setLiveMemberInvoices((prev) =>
+      prev.map((inv) =>
+        inv.id === invoiceId
+          ? { ...inv, sentToEmail: recipientEmail, sentToEmailAtIso: sentAtIso }
+          : inv
+      )
+    );
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    if (effectiveAdmin) {
+      await markLiveMemberInvoiceEmailSent({ invoiceId, recipientEmail, sentAtIso });
+    }
   };
 
   const handleVoidAccountingSale = async (txId: string, reason: string): Promise<void> => {
@@ -2440,13 +2648,16 @@ export default function App() {
     setIsRefreshingMembers(true);
     setAuthError(null);
     try {
-      const [freshMembers, freshTxs, freshClosures, freshConfig, freshMsgs] = await Promise.all([
-        fetchAllLiveMembersFromServer(),
-        fetchAccountingTransactionsFromServer().catch(() => liveAccountingTransactions),
-        fetchDailyCashClosuresFromServer().catch(() => liveDailyCashClosures),
-        fetchClubOperationsConfigFromServer().catch(() => null),
-        fetchLiveMessagesFromServer(true, authUser.uid).catch(() => liveMessages),
-      ]);
+      const [freshMembers, freshTxs, freshClosures, freshConfig, freshMsgs, freshInvoices] =
+        await Promise.all([
+          fetchAllLiveMembersFromServer(),
+          fetchAccountingTransactionsFromServer().catch(() => liveAccountingTransactions),
+          fetchDailyCashClosuresFromServer().catch(() => liveDailyCashClosures),
+          fetchClubOperationsConfigFromServer().catch(() => null),
+          fetchLiveMessagesFromServer(true, authUser.uid).catch(() => liveMessages),
+          fetchLiveMemberInvoicesFromServer(true, authUser.uid).catch(() => liveMemberInvoices),
+        ]);
+      setLiveMemberInvoices(freshInvoices);
       setLiveMembers(freshMembers);
       setLiveAccountingTransactions(freshTxs);
       setLiveDailyCashClosures(freshClosures);
@@ -2905,12 +3116,12 @@ export default function App() {
     const formatted = `${String(now.getHours()).padStart(2, '0')}:${String(
       now.getMinutes()
     ).padStart(2, '0')}`;
+    const todayDayIdx = getMondayBasedDayIndex(now);
 
     setState((prev) => {
       if (prev.profile.checkedInToday) return prev;
       const nextDays = [...prev.profile.weeklyDaysDone];
-      const nextSlot = nextDays.findIndex((d) => !d);
-      if (nextSlot !== -1) nextDays[nextSlot] = true;
+      nextDays[todayDayIdx] = true;
       const incremented = incrementConstancyCounters(prev.profile);
       const toroAccessRes = consumeGymAccessToroToken(prev.profile.activityPacks);
 
@@ -3036,34 +3247,59 @@ export default function App() {
     totalSets: number;
     durationMin: number;
   }) => {
-    const completed: CompletedWorkout = {
-      id: `cw-${Date.now()}`,
-      title: summary.title,
-      dateLabel: 'Hoy',
-      totalVolumeKg: summary.totalVolumeKg,
-      totalSets: summary.totalSets,
-      durationMin: summary.durationMin,
-    };
+    const now = new Date();
+    const dateIso = formatLocalDateIso(now);
+    const dayOfWeekIndex = getMondayBasedDayIndex(now);
+    const dd = String(now.getDate()).padStart(2, '0');
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const timeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}`;
+    const dateLabel = `${WEEK_FULL_LABELS[dayOfWeekIndex]} ${dd}/${mm}`;
 
-    // Capture trained muscle groups & exercise names for Coach 360° anti-repeat dossier
-    const exercisesWithProgress = state.activeExercises.filter((ex) =>
-      ex.sets.some((s) => s.completed)
-    );
-    const sourceExercises =
-      exercisesWithProgress.length > 0 ? exercisesWithProgress : state.activeExercises;
-    const trainedMuscleGroups: MuscleGroup[] = Array.from(
-      new Set(sourceExercises.map((ex) => ex.muscleGroup).filter(Boolean))
-    );
-    const trainedExerciseNames = sourceExercises
+    const built = buildExerciseSnapshotsFromActive(state.activeExercises);
+    const resolvedTitle =
+      summary.title.trim() ||
+      (built.muscleGroups.length > 0
+        ? `Entreno ${built.muscleGroups.slice(0, 2).join(' + ')}`
+        : 'Entrenamiento del día');
+    const finalTotalSets = summary.totalSets > 0 ? summary.totalSets : built.effectiveCompletedSets;
+    const finalTotalVolume =
+      summary.totalVolumeKg > 0 ? summary.totalVolumeKg : built.effectiveVolumeKg;
+    const finalDurationMin =
+      summary.durationMin > 0
+        ? summary.durationMin
+        : Math.max(25, finalTotalSets * 4 + built.effectiveCardioMin);
+
+    const trainedMuscleGroups: MuscleGroup[] =
+      built.muscleGroups.length > 0 ? built.muscleGroups : ['Core / Funcional'];
+    const trainedExerciseNames = built.snapshots
       .map((ex) => ex.machineName)
       .filter(Boolean)
       .slice(0, 14);
 
+    const completed: CompletedWorkout = {
+      id: `cw-${Date.now()}`,
+      title: resolvedTitle,
+      dateLabel,
+      dateIso,
+      timeLabel,
+      dayOfWeekIndex,
+      muscleGroups: trainedMuscleGroups,
+      exercises: built.snapshots,
+      exerciseSummaries: built.summaries,
+      totalVolumeKg: finalTotalVolume,
+      totalSets: finalTotalSets,
+      durationMin: finalDurationMin,
+    };
+
     setState((prev) => {
       const nextDays = [...prev.profile.weeklyDaysDone];
-      const nextSlot = nextDays.findIndex((d) => !d);
-      if (nextSlot !== -1) nextDays[nextSlot] = true;
-      const updatedProfile = incrementConstancyCounters(prev.profile);
+      nextDays[dayOfWeekIndex] = true;
+      const alreadyLoggedToday = prev.completedWorkouts.some((w) => w.dateIso === dateIso);
+      const updatedProfile = alreadyLoggedToday
+        ? prev.profile
+        : incrementConstancyCounters(prev.profile);
 
       return {
         ...prev,
@@ -3075,27 +3311,65 @@ export default function App() {
         habits: prev.habits.map((h) =>
           h.id === 'hab-1' ? { ...h, completed: true } : h
         ),
-        activeExercises: prev.activeExercises.map((ex) => ({
-          ...ex,
-          sets: ex.sets.map((s) => ({ ...s, completed: false })),
-        })),
+        activeWorkoutTitle: '',
+        activeExercises: [],
       };
     });
+
+    setRequestedRingDateIso(dateIso);
+    setActiveTab('inicio');
 
     if (authUser) {
       void logLiveWorkoutSession({
         memberId: authUser.uid,
         memberName: state.profile.name,
-        title: summary.title,
-        muscleGroups: trainedMuscleGroups.length > 0 ? trainedMuscleGroups : ['Pecho'],
+        title: resolvedTitle,
+        dateIso,
+        timeLabel,
+        muscleGroups: trainedMuscleGroups,
         exerciseNames: trainedExerciseNames,
-        totalSets: summary.totalSets,
-        totalVolumeKg: summary.totalVolumeKg,
-        durationMin: summary.durationMin,
+        exerciseSummaries: built.summaries,
+        totalSets: finalTotalSets,
+        totalVolumeKg: finalTotalVolume,
+        durationMin: finalDurationMin,
       }).catch(() => {
         // Keep local workout log intact if offline
       });
     }
+  };
+
+  const handleRepeatCompletedWorkout = (workout: CompletedWorkout) => {
+    if (!workout.exercises || workout.exercises.length === 0) return;
+    const restoredExercises: ActiveExercise[] = workout.exercises.map((ex, idx) => {
+      const machine = getMachineByCode(ex.machineCode);
+      const isCardio = ex.trackingMode === 'cardio';
+      return {
+        id: `rep-${ex.machineCode}-${Date.now()}-${idx}`,
+        machineCode: ex.machineCode,
+        machineName: ex.machineName,
+        category: machine?.category ?? (isCardio ? 'Cardio' : 'Máquinas Telju'),
+        trackingMode: ex.trackingMode,
+        muscleGroup: ex.muscleGroup,
+        restSeconds: isCardio ? 60 : 90,
+        coachNote: machine?.tip,
+        sets: ex.sets.map((s, sIdx) => ({
+          id: `rep-set-${Date.now()}-${idx}-${sIdx}`,
+          weightKg: s.weightKg,
+          reps: s.reps,
+          rir: 2,
+          completed: false,
+          previous: isCardio ? `Nivel ${s.weightKg} · ${s.reps} min` : `${s.weightKg} kg × ${s.reps}`,
+        })),
+      };
+    });
+
+    setState((prev) => ({
+      ...prev,
+      activeWorkoutTitle: workout.title,
+      activeExercises: restoredExercises,
+    }));
+    setWorkspaceMode('socio');
+    setActiveTab('entreno');
   };
 
   const handleBookClass = (classId: string): string | null => {
@@ -4509,22 +4783,38 @@ export default function App() {
             onReplySuggestion={handleReplySuggestion}
             accountingTransactions={mergedAccountingTransactions}
             dailyCashClosures={mergedDailyCashClosures}
+            memberInvoices={mergedMemberInvoices}
             cloudClosureIds={liveDailyCashClosures.map((c) => c.id)}
             accountingEmailRecipients={state.accountingEmailRecipients}
             onUpdateAccountingEmailRecipients={handleUpdateAccountingEmailRecipients}
             onRecordAccountingSale={handleRecordAccountingSale}
+            onRecordGroupAccountingSales={handleRecordGroupAccountingSales}
             onVoidAccountingSale={handleVoidAccountingSale}
             onSaveDailyCashClosure={handleSaveDailyCashClosure}
             onMarkClosureEmailSent={handleMarkClosureEmailSent}
+            onSaveMemberInvoice={handleSaveMemberInvoice}
+            onMarkMemberInvoiceEmailSent={handleMarkMemberInvoiceEmailSent}
             onOpenMorningCashRegister={handleOpenMorningCashRegister}
+            onOpenGestionVideoTutorial={() =>
+              setAppTutorialModal({ appKey: 'gestion', tab: 'video' })
+            }
           />
         ) : (
           <>
             {activeTab === 'inicio' && (
               <HomeView
                 profile={state.profile}
+                completedWorkouts={mergeMemberWorkoutsWithCloudLogs(
+                  state.completedWorkouts,
+                  liveWorkoutLogs,
+                  authUser?.uid
+                )}
+                activeExercisesCount={state.activeExercises.length}
                 latestCoachRoutine={memberVisibleCoachRoutines[0] ?? mergedCoachRoutines[0]}
                 onStartCoachRoutine={handleLoadCoachRoutine}
+                onRepeatCompletedWorkout={handleRepeatCompletedWorkout}
+                requestedRingDateIso={requestedRingDateIso}
+                onConsumeRequestedRingDateIso={() => setRequestedRingDateIso(null)}
                 bookedClasses={bookedClasses}
                 todayPeerChallenges={todayPeerChallenges}
                 onNavigate={setActiveTab}
@@ -4538,9 +4828,25 @@ export default function App() {
                 activeWorkoutTitle={state.activeWorkoutTitle}
                 activeExercises={state.activeExercises}
                 onUpdateExercises={(exercises) =>
-                  setState((prev) => ({ ...prev, activeExercises: exercises }))
+                  setState((prev) => ({
+                    ...prev,
+                    activeWorkoutTitle:
+                      exercises.length > 0 && !prev.activeWorkoutTitle.trim()
+                        ? 'Entreno libre del día'
+                        : prev.activeWorkoutTitle,
+                    activeExercises: exercises,
+                  }))
                 }
                 onFinishWorkout={handleFinishWorkout}
+                todayCompletedWorkouts={mergeMemberWorkoutsWithCloudLogs(
+                  state.completedWorkouts,
+                  liveWorkoutLogs,
+                  authUser?.uid
+                ).filter((w) => w.dateIso === formatLocalDateIso())}
+                onViewTodayInRing={() => {
+                  setRequestedRingDateIso(formatLocalDateIso());
+                  setActiveTab('inicio');
+                }}
                 activeCoach={activeCoach}
                 onSelectCoach={handleSelectCoach}
                 coachRoutines={memberVisibleCoachRoutines}
@@ -4668,6 +4974,7 @@ export default function App() {
         onClose={() => setIsProfileModalOpen(false)}
         profile={state.profile}
         paymentHistory={memberPaymentHistory}
+        invoices={memberOwnInvoices}
         onSaveProfile={handleSaveProfileFromModal}
         onRedeemReward={handleRedeemLoyaltyReward}
         onOpenQrPass={() => {

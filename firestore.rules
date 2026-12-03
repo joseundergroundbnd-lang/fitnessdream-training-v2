@@ -557,8 +557,10 @@ service cloud.firestore {
           'title',
           'dateIso',
           'dayLabel',
+          'timeLabel',
           'muscleGroups',
           'exerciseNames',
+          'exerciseSummaries',
           'totalSets',
           'totalVolumeKg',
           'durationMin',
@@ -570,10 +572,16 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.dateIso is string && data.dateIso.size() >= 8 && data.dateIso.size() <= 16
         && data.dayLabel is string && data.dayLabel.size() >= 2 && data.dayLabel.size() <= 32
+        && (!('timeLabel' in data) || (data.timeLabel is string && data.timeLabel.size() <= 12))
         && data.muscleGroups is list && data.muscleGroups.size() >= 1 && data.muscleGroups.size() <= 10
         && data.muscleGroups[0] is string && data.muscleGroups[0].size() >= 1 && data.muscleGroups[0].size() <= 40
         && data.exerciseNames is list && data.exerciseNames.size() <= 20
         && (data.exerciseNames.size() == 0 || (data.exerciseNames[0] is string && data.exerciseNames[0].size() <= 100))
+        && (!('exerciseSummaries' in data) || (
+          data.exerciseSummaries is list
+          && data.exerciseSummaries.size() <= 20
+          && (data.exerciseSummaries.size() == 0 || (data.exerciseSummaries[0] is string && data.exerciseSummaries[0].size() <= 180))
+        ))
         && data.totalSets is number && data.totalSets >= 0 && data.totalSets <= 200
         && data.totalVolumeKg is number && data.totalVolumeKg >= 0 && data.totalVolumeKg <= 500000
         && data.durationMin is number && data.durationMin >= 1 && data.durationMin <= 360
@@ -599,6 +607,7 @@ service cloud.firestore {
           'cashOpeningAtMs',
           'cashOpeningByName',
           'cashFloatEur',
+          'issuerCif',
           'updatedByUid',
           'updatedAt'
         ])
@@ -611,7 +620,95 @@ service cloud.firestore {
         && (!('cashOpeningAtMs' in data) || (data.cashOpeningAtMs is number && data.cashOpeningAtMs >= 0))
         && (!('cashOpeningByName' in data) || (data.cashOpeningByName is string && data.cashOpeningByName.size() <= 80))
         && (!('cashFloatEur' in data) || (data.cashFloatEur is number && data.cashFloatEur >= 0 && data.cashFloatEur <= 10000))
+        && (!('issuerCif' in data) || (data.issuerCif is string && data.issuerCif.size() <= 32))
         && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberInvoice(data) {
+      return data.keys().hasAll([
+          'invoiceId',
+          'invoiceNumber',
+          'dateIso',
+          'timeLabel',
+          'issuerName',
+          'issuerCif',
+          'issuerAddress',
+          'issuerEmail',
+          'memberName',
+          'concept',
+          'paymentMethod',
+          'taxRatePct',
+          'subtotalBaseEur',
+          'taxAmountEur',
+          'totalEur',
+          'createdByUid',
+          'createdByName',
+          'createdAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'invoiceId',
+          'invoiceNumber',
+          'dateIso',
+          'timeLabel',
+          'issuerName',
+          'issuerCif',
+          'issuerAddress',
+          'issuerEmail',
+          'memberId',
+          'memberCode',
+          'memberName',
+          'memberEmail',
+          'memberNif',
+          'memberAddress',
+          'concept',
+          'paymentMethod',
+          'taxRatePct',
+          'subtotalBaseEur',
+          'taxAmountEur',
+          'totalEur',
+          'linkedTransactionId',
+          'linkedReceiptNumber',
+          'sentToEmail',
+          'sentToEmailAtIso',
+          'notes',
+          'createdByUid',
+          'createdByName',
+          'createdAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.invoiceId)
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 3 && data.invoiceNumber.size() <= 40
+        && data.dateIso is string && data.dateIso.size() >= 8 && data.dateIso.size() <= 16
+        && data.timeLabel is string && data.timeLabel.size() >= 3 && data.timeLabel.size() <= 16
+        && data.issuerName is string && data.issuerName.size() >= 1 && data.issuerName.size() <= 120
+        && data.issuerCif is string && data.issuerCif.size() <= 32
+        && data.issuerAddress is string && data.issuerAddress.size() >= 1 && data.issuerAddress.size() <= 200
+        && data.issuerEmail is string && data.issuerEmail.size() >= 3 && data.issuerEmail.size() <= 160
+        && (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 128))
+        && (!('memberCode' in data) || (data.memberCode is string && data.memberCode.size() <= 32))
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120
+        && (!('memberEmail' in data) || (data.memberEmail is string && data.memberEmail.size() <= 160))
+        && (!('memberNif' in data) || (data.memberNif is string && data.memberNif.size() <= 32))
+        && (!('memberAddress' in data) || (data.memberAddress is string && data.memberAddress.size() <= 200))
+        && data.concept is string && data.concept.size() >= 1 && data.concept.size() <= 200
+        && data.paymentMethod in ['efectivo', 'tarjeta']
+        && data.taxRatePct is number && data.taxRatePct >= 0 && data.taxRatePct <= 50
+        && data.subtotalBaseEur is number && data.subtotalBaseEur >= 0 && data.subtotalBaseEur <= 50000
+        && data.taxAmountEur is number && data.taxAmountEur >= 0 && data.taxAmountEur <= 50000
+        && data.totalEur is number && data.totalEur >= 0 && data.totalEur <= 50000
+        && (!('linkedTransactionId' in data) || (data.linkedTransactionId is string && data.linkedTransactionId.size() <= 128))
+        && (!('linkedReceiptNumber' in data) || (data.linkedReceiptNumber is string && data.linkedReceiptNumber.size() <= 40))
+        && (!('sentToEmail' in data) || (data.sentToEmail is string && data.sentToEmail.size() <= 160))
+        && (!('sentToEmailAtIso' in data) || (data.sentToEmailAtIso is string && data.sentToEmailAtIso.size() <= 40))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.createdAtMs is number && data.createdAtMs >= 0
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -1245,6 +1342,11 @@ service cloud.firestore {
           'onDutyCoachLabel',
           'shiftNote',
           'nextMemberNumber',
+          'cashOpeningDateIso',
+          'cashOpeningAtMs',
+          'cashOpeningByName',
+          'cashFloatEur',
+          'issuerCif',
           'updatedByUid',
           'updatedAt'
         ])
@@ -1372,6 +1474,44 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['photoDataUrl', 'status', 'uploadedByUid', 'updatedAt'])
         && isAdmin();
       allow delete: if isValidId(sessionId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // 15. Official Member Invoices (/memberInvoices/{invoiceId})
+    // ---------------------------------------------------------
+    match /memberInvoices/{invoiceId} {
+      allow get: if isValidId(invoiceId)
+        && (isAdmin() || (isSignedIn() && 'memberId' in existing() && existing().memberId == request.auth.uid));
+      allow list: if isAdmin()
+        || (isSignedIn() && 'memberId' in existing() && existing().memberId == request.auth.uid);
+      allow create: if isValidId(invoiceId)
+        && isVerified()
+        && isValidMemberInvoice(incoming())
+        && incoming().invoiceId == invoiceId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(invoiceId)
+        && isVerified()
+        && isValidMemberInvoice(incoming())
+        && incoming().invoiceId == existing().invoiceId
+        && incoming().invoiceNumber == existing().invoiceNumber
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'issuerCif',
+          'memberEmail',
+          'memberNif',
+          'memberAddress',
+          'sentToEmail',
+          'sentToEmailAtIso',
+          'notes',
+          'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isValidId(invoiceId) && isAdmin();
     }
   }
 }

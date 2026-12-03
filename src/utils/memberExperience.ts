@@ -1,9 +1,13 @@
 import type {
+  ActiveExercise,
   ActivityPack,
   ChallengeAttempt,
   ClassDiscipline,
+  CompletedWorkout,
+  CompletedWorkoutExerciseSnapshot,
   ConstancyPeriod,
   MemberProfile,
+  MuscleGroup,
   PeerWorkoutChallenge,
   StrengthLiftAttempt,
 } from '../types/gym';
@@ -246,4 +250,212 @@ export function getDisplayAlias(
   const cleanName = (fallbackName ?? '').trim();
   if (!cleanName) return 'Socio';
   return cleanName.split(' ')[0] || cleanName;
+}
+
+export const WEEK_SHORT_LABELS = ['L', 'M', 'X', 'J', 'V', 'S', 'D'] as const;
+export const WEEK_FULL_LABELS = [
+  'Lunes',
+  'Martes',
+  'Miércoles',
+  'Jueves',
+  'Viernes',
+  'Sábado',
+  'Domingo',
+] as const;
+
+/**
+ * Returns 0 for Monday (Lunes) ... 6 for Sunday (Domingo).
+ */
+export function getMondayBasedDayIndex(date = new Date()): number {
+  return (date.getDay() + 6) % 7;
+}
+
+export function formatLocalDateIso(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export interface WeeklyRingDaySlot {
+  dayIndex: number; // 0 (Lun) .. 6 (Dom)
+  shortLabel: string;
+  fullLabel: string;
+  dayNumber: string; // e.g. "02"
+  shortDateLabel: string; // e.g. "02/12"
+  dateIso: string; // YYYY-MM-DD local
+  isToday: boolean;
+  done: boolean;
+  workouts: CompletedWorkout[];
+}
+
+export function getCurrentWeekDateSlots(referenceDate = new Date()): Omit<WeeklyRingDaySlot, 'done' | 'workouts'>[] {
+  const todayIso = formatLocalDateIso(referenceDate);
+  const mondayOffset = getMondayBasedDayIndex(referenceDate);
+  const monday = new Date(
+    referenceDate.getFullYear(),
+    referenceDate.getMonth(),
+    referenceDate.getDate() - mondayOffset
+  );
+
+  return WEEK_SHORT_LABELS.map((shortLabel, idx) => {
+    const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + idx);
+    const dateIso = formatLocalDateIso(d);
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    return {
+      dayIndex: idx,
+      shortLabel,
+      fullLabel: WEEK_FULL_LABELS[idx],
+      dayNumber: dd,
+      shortDateLabel: `${dd}/${mm}`,
+      dateIso,
+      isToday: dateIso === todayIso,
+    };
+  });
+}
+
+export function buildExerciseSnapshotsFromActive(
+  activeExercises: ActiveExercise[]
+): {
+  snapshots: CompletedWorkoutExerciseSnapshot[];
+  summaries: string[];
+  muscleGroups: MuscleGroup[];
+  effectiveCompletedSets: number;
+  effectiveVolumeKg: number;
+  effectiveCardioMin: number;
+} {
+  const anyMarked = activeExercises.some((ex) => ex.sets.some((s) => s.completed));
+  const includedExercises = anyMarked
+    ? activeExercises.filter((ex) => ex.sets.some((s) => s.completed))
+    : activeExercises;
+
+  let effectiveCompletedSets = 0;
+  let effectiveVolumeKg = 0;
+  let effectiveCardioMin = 0;
+  const muscleSet = new Set<MuscleGroup>();
+
+  const snapshots: CompletedWorkoutExerciseSnapshot[] = includedExercises.map((ex) => {
+    muscleSet.add(ex.muscleGroup);
+    const chosenSets = anyMarked ? ex.sets.filter((s) => s.completed) : ex.sets;
+    effectiveCompletedSets += chosenSets.length;
+
+    let bestWeightKg = 0;
+    let totalCardioForEx = 0;
+    for (const s of chosenSets) {
+      if (ex.trackingMode === 'cardio') {
+        totalCardioForEx += s.reps;
+        effectiveCardioMin += s.reps;
+        if (s.weightKg > bestWeightKg) bestWeightKg = s.weightKg;
+      } else {
+        effectiveVolumeKg += Math.round(s.weightKg * s.reps);
+        if (s.weightKg > bestWeightKg) bestWeightKg = s.weightKg;
+      }
+    }
+
+    const summaryLine =
+      ex.trackingMode === 'cardio'
+        ? `${ex.machineName} · ${totalCardioForEx} min${bestWeightKg > 0 ? ` · Nivel ${bestWeightKg}` : ''}`
+        : `${ex.machineName} · ${chosenSets.length} ${chosenSets.length === 1 ? 'serie' : 'series'}${
+            bestWeightKg > 0 ? ` · hasta ${bestWeightKg} kg` : ''
+          } (${chosenSets.map((s) => `${s.weightKg}kg×${s.reps}`).slice(0, 5).join(', ')})`;
+
+    return {
+      machineCode: ex.machineCode,
+      machineName: ex.machineName,
+      muscleGroup: ex.muscleGroup,
+      trackingMode: ex.trackingMode,
+      completedSets: chosenSets.length,
+      totalSets: ex.sets.length,
+      bestWeightKg,
+      summaryLine,
+      sets: chosenSets.map((s) => ({
+        weightKg: s.weightKg,
+        reps: s.reps,
+        completed: true,
+      })),
+    };
+  });
+
+  return {
+    snapshots,
+    summaries: snapshots.map((s) => s.summaryLine),
+    muscleGroups: Array.from(muscleSet),
+    effectiveCompletedSets,
+    effectiveVolumeKg,
+    effectiveCardioMin,
+  };
+}
+
+export interface CloudWorkoutLogLike {
+  id: string;
+  memberId: string;
+  title: string;
+  dateIso: string;
+  dayLabel: string;
+  timeLabel?: string;
+  muscleGroups: MuscleGroup[];
+  exerciseNames: string[];
+  exerciseSummaries?: string[];
+  totalSets: number;
+  totalVolumeKg: number;
+  durationMin: number;
+}
+
+export function mergeMemberWorkoutsWithCloudLogs(
+  localWorkouts: CompletedWorkout[],
+  cloudLogs: CloudWorkoutLogLike[],
+  memberUid?: string | null
+): CompletedWorkout[] {
+  const result: CompletedWorkout[] = [...localWorkouts];
+  const seenKeys = new Set<string>();
+
+  for (const w of localWorkouts) {
+    if (w.id) seenKeys.add(`id:${w.id}`);
+    if (w.dateIso) {
+      seenKeys.add(`dt:${w.dateIso}::${w.title.trim().toLowerCase()}::${w.totalSets}`);
+    }
+  }
+
+  for (const log of cloudLogs) {
+    if (memberUid && log.memberId && log.memberId !== memberUid) continue;
+    const dedupeKey = `dt:${log.dateIso}::${log.title.trim().toLowerCase()}::${log.totalSets}`;
+    if (seenKeys.has(`id:${log.id}`) || seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(`id:${log.id}`);
+    seenKeys.add(dedupeKey);
+
+    result.push({
+      id: log.id,
+      title: log.title,
+      dateLabel: log.dayLabel || log.dateIso,
+      dateIso: log.dateIso,
+      timeLabel: log.timeLabel,
+      muscleGroups: log.muscleGroups,
+      exerciseSummaries:
+        log.exerciseSummaries && log.exerciseSummaries.length > 0
+          ? log.exerciseSummaries
+          : log.exerciseNames,
+      totalVolumeKg: log.totalVolumeKg,
+      totalSets: log.totalSets,
+      durationMin: log.durationMin,
+    });
+  }
+
+  return result;
+}
+
+export function buildWeeklyRingSchedule(
+  workouts: CompletedWorkout[],
+  fallbackWeeklyDaysDone: boolean[],
+  referenceDate = new Date()
+): WeeklyRingDaySlot[] {
+  const baseSlots = getCurrentWeekDateSlots(referenceDate);
+  return baseSlots.map((slot) => {
+    const dayWorkouts = workouts.filter((w) => w.dateIso === slot.dateIso);
+    return {
+      ...slot,
+      workouts: dayWorkouts,
+      done: dayWorkouts.length > 0 || Boolean(fallbackWeeklyDaysDone[slot.dayIndex]),
+    };
+  });
 }

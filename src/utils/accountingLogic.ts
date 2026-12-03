@@ -4,6 +4,7 @@ import type {
   ActivityPack,
   CashDenominationCounts,
   DailyCashClosure,
+  MemberInvoice,
   MembershipTier,
   PaymentMethod,
 } from '../types/gym';
@@ -1068,3 +1069,169 @@ export function matchesMemberSearchQuery(
   return false;
 }
 
+export interface GroupSplitShare {
+  index: number;
+  baseAmountEur: number;
+  finalAmountEur: number;
+}
+
+/**
+ * Splits a family/group total into cent-exact per-member shares so that:
+ *  - Every member receives an individual payment transaction and is activated separately.
+ *  - The sum of all shares matches totalEur and baseTotalEur to the exact cent.
+ */
+export function splitGroupQuoteAmongMembers(
+  totalEur: number,
+  baseTotalEur: number,
+  peopleCount: number
+): GroupSplitShare[] {
+  const count = Math.max(1, Math.min(20, Math.round(peopleCount || 1)));
+  const totalCents = Math.max(0, Math.round(roundEur(totalEur) * 100));
+  const baseCents = Math.max(0, Math.round(roundEur(baseTotalEur) * 100));
+
+  const eachTotal = Math.floor(totalCents / count);
+  const remTotal = totalCents - eachTotal * count;
+
+  const eachBase = Math.floor(baseCents / count);
+  const remBase = baseCents - eachBase * count;
+
+  const shares: GroupSplitShare[] = [];
+  for (let i = 0; i < count; i++) {
+    const shareTotalCents = eachTotal + (i < remTotal ? 1 : 0);
+    const shareBaseCents = eachBase + (i < remBase ? 1 : 0);
+    shares.push({
+      index: i,
+      baseAmountEur: roundEur(shareBaseCents / 100),
+      finalAmountEur: roundEur(shareTotalCents / 100),
+    });
+  }
+  return shares;
+}
+
+export interface SpanishInvoiceBreakdown {
+  taxRatePct: number;
+  subtotalBaseEur: number;
+  taxAmountEur: number;
+  totalEur: number;
+}
+
+/**
+ * Computes Spanish VAT (IVA 21% default) breakdown from a PVP total (IVA incluido).
+ */
+export function calculateSpanishInvoiceBreakdown(
+  totalInclVatEur: number,
+  taxRatePct: number = 21
+): SpanishInvoiceBreakdown {
+  const safeTotal = Math.max(0, roundEur(totalInclVatEur));
+  const safeRate = Math.max(0, Math.min(50, roundEur(taxRatePct)));
+  if (safeRate <= 0) {
+    return {
+      taxRatePct: 0,
+      subtotalBaseEur: safeTotal,
+      taxAmountEur: 0,
+      totalEur: safeTotal,
+    };
+  }
+  const subtotalBaseEur = roundEur(safeTotal / (1 + safeRate / 100));
+  const taxAmountEur = roundEur(safeTotal - subtotalBaseEur);
+  return {
+    taxRatePct: safeRate,
+    subtotalBaseEur,
+    taxAmountEur,
+    totalEur: safeTotal,
+  };
+}
+
+export function buildNextInvoiceNumber(
+  dateIso: string,
+  existingInvoices: MemberInvoice[]
+): string {
+  const year = (dateIso || getLocalDateIso()).slice(0, 4);
+  const prefix = `FAC-${year}-`;
+  let maxSeq = 0;
+  for (const inv of existingInvoices) {
+    if (inv.invoiceNumber.startsWith(prefix)) {
+      const seq = Number.parseInt(inv.invoiceNumber.slice(prefix.length), 10);
+      if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+    }
+  }
+  const nextSeq = Math.max(existingInvoices.filter((i) => i.dateIso.startsWith(year)).length, maxSeq) + 1;
+  return `${prefix}${String(nextSeq).padStart(4, '0')}`;
+}
+
+export function filterInvoicesForMember(
+  invoices: MemberInvoice[],
+  target: {
+    memberId?: string | null;
+    uid?: string | null;
+    memberCode?: string | null;
+    memberName?: string | null;
+  }
+): MemberInvoice[] {
+  const idCandidates = new Set<string>();
+  for (const id of [target.memberId, target.uid]) {
+    const clean = id?.trim();
+    if (clean && clean !== 'current-user') {
+      idCandidates.add(clean);
+    }
+  }
+  const cleanCode = target.memberCode?.trim().toUpperCase() || '';
+  const cleanName = normalizeIdentityText(target.memberName ?? undefined);
+
+  if (idCandidates.size === 0 && !cleanCode && !cleanName) return [];
+
+  return invoices
+    .filter((inv) => {
+      if (inv.memberId && idCandidates.has(inv.memberId.trim())) {
+        return true;
+      }
+      if (cleanCode && inv.memberCode && inv.memberCode.trim().toUpperCase() === cleanCode) {
+        return true;
+      }
+      if (cleanName && cleanName.length >= 4) {
+        const invName = normalizeIdentityText(inv.memberName);
+        if (invName === cleanName) return true;
+      }
+      return false;
+    })
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
+/**
+ * Formats the automatic purchase receipt ticket message sent to the member's App Socio chat.
+ */
+export function buildPurchaseTicketMessageText(tx: AccountingTransaction): string {
+  const methodLabel = tx.paymentMethod === 'efectivo' ? 'Metálico (Efectivo)' : 'Tarjeta bancaria';
+  const discountLine =
+    tx.discountPct > 0
+      ? `\nDescuento aplicado: -${tx.discountPct}%${tx.discountLabel ? ` (${tx.discountLabel})` : ''}`
+      : '';
+  const notesLine = tx.notes?.trim() ? `\nDetalle: ${tx.notes.trim()}` : '';
+  return [
+    `TICKET DE COMPRA · FITNESSDREAMS BENIDORM`,
+    `Nº Ticket: ${tx.receiptNumber}`,
+    `Fecha y hora: ${tx.dateIso} · ${tx.timeLabel}`,
+    `Concepto: ${tx.concept}`,
+    `Forma de pago: ${methodLabel}${discountLine}`,
+    `Total abonado: ${formatEur(tx.finalAmountEur)} (IVA incluido)${notesLine}`,
+    `Tu pago ha quedado registrado en tu Historial de Pagos dentro de Mi Perfil. ¡Gracias por entrenar con nosotros!`,
+  ].join('\n');
+}
+
+/**
+ * Formats the automatic message notifying a member that their official invoice is available.
+ */
+export function buildInvoiceNoticeMessageText(invoice: MemberInvoice): string {
+  const emailLine = invoice.sentToEmail
+    ? `\nTambién la hemos enviado a tu correo: ${invoice.sentToEmail}.`
+    : '';
+  return [
+    `FACTURA OFICIAL DISPONIBLE · FITNESSDREAMS BENIDORM`,
+    `Nº Factura: ${invoice.invoiceNumber}`,
+    `Fecha: ${invoice.dateIso}`,
+    `Concepto: ${invoice.concept}`,
+    `Base imponible: ${formatEur(invoice.subtotalBaseEur)} · IVA (${invoice.taxRatePct}%): ${formatEur(invoice.taxAmountEur)}`,
+    `Total factura: ${formatEur(invoice.totalEur)}`,
+    `Ya puedes verla y descargarla cuando quieras desde Mi Perfil → Pagos y Facturas.${emailLine}`,
+  ].join('\n');
+}

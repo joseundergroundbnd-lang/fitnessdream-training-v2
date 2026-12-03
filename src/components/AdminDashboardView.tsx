@@ -8,12 +8,16 @@ import {
   Check,
   Clock,
   CreditCard,
+  Download,
   Eye,
+  FileText,
   Flame,
   Lock,
+  Mail,
   Megaphone,
   MessageSquare,
   Plus,
+  Printer,
   QrCode,
   Receipt,
   Search,
@@ -45,6 +49,7 @@ import type {
   DirectMessage,
   FeeStatus,
   GymClassSession,
+  MemberInvoice,
   MemberProfile,
   MemberSuggestion,
   MembershipTier,
@@ -64,6 +69,7 @@ import {
 import {
   buildNextReceiptNumber,
   computeMemberPaymentSummary,
+  filterInvoicesForMember,
   filterTransactionsForMember,
   formatEur,
   formatTimeHHmm,
@@ -73,6 +79,13 @@ import {
   matchesMemberSearchQuery,
   mergeOrAddGymAccessToroPack,
 } from '../utils/accountingLogic';
+import {
+  buildInvoiceHtmlDocument,
+  downloadInvoiceDocument,
+  downloadReceiptTicketDocument,
+  printHtmlDocument,
+} from '../utils/invoiceTemplate';
+import { sendMemberInvoiceEmail } from '../services/gmailAccountingService';
 import {
   buildToroActivityPack,
   formatMembershipDisplay,
@@ -213,6 +226,7 @@ interface AdminDashboardViewProps {
   ) => Promise<void> | void;
   accountingTransactions: AccountingTransaction[];
   dailyCashClosures: DailyCashClosure[];
+  memberInvoices?: MemberInvoice[];
   cloudClosureIds?: string[];
   accountingEmailRecipients: string[];
   onUpdateAccountingEmailRecipients: (next: string[]) => void;
@@ -220,6 +234,12 @@ interface AdminDashboardViewProps {
     tx: AccountingTransaction,
     grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' }
   ) => Promise<{ savedToCloud: boolean; error?: string }>;
+  onRecordGroupAccountingSales?: (
+    items: Array<{
+      tx: AccountingTransaction;
+      grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' };
+    }>
+  ) => Promise<{ savedCount: number; cloudSyncedCount: number; error?: string }>;
   onVoidAccountingSale: (txId: string, reason: string) => Promise<void>;
   onSaveDailyCashClosure: (
     closure: DailyCashClosure
@@ -229,12 +249,21 @@ interface AdminDashboardViewProps {
     recipients: string[],
     sentAtIso: string
   ) => Promise<void>;
+  onSaveMemberInvoice?: (
+    invoice: MemberInvoice
+  ) => Promise<{ savedToCloud: boolean; error?: string }>;
+  onMarkMemberInvoiceEmailSent?: (
+    invoiceId: string,
+    recipientEmail: string,
+    sentAtIso: string
+  ) => Promise<void>;
   onOpenMorningCashRegister?: () => Promise<{
     savedToCloud: boolean;
     openedAtLabel: string;
     dateIso: string;
     error?: string;
   }>;
+  onOpenGestionVideoTutorial?: () => void;
 }
 
 const CHALLENGE_CATEGORIES: MonthlyChallengeCategory[] = [
@@ -301,16 +330,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onReplySuggestion,
   accountingTransactions,
   dailyCashClosures,
+  memberInvoices = [],
   cloudClosureIds,
   accountingEmailRecipients,
   onUpdateAccountingEmailRecipients,
   onRecordAccountingSale,
+  onRecordGroupAccountingSales,
   onVoidAccountingSale,
   onSaveDailyCashClosure,
   onMarkClosureEmailSent,
+  onSaveMemberInvoice,
+  onMarkMemberInvoiceEmailSent,
   onOpenMorningCashRegister,
+  onOpenGestionVideoTutorial,
 }) => {
   const [subtab, setSubtab] = useState<DireccionSubtab>('recepcion');
+  const [resendingInvoiceId, setResendingInvoiceId] = useState<string | null>(null);
+  const [memberInvoiceNotice, setMemberInvoiceNotice] = useState<string | null>(null);
 
   // Users directory + 360 dossier + Reception Chat state
   const [userSearch, setUserSearch] = useState('');
@@ -846,15 +882,20 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           directoryMembers={directoryMembers}
           transactions={accountingTransactions}
           closures={dailyCashClosures}
+          invoices={memberInvoices}
           cloudClosureIds={cloudClosureIds}
           clubOperationsConfig={clubOperationsConfig}
           emailRecipients={accountingEmailRecipients}
           onUpdateEmailRecipients={onUpdateAccountingEmailRecipients}
           onRecordSale={onRecordAccountingSale}
+          onRecordGroupSales={onRecordGroupAccountingSales}
           onVoidSale={onVoidAccountingSale}
           onSaveClosure={onSaveDailyCashClosure}
           onMarkClosureEmailSent={onMarkClosureEmailSent}
+          onSaveInvoice={onSaveMemberInvoice}
+          onMarkInvoiceEmailSent={onMarkMemberInvoiceEmailSent}
           onOpenMorningCashRegister={onOpenMorningCashRegister}
+          onOpenGestionVideoTutorial={onOpenGestionVideoTutorial}
           onRefreshCloudSync={onRefreshLiveMembers}
           isRefreshingCloud={isRefreshingMembers}
           onSignInGoogle={onSignInGoogle}
@@ -1547,17 +1588,156 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                     {tx.discountPct > 0 ? ` · -${tx.discountPct}%` : ''}
                                   </p>
                                 </div>
-                                <div className="text-right shrink-0">
-                                  <p className="font-mono font-bold tabular-nums text-white">
-                                    {formatEur(tx.finalAmountEur)}
-                                  </p>
-                                  <p
-                                    className={`text-[10px] font-semibold ${
-                                      voided ? 'text-rose-400' : 'text-emerald-400'
-                                    }`}
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <div className="text-right">
+                                    <p className="font-mono font-bold tabular-nums text-white">
+                                      {formatEur(tx.finalAmountEur)}
+                                    </p>
+                                    <p
+                                      className={`text-[10px] font-semibold ${
+                                        voided ? 'text-rose-400' : 'text-emerald-400'
+                                      }`}
+                                    >
+                                      {voided ? 'Anulado' : 'Cobrado'}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => downloadReceiptTicketDocument(tx)}
+                                    title="Descargar ticket de compra"
+                                    className="min-h-[30px] px-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 text-[10px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer"
                                   >
-                                    {voided ? 'Anulado' : 'Cobrado'}
+                                    <Download className="w-3 h-3 text-amber-300" />
+                                    Ticket
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()}
+
+                {/* Facturas Oficiales Guardadas del Socio (Acceso Dirección) */}
+                {(() => {
+                  const memberSavedInvoices = filterInvoicesForMember(memberInvoices, {
+                    memberId: activeDirectoryMember.id,
+                    uid: activeDirectoryMember.uid,
+                    memberCode: activeDirectoryMember.memberCode,
+                    memberName: activeDirectoryMember.name,
+                  });
+                  return (
+                    <section
+                      aria-label={`Facturas oficiales de ${activeDirectoryMember.name}`}
+                      className="rounded-2xl bg-[#0D121B] border border-amber-400/30 p-4 sm:p-5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                            <FileText className="w-3.5 h-3.5" />
+                            Facturas Oficiales Guardadas
+                          </p>
+                          <p className="text-[11px] text-slate-400">
+                            Accesibles desde Dirección y descargables por el socio en Mi Perfil
+                          </p>
+                        </div>
+                        <span className="text-xs font-mono font-bold text-amber-200">
+                          {memberSavedInvoices.length}{' '}
+                          {memberSavedInvoices.length === 1 ? 'factura' : 'facturas'}
+                        </span>
+                      </div>
+
+                      {memberInvoiceNotice && (
+                        <p className="text-xs text-amber-200 bg-amber-400/10 border border-amber-400/30 rounded-xl px-3 py-2">
+                          {memberInvoiceNotice}
+                        </p>
+                      )}
+
+                      {memberSavedInvoices.length === 0 ? (
+                        <p className="text-xs text-slate-400 py-3 border-t border-white/8">
+                          Sin facturas emitidas todavía para {activeDirectoryMember.name}. Puedes
+                          generar una factura oficial desde Gestión → TPV → botón Factura.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-white/8 border-t border-white/8 max-h-60 overflow-y-auto">
+                          {memberSavedInvoices.map((inv) => {
+                            const targetEmail = inv.memberEmail || activeDirectoryMember.email || '';
+                            const isSending = resendingInvoiceId === inv.id;
+                            return (
+                              <div
+                                key={inv.id}
+                                className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-white truncate">
+                                    <span className="font-mono text-amber-300 mr-1.5">
+                                      {inv.invoiceNumber}
+                                    </span>
+                                    {inv.concept}
                                   </p>
+                                  <p className="text-[11px] text-slate-400 font-mono">
+                                    {inv.dateIso} · Base {formatEur(inv.subtotalBaseEur)} + IVA{' '}
+                                    {inv.taxRatePct}% ={' '}
+                                    <strong className="text-white">{formatEur(inv.totalEur)}</strong>
+                                    {inv.sentToEmail ? ` · Email: ${inv.sentToEmail}` : ''}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => printHtmlDocument(buildInvoiceHtmlDocument(inv))}
+                                    className="min-h-[30px] px-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 text-[10px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Printer className="w-3 h-3" />
+                                    Imprimir
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => downloadInvoiceDocument(inv)}
+                                    className="min-h-[30px] px-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-[10px] font-extrabold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    Descargar
+                                  </button>
+                                  {targetEmail && (
+                                    <button
+                                      type="button"
+                                      disabled={isSending}
+                                      onClick={async () => {
+                                        setResendingInvoiceId(inv.id);
+                                        setMemberInvoiceNotice(null);
+                                        try {
+                                          await sendMemberInvoiceEmail({
+                                            recipientEmail: targetEmail,
+                                            invoice: inv,
+                                            loginHintEmail: authUser?.email ?? undefined,
+                                          });
+                                          await onMarkMemberInvoiceEmailSent?.(
+                                            inv.id,
+                                            targetEmail,
+                                            new Date().toISOString()
+                                          );
+                                          setMemberInvoiceNotice(
+                                            `Factura ${inv.invoiceNumber} enviada por email a ${targetEmail}.`
+                                          );
+                                        } catch (err) {
+                                          setMemberInvoiceNotice(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'No se pudo enviar la factura por correo.'
+                                          );
+                                        } finally {
+                                          setResendingInvoiceId(null);
+                                        }
+                                      }}
+                                      className="min-h-[30px] px-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-[10px] font-bold text-sky-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Mail className="w-3 h-3" />
+                                      {isSending ? 'Enviando...' : 'Email'}
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             );

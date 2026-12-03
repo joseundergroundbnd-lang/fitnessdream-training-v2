@@ -4,9 +4,10 @@ import {
   signInWithPopup,
 } from 'firebase/auth';
 import { auth } from '../firebase';
-import type { AccountingTransaction, DailyCashClosure } from '../types/gym';
+import type { AccountingTransaction, DailyCashClosure, MemberInvoice } from '../types/gym';
 import type { ClosureExcelArtifact } from '../utils/accountingExcel';
 import { formatEur } from '../utils/accountingLogic';
+import { buildInvoiceHtmlDocument } from '../utils/invoiceTemplate';
 
 export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 const GMAIL_POPUP_TIMEOUT_MS = 45_000;
@@ -344,4 +345,115 @@ export async function sendZClosureEmailWithExcel(params: {
   const data = (await response.json()) as { id?: string };
   return { messageId: data.id || 'sent' };
 }
+
+/**
+ * Sends an official gym invoice to a member's email via Gmail API,
+ * including the formatted invoice inline and as a downloadable HTML attachment.
+ */
+export async function sendMemberInvoiceEmail(params: {
+  recipientEmail: string;
+  invoice: MemberInvoice;
+  loginHintEmail?: string;
+  accessToken?: string;
+}): Promise<{ messageId: string }> {
+  const cleanRecipient = params.recipientEmail.trim();
+  if (!cleanRecipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecipient)) {
+    throw new Error('Debes indicar un correo electrónico válido para el socio.');
+  }
+
+  let token = params.accessToken || cachedGmailAccessToken;
+  if (!token) {
+    token = await authorizeGmailSendAccess(params.loginHintEmail);
+  }
+
+  const { invoice } = params;
+  const subject = `Factura ${invoice.invoiceNumber} · ${formatEur(invoice.totalEur)} · ${invoice.issuerName}`;
+  const boundary = `fd_inv_boundary_${Date.now()}`;
+  const invoiceHtml = buildInvoiceHtmlDocument(invoice);
+  const safeFilename = `Factura-${invoice.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}-FitnessDreams.html`;
+
+  const emailIntroHtml = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;max-width:680px;margin:0 auto;color:#0f172a;background:#f8fafc;padding:24px;border-radius:14px;">
+      <div style="background:#070b14;color:#fff;padding:22px 24px;border-radius:12px;border-bottom:4px solid #f59e0b;">
+        <div style="font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:#fbbf24;font-weight:700;">Factura Oficial · ${invoice.issuerName}</div>
+        <h1 style="margin:6px 0 4px;font-size:22px;">Factura ${invoice.invoiceNumber}</h1>
+        <p style="margin:0;font-size:13px;color:#cbd5e1;">Fecha: ${invoice.dateIso} · Concepto: ${invoice.concept}</p>
+      </div>
+      <div style="background:#fff;margin-top:16px;padding:18px 20px;border-radius:12px;border:1px solid #e2e8f0;">
+        <p style="margin:0 0 12px;font-size:14px;">Hola <strong>${invoice.memberName}</strong>,</p>
+        <p style="margin:0 0 14px;font-size:13.5px;color:#334155;">Adjuntamos tu factura oficial de <strong>${invoice.issuerName}</strong>. También la tienes guardada permanentemente en tu <strong>App de Socio → Mi Perfil → Pagos y Facturas</strong> para descargarla siempre que quieras.</p>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;margin:12px 0;">
+          <tr><td style="padding:6px 0;color:#64748b;">Concepto</td><td style="padding:6px 0;text-align:right;font-weight:600;">${invoice.concept}</td></tr>
+          <tr><td style="padding:6px 0;color:#64748b;">Base imponible</td><td style="padding:6px 0;text-align:right;">${formatEur(invoice.subtotalBaseEur)}</td></tr>
+          <tr><td style="padding:6px 0;color:#64748b;">IVA (${invoice.taxRatePct}%)</td><td style="padding:6px 0;text-align:right;">${formatEur(invoice.taxAmountEur)}</td></tr>
+          <tr style="border-top:2px solid #0f172a;"><td style="padding:10px 0 4px;font-weight:800;font-size:15px;">TOTAL FACTURA</td><td style="padding:10px 0 4px;text-align:right;font-weight:800;font-size:16px;">${formatEur(invoice.totalEur)}</td></tr>
+        </table>
+        <p style="margin:12px 0 0;font-size:12px;color:#64748b;">Abre el archivo adjunto <strong>${safeFilename}</strong> para imprimirla o guardarla como PDF.</p>
+      </div>
+    </div>
+  `;
+
+  const mimeMessage = [
+    `To: ${cleanRecipient}`,
+    `Subject: ${encodeMimeHeaderUtf8(subject)}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrapBase6476(encodeBase64Utf8(emailIntroHtml)),
+    '',
+    `--${boundary}`,
+    `Content-Type: text/html; charset="UTF-8"; name="${safeFilename}"`,
+    'Content-Transfer-Encoding: base64',
+    `Content-Disposition: attachment; filename="${safeFilename}"`,
+    '',
+    wrapBase6476(encodeBase64Utf8(invoiceHtml)),
+    '',
+    `--${boundary}--`,
+  ].join('\r\n');
+
+  const rawPayload = toBase64Url(mimeMessage);
+
+  const doSend = async (accessToken: string): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), GMAIL_SEND_TIMEOUT_MS);
+    try {
+      return await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ raw: rawPayload }),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error('Gmail tardó demasiado en responder al enviar la factura. Inténtalo de nuevo.');
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
+  let response = await doSend(token);
+  if (response.status === 401) {
+    cachedGmailAccessToken = null;
+    token = await authorizeGmailSendAccess(params.loginHintEmail);
+    response = await doSend(token);
+  }
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(
+      `Gmail rechazó el envío de la factura (${response.status}).${errText ? ` Detalle: ${errText.slice(0, 140)}` : ''}`
+    );
+  }
+  const data = (await response.json()) as { id?: string };
+  return { messageId: data.id || 'sent' };
+}
+
 

@@ -239,10 +239,32 @@ export interface GuestPass {
   status: 'Activo' | 'Canjeado';
 }
 
+export interface CompletedWorkoutExerciseSnapshot {
+  machineCode: string;
+  machineName: string;
+  muscleGroup: MuscleGroup;
+  trackingMode: 'strength' | 'cardio';
+  completedSets: number;
+  totalSets: number;
+  bestWeightKg: number;
+  summaryLine: string;
+  sets: Array<{
+    weightKg: number;
+    reps: number;
+    completed: boolean;
+  }>;
+}
+
 export interface CompletedWorkout {
   id: string;
   title: string;
   dateLabel: string;
+  dateIso?: string;
+  timeLabel?: string;
+  dayOfWeekIndex?: number; // 0 (Lun) .. 6 (Dom)
+  muscleGroups?: MuscleGroup[];
+  exercises?: CompletedWorkoutExerciseSnapshot[];
+  exerciseSummaries?: string[];
   totalVolumeKg: number;
   totalSets: number;
   durationMin: number;
@@ -316,6 +338,7 @@ export interface ClubOperationsConfig {
   cashOpeningAtMs?: number;
   cashOpeningByName?: string;
   cashFloatEur?: number;
+  issuerCif?: string;
   updatedAtLabel?: string;
 }
 
@@ -639,6 +662,36 @@ export interface DailyCashClosure {
   emailSent: boolean;
   emailSentAtIso?: string;
   notes?: string;
+}
+
+export interface MemberInvoice {
+  id: string;
+  invoiceNumber: string; // FAC-YYYY-0001
+  dateIso: string; // YYYY-MM-DD
+  timeLabel: string; // HH:mm
+  issuerName: string;
+  issuerCif: string; // Blank by default until Dirección fills it
+  issuerAddress: string;
+  issuerEmail: string;
+  memberId?: string;
+  memberCode?: string;
+  memberName: string;
+  memberEmail?: string;
+  memberNif?: string;
+  memberAddress?: string;
+  concept: string;
+  paymentMethod: PaymentMethod;
+  taxRatePct: number; // Standard 21% IVA in Spain
+  subtotalBaseEur: number;
+  taxAmountEur: number;
+  totalEur: number;
+  linkedTransactionId?: string;
+  linkedReceiptNumber?: string;
+  sentToEmail?: string;
+  sentToEmailAtIso?: string;
+  notes?: string;
+  createdByName: string;
+  createdAtMs: number;
 }
 
 

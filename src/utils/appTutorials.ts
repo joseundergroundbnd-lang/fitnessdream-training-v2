@@ -1,6 +1,6 @@
 import type { StandaloneAppId } from './appIdentity';
 
-export type TutorialAppKey = 'socio' | 'coach' | 'direccion';
+export type TutorialAppKey = 'socio' | 'coach' | 'direccion' | 'gestion';
 
 export interface TutorialChapter {
   stepNumber: string;
@@ -16,6 +16,8 @@ export interface AppTutorialAsset {
   exampleBadge: string;
   accentColor: 'cyan' | 'gold';
   voiceName: 'Enceladus';
+  videoAspect?: '9:16' | '16:9';
+  hasPdf?: boolean;
   videoUrl: string;
   videoFilename: string;
   videoPosterUrl: string;
@@ -182,9 +184,77 @@ export const APP_TUTORIALS: Record<TutorialAppKey, AppTutorialAsset> = {
       },
     ],
   },
+  gestion: {
+    key: 'gestion',
+    appLabel: 'Gestión · TPV, Gráficas y Cierre Z',
+    title: 'Vídeo Guía Completa de Gestión (Paso a Paso)',
+    subtitle:
+      'Recorrido práctico punto por punto: conexión en la nube, Apertura de Caja (100 €), TPV con cobro bloqueado, ticket automático y Factura oficial, Calculadora Familia/Grupos con reparto por socio, las 4 gráficas, Cierre Z con arqueo + Gmail + Historial y la tabla de gestiones del día.',
+    exampleBadge: 'Locución profesional · Español de España (Voz Enceladus)',
+    accentColor: 'gold',
+    voiceName: 'Enceladus',
+    videoAspect: '16:9',
+    hasPdf: false,
+    videoUrl: '/dossier/Video-Guia-Completa-Gestion.webm',
+    videoFilename: 'Video-Guia-Completa-Gestion-Enceladus.webm',
+    videoPosterUrl: '/dossier/gestion-guide-video-poster.png',
+    pdfUrl: '',
+    pdfFilename: '',
+    pdfPageCount: 0,
+    pdfPreviewUrls: ['', '', ''],
+    chapters: [
+      {
+        stepNumber: 'PASO 1',
+        title: 'Comprobar Conexión a la Nube y Sincronización',
+        summary:
+          'Verificar la sesión de Google autorizada en verde y el botón «Sincronizar ahora» para que varios ordenadores trabajen al unísono.',
+      },
+      {
+        stepNumber: 'PASO 2',
+        title: 'Apertura de Caja Mañanera y Cambio Inicial (100 €)',
+        summary:
+          'Pulsar «Apertura de Caja» al comenzar la jornada para poner el turno a 0,00 € y confirmar los 100,00 € de fondo de cambio.',
+      },
+      {
+        stepNumber: 'PASO 3',
+        title: 'Uso del TPV, Bloqueo «COBRADO», Ticket y Factura',
+        summary:
+          'Buscar por nº de socio o nombre, cobrar en Metálico o Tarjeta, bloqueo oscuro anti-duplicados con botón Borrar, ticket automático al socio y botón Factura (CIF editable, Email y Perfil).',
+      },
+      {
+        stepNumber: 'PASO 4',
+        title: 'Calculadora Familia / Grupos (-10%) y Reparto Individual',
+        summary:
+          'Calcular el descuento familiar, pulsar «Cargar en el TPV» y asignar cada socio beneficiado para dividir el importe y activar el acceso de todos por separado.',
+      },
+      {
+        stepNumber: 'PASO 5',
+        title: 'Lectura de las 4 Gráficas de Contabilidad',
+        summary:
+          'Gráfica de Metálico (verde), Tarjeta (azul), Combinada Total Caja Z apilada de 7/14 días y Desglose por Concepto.',
+      },
+      {
+        stepNumber: 'PASO 6',
+        title: 'Cierre Z con Calculadora de Arqueo, Gmail e Historial',
+        summary:
+          'Contar billetes y monedas dejando los 100 € fijos de cambio, verificar el efectivo exacto a retirar, enviar el Excel por Gmail a los correos y guardar la Z en el Historial.',
+      },
+      {
+        stepNumber: 'PASO 7',
+        title: 'Tabla de Gestiones y Cobros del Día',
+        summary:
+          'Revisar hora, número de ticket, socio, concepto y método de cada cobro, emitir facturas desde cualquier fila o anular un error al instante.',
+      },
+    ],
+  },
 };
 
-export function resolveTutorialAppKey(appId: StandaloneAppId | 'socio' | 'coach' | 'direccion'): TutorialAppKey {
+export function resolveTutorialAppKey(
+  appId: StandaloneAppId | 'socio' | 'coach' | 'direccion' | 'gestion'
+): TutorialAppKey {
+  if (appId === 'gestion') {
+    return 'gestion';
+  }
   if (appId === 'coach-javi' || appId === 'coach-joel' || appId === 'coach') {
     return 'coach';
   }
@@ -194,6 +264,8 @@ export function resolveTutorialAppKey(appId: StandaloneAppId | 'socio' | 'coach'
   return 'socio';
 }
 
-export function getAppTutorialAsset(appId: StandaloneAppId | 'socio' | 'coach' | 'direccion'): AppTutorialAsset {
+export function getAppTutorialAsset(
+  appId: StandaloneAppId | 'socio' | 'coach' | 'direccion' | 'gestion'
+): AppTutorialAsset {
   return APP_TUTORIALS[resolveTutorialAppKey(appId)];
 }

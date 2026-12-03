@@ -6,16 +6,22 @@ import {
   buildDailyRevenueChartSeries,
   buildExactDenominationsForAmount,
   buildGymAccessToroPack,
+  buildInvoiceNoticeMessageText,
+  buildNextInvoiceNumber,
+  buildPurchaseTicketMessageText,
   calculateMembershipQuote,
+  calculateSpanishInvoiceBreakdown,
   computeDailyCashSummary,
   computeDrawerTotalFromDenominations,
   computeMemberPaymentSummary,
   consumeGymAccessToroToken,
+  filterInvoicesForMember,
   filterTransactionsForMember,
   matchesMemberSearchQuery,
   mergeOrAddGymAccessToroPack,
+  splitGroupQuoteAmongMembers,
 } from './accountingLogic';
-import type { AccountingTransaction, DailyCashClosure } from '../types/gym';
+import type { AccountingTransaction, DailyCashClosure, MemberInvoice } from '../types/gym';
 
 test('calculateMembershipQuote applies official 44€, 115€, 10€, 25€ tariffs and 10% family/couple discount accurately', () => {
   const monthlySingle = calculateMembershipQuote({
@@ -393,4 +399,89 @@ test('matchesMemberSearchQuery finds members by name, alias, full code, or plain
   assert.equal(matchesMemberSearchQuery(jesus, 'jesus'), true);
   assert.equal(matchesMemberSearchQuery(jesus, '8'), false);
 });
+
+test('splitGroupQuoteAmongMembers divides family/group totals to the exact cent across all members', () => {
+  const couple = splitGroupQuoteAmongMembers(79.2, 88, 2);
+  assert.equal(couple.length, 2);
+  assert.equal(couple[0].finalAmountEur, 39.6);
+  assert.equal(couple[1].finalAmountEur, 39.6);
+  assert.equal(couple[0].baseAmountEur, 44);
+
+  const trio = splitGroupQuoteAmongMembers(100, 111.11, 3);
+  assert.equal(trio.length, 3);
+  const sumFinal = Math.round(trio.reduce((s, x) => s + x.finalAmountEur, 0) * 100);
+  const sumBase = Math.round(trio.reduce((s, x) => s + x.baseAmountEur, 0) * 100);
+  assert.equal(sumFinal, 10000);
+  assert.equal(sumBase, 11111);
+  assert.equal(trio[0].finalAmountEur, 33.34);
+  assert.equal(trio[1].finalAmountEur, 33.33);
+  assert.equal(trio[2].finalAmountEur, 33.33);
+});
+
+test('calculateSpanishInvoiceBreakdown and buildNextInvoiceNumber compute IVA 21% and sequential FAC codes', () => {
+  const br = calculateSpanishInvoiceBreakdown(44, 21);
+  assert.equal(br.totalEur, 44);
+  assert.equal(br.subtotalBaseEur, 36.36);
+  assert.equal(br.taxAmountEur, 7.64);
+  assert.equal(Math.round((br.subtotalBaseEur + br.taxAmountEur) * 100), 4400);
+
+  assert.equal(buildNextInvoiceNumber('2026-12-03', []), 'FAC-2026-0001');
+
+  const sampleInv: MemberInvoice = {
+    id: 'inv_1',
+    invoiceNumber: 'FAC-2026-0007',
+    dateIso: '2026-12-03',
+    timeLabel: '10:30',
+    issuerName: 'FitnessDreams Benidorm',
+    issuerCif: '',
+    issuerAddress: 'Benidorm',
+    issuerEmail: 'fitnessdream472@gmail.com',
+    memberId: 'uid_jose',
+    memberCode: 'FD-0001',
+    memberName: 'José Hernández',
+    concept: 'Cuota Mensual',
+    paymentMethod: 'tarjeta',
+    taxRatePct: 21,
+    subtotalBaseEur: 36.36,
+    taxAmountEur: 7.64,
+    totalEur: 44,
+    createdByName: 'Dirección',
+    createdAtMs: 1000,
+  };
+  assert.equal(buildNextInvoiceNumber('2026-12-03', [sampleInv]), 'FAC-2026-0008');
+  assert.equal(filterInvoicesForMember([sampleInv], { memberId: 'uid_jose' }).length, 1);
+
+  const noticeText = buildInvoiceNoticeMessageText(sampleInv);
+  assert.match(noticeText, /FAC-2026-0007/);
+  assert.match(noticeText, /44,00 €/);
+});
+
+test('buildPurchaseTicketMessageText formats receipt number, concept, method, and total for member chat', () => {
+  const tx: AccountingTransaction = {
+    id: 'tx_msg_1',
+    receiptNumber: 'FD-261203-004',
+    dateIso: '2026-12-03',
+    timeLabel: '11:15',
+    memberId: 'uid_unai',
+    memberCode: 'FD-0003',
+    memberName: 'Unai Martínez',
+    concept: 'Cuota Mensual (Familia -10%)',
+    category: 'mensualidad',
+    paymentMethod: 'efectivo',
+    baseAmountEur: 44,
+    discountPct: 10,
+    discountLabel: 'Pareja / Familia -10%',
+    finalAmountEur: 39.6,
+    status: 'cobrada',
+    source: 'tpv',
+    recordedByName: 'Dirección',
+    createdAtMs: 5000,
+  };
+  const text = buildPurchaseTicketMessageText(tx);
+  assert.match(text, /TICKET DE COMPRA/);
+  assert.match(text, /FD-261203-004/);
+  assert.match(text, /39,60 €/);
+  assert.match(text, /-10%/);
+});
+
 

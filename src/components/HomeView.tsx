@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Award,
@@ -9,12 +9,15 @@ import {
   Dumbbell,
   Flame,
   QrCode,
+  RotateCcw,
   ShieldAlert,
   Swords,
   UserCog,
+  X,
 } from 'lucide-react';
 import type {
   CoachRoutine,
+  CompletedWorkout,
   ConstancyPeriod,
   GymClassSession,
   MainTab,
@@ -22,14 +25,20 @@ import type {
   PeerWorkoutChallenge,
 } from '../types/gym';
 import {
+  buildWeeklyRingSchedule,
   computeConstancyPeriodStats,
   getDisplayAlias,
 } from '../utils/memberExperience';
 
 interface HomeViewProps {
   profile: MemberProfile;
+  completedWorkouts: CompletedWorkout[];
+  activeExercisesCount?: number;
   latestCoachRoutine: CoachRoutine | undefined;
   onStartCoachRoutine: (routine: CoachRoutine) => void;
+  onRepeatCompletedWorkout?: (workout: CompletedWorkout) => void;
+  requestedRingDateIso?: string | null;
+  onConsumeRequestedRingDateIso?: () => void;
   bookedClasses: GymClassSession[];
   todayPeerChallenges: PeerWorkoutChallenge[];
   onNavigate: (tab: MainTab) => void;
@@ -37,7 +46,6 @@ interface HomeViewProps {
   onOpenProfileModal: () => void;
 }
 
-const WEEK_LABELS = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
 const PERIOD_OPTIONS: { id: ConstancyPeriod; label: string }[] = [
   { id: 'semanal', label: 'Semanal' },
   { id: 'mensual', label: 'Mensual' },
@@ -46,8 +54,13 @@ const PERIOD_OPTIONS: { id: ConstancyPeriod; label: string }[] = [
 
 export const HomeView: React.FC<HomeViewProps> = ({
   profile,
+  completedWorkouts,
+  activeExercisesCount = 0,
   latestCoachRoutine,
   onStartCoachRoutine,
+  onRepeatCompletedWorkout,
+  requestedRingDateIso,
+  onConsumeRequestedRingDateIso,
   bookedClasses,
   todayPeerChallenges,
   onNavigate,
@@ -55,13 +68,57 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenProfileModal,
 }) => {
   const [period, setPeriod] = useState<ConstancyPeriod>('semanal');
-  const constancy = computeConstancyPeriodStats(profile, period);
+  const [selectedDayIso, setSelectedDayIso] = useState<string | null>(null);
+  const ringSectionRef = useRef<HTMLDivElement | null>(null);
+
+  const weekDays = useMemo(
+    () => buildWeeklyRingSchedule(completedWorkouts, profile.weeklyDaysDone),
+    [completedWorkouts, profile.weeklyDaysDone]
+  );
+
+  const todaySlot = useMemo(() => weekDays.find((d) => d.isToday), [weekDays]);
+  const completedThisWeekCount = useMemo(
+    () => weekDays.filter((d) => d.done).length,
+    [weekDays]
+  );
+
+  const effectiveProfileForRing = useMemo(
+    () => ({
+      ...profile,
+      weeklyCompletedSessions: Math.max(profile.weeklyCompletedSessions, completedThisWeekCount),
+    }),
+    [profile, completedThisWeekCount]
+  );
+
+  const constancy = computeConstancyPeriodStats(effectiveProfileForRing, period);
   const displayAlias = getDisplayAlias(profile.alias, profile.name);
   const isOverdue = profile.feeStatus === 'pendiente';
+
+  useEffect(() => {
+    if (!requestedRingDateIso) return;
+    setPeriod('semanal');
+    setSelectedDayIso(requestedRingDateIso);
+    onConsumeRequestedRingDateIso?.();
+  }, [requestedRingDateIso, onConsumeRequestedRingDateIso]);
+
+  const selectedDay = useMemo(
+    () => (selectedDayIso ? weekDays.find((d) => d.dateIso === selectedDayIso) ?? null : null),
+    [selectedDayIso, weekDays]
+  );
+
+  const todayWorkouts = todaySlot?.workouts ?? [];
+  const finishedTodayAndCleared = todayWorkouts.length > 0 && activeExercisesCount === 0;
 
   const ringRadius = 56;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - constancy.pct / 100);
+
+  const handleInspectTodayInRing = () => {
+    if (!todaySlot) return;
+    setPeriod('semanal');
+    setSelectedDayIso(todaySlot.dateIso);
+    ringSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
 
   return (
     <div className="space-y-6">
@@ -167,7 +224,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
 
         {/* Right: Aro de Constancia (Semanal / Mensual / Anual) */}
-        <div className="lg:col-span-6 rounded-2xl bg-[#0D121B] border border-white/10 p-6 flex flex-col justify-between gap-5">
+        <div
+          ref={ringSectionRef}
+          className="lg:col-span-6 rounded-2xl bg-[#0D121B] border border-white/10 p-6 flex flex-col justify-between gap-5"
+        >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-xl sm:text-2xl font-bold text-white">
@@ -205,7 +265,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-5 sm:gap-6">
+          <div className="flex flex-col sm:flex-row items-center gap-5 sm:gap-6">
             <div className="relative w-32 h-32 shrink-0 flex items-center justify-center">
               <svg className="w-32 h-32 -rotate-90" viewBox="0 0 132 132" aria-hidden="true">
                 <circle
@@ -237,7 +297,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 space-y-3 min-w-0">
+            <div className="w-full flex-1 space-y-3 min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs text-slate-400">Racha activa</span>
                 <span className="inline-flex items-center gap-1 text-sm font-mono tabular-nums font-bold text-[#33C1FF]">
@@ -247,25 +307,67 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
 
               {period === 'semanal' ? (
-                <div className="grid grid-cols-7 gap-1.5">
-                  {WEEK_LABELS.map((day, idx) => {
-                    const done = profile.weeklyDaysDone[idx];
-                    return (
-                      <div key={day} className="flex flex-col items-center gap-1">
-                        <span className="text-[10px] text-slate-400 font-medium">{day}</span>
-                        <div
-                          className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-mono ${
-                            done
-                              ? 'bg-[#00A8FF] text-[#04070D] font-bold'
-                              : 'bg-[#131B28] text-slate-500 border border-white/8'
+                <div className="space-y-2">
+                  <div className="grid grid-cols-7 gap-1.5">
+                    {weekDays.map((day) => {
+                      const isSelected = selectedDayIso === day.dateIso;
+                      return (
+                        <button
+                          key={day.dateIso}
+                          type="button"
+                          onClick={() =>
+                            setSelectedDayIso((prev) =>
+                              prev === day.dateIso ? null : day.dateIso
+                            )
+                          }
+                          aria-pressed={isSelected}
+                          aria-label={`${day.fullLabel} ${day.shortDateLabel}: ${
+                            day.workouts.length > 0
+                              ? `${day.workouts.length} rutina completada`
+                              : day.done
+                              ? 'completado'
+                              : 'sin entrenamiento'
                           }`}
-                          aria-label={`${day}: ${done ? 'completado' : 'pendiente'}`}
+                          className={`group flex flex-col items-center gap-1 py-1.5 rounded-xl border transition-all cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#00A8FF]/18 border-[#00A8FF] ring-1 ring-[#00A8FF]/40'
+                              : day.isToday
+                              ? 'bg-[#131B28]/80 border-[#00A8FF]/40 hover:border-[#00A8FF]'
+                              : 'bg-transparent border-transparent hover:bg-white/5 hover:border-white/10'
+                          }`}
                         >
-                          {done ? <Check className="w-3.5 h-3.5" /> : '·'}
-                        </div>
-                      </div>
-                    );
-                  })}
+                          <span
+                            className={`text-[10px] font-bold ${
+                              isSelected || day.isToday ? 'text-[#33C1FF]' : 'text-slate-400'
+                            }`}
+                          >
+                            {day.shortLabel}
+                          </span>
+                          <span
+                            className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-mono transition-transform group-hover:scale-105 ${
+                              day.done
+                                ? 'bg-[#00A8FF] text-[#04070D] font-bold shadow-[0_0_12px_rgba(0,168,255,0.35)]'
+                                : day.isToday
+                                ? 'bg-[#131B28] text-white border border-[#00A8FF]/60 font-semibold'
+                                : 'bg-[#131B28] text-slate-400 border border-white/10'
+                            }`}
+                          >
+                            {day.done ? <Check className="w-4 h-4 stroke-[2.75]" /> : day.dayNumber}
+                          </span>
+                          <span
+                            className={`text-[9px] font-mono tabular-nums ${
+                              day.isToday ? 'text-[#33C1FF] font-bold' : 'text-slate-500'
+                            }`}
+                          >
+                            {day.isToday ? 'Hoy' : day.dayNumber}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Pulsa cualquier día del aro para ver la rutina que has entrenado.
+                  </p>
                 </div>
               ) : (
                 <div className="rounded-xl bg-[#06080D] border border-white/8 p-3 space-y-1">
@@ -283,68 +385,273 @@ export const HomeView: React.FC<HomeViewProps> = ({
               )}
             </div>
           </div>
+
+          {/* Interactive Daily Routine Detail Panel inside Aro Semanal */}
+          {period === 'semanal' && selectedDay && (
+            <div className="rounded-xl bg-[#06080D] border border-[#00A8FF]/35 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/8">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#33C1FF]">
+                    {selectedDay.fullLabel} {selectedDay.shortDateLabel}
+                    {selectedDay.isToday ? ' · Hoy' : ''}
+                  </p>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    {selectedDay.workouts.length > 0
+                      ? `${selectedDay.workouts.length} ${
+                          selectedDay.workouts.length === 1
+                            ? 'rutina guardada'
+                            : 'rutinas guardadas'
+                        }`
+                      : selectedDay.done
+                      ? 'Asistencia registrada en el club'
+                      : 'Día sin rutina registrada'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDayIso(null)}
+                  aria-label="Cerrar detalle del día"
+                  className="min-h-[34px] min-w-[34px] rounded-lg bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {selectedDay.workouts.length > 0 ? (
+                <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
+                  {selectedDay.workouts.map((workout) => (
+                    <div
+                      key={workout.id}
+                      className="rounded-xl bg-[#0D121B] border border-white/10 p-3.5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-bold text-white leading-snug">
+                            {workout.title}
+                          </h3>
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-400 mt-1 font-mono tabular-nums">
+                            {workout.timeLabel && <span>{workout.timeLabel} h</span>}
+                            <span>{workout.durationMin} min</span>
+                            <span>·</span>
+                            <span>{workout.totalSets} series</span>
+                            {workout.totalVolumeKg > 0 && (
+                              <>
+                                <span>·</span>
+                                <span className="text-[#33C1FF] font-semibold">
+                                  {workout.totalVolumeKg.toLocaleString('es-ES')} kg
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {workout.exercises &&
+                          workout.exercises.length > 0 &&
+                          onRepeatCompletedWorkout && (
+                            <button
+                              type="button"
+                              onClick={() => onRepeatCompletedWorkout(workout)}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-[#00A8FF]/15 hover:bg-[#00A8FF] text-[#33C1FF] hover:text-[#04070D] border border-[#00A8FF]/35 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Repetir
+                            </button>
+                          )}
+                      </div>
+
+                      {workout.muscleGroups && workout.muscleGroups.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {workout.muscleGroups.map((mg) => (
+                            <span
+                              key={mg}
+                              className="text-[10px] font-mono font-semibold text-[#33C1FF] bg-[#00A8FF]/10 border border-[#00A8FF]/25 px-2 py-0.5 rounded-md"
+                            >
+                              {mg}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {workout.exercises && workout.exercises.length > 0 ? (
+                        <ul className="space-y-1.5 border-t border-white/8 pt-2.5">
+                          {workout.exercises.map((ex, idx) => (
+                            <li
+                              key={`${workout.id}-${ex.machineCode}-${idx}`}
+                              className="text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1 py-1 border-b border-white/[0.04] last:border-b-0"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-semibold text-white">{ex.machineName}</span>
+                                <span className="text-[11px] text-slate-500 ml-1.5">
+                                  {ex.muscleGroup}
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-mono tabular-nums text-slate-300 shrink-0">
+                                {ex.trackingMode === 'cardio'
+                                  ? `${ex.sets.reduce((sum, s) => sum + s.reps, 0)} min${
+                                      ex.bestWeightKg > 0 ? ` · Niv. ${ex.bestWeightKg}` : ''
+                                    }`
+                                  : ex.sets
+                                      .slice(0, 5)
+                                      .map((s) => `${s.weightKg}kg×${s.reps}`)
+                                      .join(' · ')}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : workout.exerciseSummaries && workout.exerciseSummaries.length > 0 ? (
+                        <ul className="space-y-1 border-t border-white/8 pt-2.5">
+                          {workout.exerciseSummaries.map((line, idx) => (
+                            <li
+                              key={`${workout.id}-sum-${idx}`}
+                              className="text-xs text-slate-300 flex items-start gap-2"
+                            >
+                              <span className="text-[#00A8FF] font-bold">•</span>
+                              <span>{line}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : selectedDay.done ? (
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Tienes asistencia registrada este día. Cuando termines tus ejercicios en{' '}
+                  <strong className="text-white">Entreno</strong> y pulses{' '}
+                  <strong className="text-[#33C1FF]">Rutina terminada</strong>, aquí verás cada
+                  ejercicio, series y pesos realizados.
+                </p>
+              ) : (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p className="text-xs text-slate-400">
+                    Sin entrenamiento registrado el {selectedDay.fullLabel}{' '}
+                    {selectedDay.shortDateLabel}.
+                  </p>
+                  {selectedDay.isToday && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('entreno')}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Dumbbell className="w-3.5 h-3.5" />
+                      Empezar entreno
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </section>
 
-      {/* 3. Rutina del Coach recibida + Botón Iniciar Entrenamiento */}
-      <section className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-4 min-w-0">
-            {latestCoachRoutine ? (
-              <img
-                src={latestCoachRoutine.coachAvatar}
-                alt={`Coach ${latestCoachRoutine.coachName}`}
-                referrerPolicy="no-referrer"
-                className="w-14 h-16 rounded-xl object-cover object-top border border-[#00A8FF]/50 shrink-0"
-              />
-            ) : (
-              <div className="w-14 h-16 rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 flex items-center justify-center shrink-0">
-                <Dumbbell className="w-6 h-6 text-[#33C1FF]" />
+      {/* 3. Rutina de Hoy (se oculta al terminar y pasa al Aro Semanal) */}
+      <section
+        className={`rounded-2xl border p-5 sm:p-6 space-y-4 ${
+          finishedTodayAndCleared
+            ? 'bg-emerald-950/20 border-emerald-500/35'
+            : 'bg-[#0D121B] border-white/10'
+        }`}
+      >
+        {finishedTodayAndCleared ? (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-14 h-16 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-7 h-7 text-emerald-400" />
               </div>
-            )}
-
-            <div className="min-w-0">
-              <p className="text-xs font-semibold text-[#33C1FF]">
-                {latestCoachRoutine
-                  ? `Rutina de Coach ${latestCoachRoutine.coachName} · ${latestCoachRoutine.sentAt}`
-                  : 'Tu entrenamiento de hoy'}
-              </p>
-              <h2 className="text-xl sm:text-2xl font-bold text-white truncate mt-0.5">
-                {latestCoachRoutine ? latestCoachRoutine.title : 'Entrena por tu cuenta o con Coach'}
-              </h2>
-              {latestCoachRoutine && (
-                <p className="text-xs text-slate-400 mt-0.5 truncate">
-                  {latestCoachRoutine.exercises.length} ejercicios · {latestCoachRoutine.frequency} · Pulsa para abrir en Entreno
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-emerald-400">
+                  Entrenamiento de hoy terminado · Guardado en tu Aro Semanal
                 </p>
-              )}
+                <h2 className="text-xl sm:text-2xl font-bold text-white truncate mt-0.5">
+                  {todayWorkouts[0].title}
+                  {todayWorkouts.length > 1 ? ` (+${todayWorkouts.length - 1})` : ''}
+                </h2>
+                <p className="text-xs text-slate-300 mt-0.5 font-mono tabular-nums">
+                  {todayWorkouts[0].totalSets} series ·{' '}
+                  {todayWorkouts[0].totalVolumeKg.toLocaleString('es-ES')} kg ·{' '}
+                  {todayWorkouts[0].durationMin} min · Pulsa el día de hoy en el aro para verla
+                </p>
+              </div>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {latestCoachRoutine && (
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               <button
                 type="button"
-                onClick={() => onStartCoachRoutine(latestCoachRoutine)}
+                onClick={handleInspectTodayInRing}
                 className="min-h-[46px] px-5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-bold text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Dumbbell className="w-4 h-4" />
-                Abrir mi rutina
+                <CalendarCheck className="w-4 h-4" />
+                Ver rutina hecha hoy
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => onNavigate('entreno')}
-              className={`min-h-[46px] px-5 rounded-xl font-bold text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-                latestCoachRoutine
-                  ? 'bg-[#131B28] hover:border-[#00A8FF] border border-white/15 text-white'
-                  : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D]'
-              }`}
-            >
-              Iniciar entrenamiento
-              <ArrowRight className="w-4 h-4" />
-            </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('entreno')}
+                className="min-h-[46px] px-4 rounded-xl bg-[#131B28] hover:border-[#00A8FF] border border-white/15 text-white font-bold text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Hacer otro entreno
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-4 min-w-0">
+              {latestCoachRoutine ? (
+                <img
+                  src={latestCoachRoutine.coachAvatar}
+                  alt={`Coach ${latestCoachRoutine.coachName}`}
+                  referrerPolicy="no-referrer"
+                  className="w-14 h-16 rounded-xl object-cover object-top border border-[#00A8FF]/50 shrink-0"
+                />
+              ) : (
+                <div className="w-14 h-16 rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 flex items-center justify-center shrink-0">
+                  <Dumbbell className="w-6 h-6 text-[#33C1FF]" />
+                </div>
+              )}
+
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[#33C1FF]">
+                  {latestCoachRoutine
+                    ? `Rutina de Coach ${latestCoachRoutine.coachName} · ${latestCoachRoutine.sentAt}`
+                    : 'Tu entrenamiento de hoy'}
+                </p>
+                <h2 className="text-xl sm:text-2xl font-bold text-white truncate mt-0.5">
+                  {latestCoachRoutine ? latestCoachRoutine.title : 'Entrena por tu cuenta o con Coach'}
+                </h2>
+                {latestCoachRoutine && (
+                  <p className="text-xs text-slate-400 mt-0.5 truncate">
+                    {latestCoachRoutine.exercises.length} ejercicios · {latestCoachRoutine.frequency} · Pulsa para abrir en Entreno
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {latestCoachRoutine && (
+                <button
+                  type="button"
+                  onClick={() => onStartCoachRoutine(latestCoachRoutine)}
+                  className="min-h-[46px] px-5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-bold text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Dumbbell className="w-4 h-4" />
+                  Abrir mi rutina
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate('entreno')}
+                className={`min-h-[46px] px-5 rounded-xl font-bold text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                  latestCoachRoutine
+                    ? 'bg-[#131B28] hover:border-[#00A8FF] border border-white/15 text-white'
+                    : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D]'
+                }`}
+              >
+                {activeExercisesCount > 0 ? 'Continuar entrenamiento' : 'Iniciar entrenamiento'}
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 4. Clases Reservadas + Retos Gym Bro de Hoy */}

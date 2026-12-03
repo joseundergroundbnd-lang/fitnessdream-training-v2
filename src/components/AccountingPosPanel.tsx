@@ -15,9 +15,11 @@ import {
   CreditCard,
   Download,
   FileSpreadsheet,
+  FileText,
   History,
   Lock,
   Mail,
+  PlayCircle,
   Plus,
   Receipt,
   RefreshCw,
@@ -37,6 +39,7 @@ import type {
   CashDenominationCounts,
   ClubOperationsConfig,
   DailyCashClosure,
+  MemberInvoice,
   PaymentMethod,
 } from '../types/gym';
 import type { DirectoryMemberWithSource } from '../utils/memberSync';
@@ -63,6 +66,7 @@ import {
   isValidEmailAddress,
   matchesMemberSearchQuery,
   roundEur,
+  splitGroupQuoteAmongMembers,
   type CalculatorPlanId,
 } from '../utils/accountingLogic';
 import {
@@ -70,6 +74,7 @@ import {
   downloadClosureExcel,
 } from '../utils/accountingExcel';
 import { MemberAvatar, MemberPhotoLightbox } from './MemberPhotoTools';
+import { InvoiceGeneratorModal, type InvoiceDraftSeed } from './InvoiceGeneratorModal';
 import {
   authorizeGmailSendAccess,
   hasCachedGmailSendToken,
@@ -82,6 +87,7 @@ interface AccountingPosPanelProps {
   directoryMembers: DirectoryMemberWithSource[];
   transactions: AccountingTransaction[];
   closures: DailyCashClosure[];
+  invoices?: MemberInvoice[];
   cloudClosureIds?: string[];
   clubOperationsConfig?: ClubOperationsConfig;
   emailRecipients: string[];
@@ -90,11 +96,23 @@ interface AccountingPosPanelProps {
     tx: AccountingTransaction,
     grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' }
   ) => Promise<{ savedToCloud: boolean; error?: string }>;
+  onRecordGroupSales?: (
+    items: Array<{
+      tx: AccountingTransaction;
+      grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' };
+    }>
+  ) => Promise<{ savedCount: number; cloudSyncedCount: number; error?: string }>;
   onVoidSale: (txId: string, reason: string) => Promise<void>;
   onSaveClosure: (closure: DailyCashClosure) => Promise<{ savedToCloud: boolean; error?: string }>;
   onMarkClosureEmailSent: (
     closureId: string,
     recipients: string[],
+    sentAtIso: string
+  ) => Promise<void>;
+  onSaveInvoice?: (invoice: MemberInvoice) => Promise<{ savedToCloud: boolean; error?: string }>;
+  onMarkInvoiceEmailSent?: (
+    invoiceId: string,
+    recipientEmail: string,
     sentAtIso: string
   ) => Promise<void>;
   onOpenMorningCashRegister?: () => Promise<{
@@ -103,6 +121,7 @@ interface AccountingPosPanelProps {
     dateIso: string;
     error?: string;
   }>;
+  onOpenGestionVideoTutorial?: () => void;
   onRefreshCloudSync?: () => Promise<{ count: number; error?: string }>;
   isRefreshingCloud?: boolean;
   onSignInGoogle?: (loginHintEmail?: string) => Promise<void>;
@@ -138,15 +157,20 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   directoryMembers,
   transactions,
   closures,
+  invoices = [],
   cloudClosureIds,
   clubOperationsConfig,
   emailRecipients,
   onUpdateEmailRecipients,
   onRecordSale,
+  onRecordGroupSales,
   onVoidSale,
   onSaveClosure,
   onMarkClosureEmailSent,
+  onSaveInvoice,
+  onMarkInvoiceEmailSent,
   onOpenMorningCashRegister,
+  onOpenGestionVideoTutorial,
   onRefreshCloudSync,
   isRefreshingCloud = false,
   onSignInGoogle,
@@ -163,6 +187,15 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     tone: 'ok' | 'warn' | 'err';
     text: string;
   } | null>(null);
+
+  // Invoice Generator Modal seed
+  const [invoiceSeed, setInvoiceSeed] = useState<InvoiceDraftSeed | null>(null);
+
+  // Family / Group Multi-Member Split Mode (populated when Calculator quote has >1 person)
+  const [groupSplitSlots, setGroupSplitSlots] = useState<
+    Array<{ memberId: string; walkInName: string }>
+  >([]);
+  const [groupSplitPlanLabel, setGroupSplitPlanLabel] = useState<string>('Cuota Mensual');
 
   // TPV / Cash Register state
   const [memberSearchQuery, setMemberSearchQuery] = useState<string>('');
@@ -370,6 +403,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     setPosBaseEur(String(preset.priceEur));
     setPosDiscountPct(0);
     setPosDiscountLabel('');
+    setGroupSplitSlots([]);
     setLastChargedTxId(null);
     setPosNotice(null);
   };
@@ -384,10 +418,30 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     setPosDiscountPct(quote.appliedDiscountPct);
     setPosDiscountLabel(quote.appliedDiscountPct > 0 ? quote.discountLabel : '');
     setLastChargedTxId(null);
-    setPosNotice({
-      tone: 'ok',
-      text: `Presupuesto cargado en el TPV: ${formatEur(quote.totalEur)}. Pulsa Metálico o Tarjeta para cobrar.`,
-    });
+
+    if (quote.peopleCount > 1) {
+      setGroupSplitPlanLabel(quote.plan.label);
+      setGroupSplitSlots(
+        Array.from({ length: quote.peopleCount }, (_, idx) => ({
+          memberId: idx === 0 ? selectedMemberId : '',
+          walkInName: '',
+        }))
+      );
+      setPosNotice({
+        tone: 'ok',
+        text: `Modo Familia / Grupo (${quote.peopleCount} socios) cargado en el TPV: ${formatEur(
+          quote.totalEur
+        )} total (${formatEur(quote.perPersonEur)}/socio). Selecciona abajo los ${
+          quote.peopleCount
+        } socios beneficiados para dividir el pago y activarlos por separado.`,
+      });
+    } else {
+      setGroupSplitSlots([]);
+      setPosNotice({
+        tone: 'ok',
+        text: `Presupuesto cargado en el TPV: ${formatEur(quote.totalEur)}. Pulsa Metálico o Tarjeta para cobrar.`,
+      });
+    }
   };
 
   const handleOpenMorningShift = async () => {
@@ -461,6 +515,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     setSelectedMemberId('');
     setMemberSearchQuery('');
     setWalkInName('');
+    setGroupSplitSlots([]);
     setPosNotes('');
     setPosNotice(null);
   };
@@ -484,6 +539,125 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         tone: 'err',
         text: 'Introduce un importe mayor que 0,00 € para registrar el cobro.',
       });
+      return;
+    }
+
+    // FAMILY / GROUP SPLIT FLOW: Divide amount among N members and activate each separately!
+    if (groupSplitSlots.length > 1) {
+      const missingIndex = groupSplitSlots.findIndex(
+        (slot) => !slot.memberId && !slot.walkInName.trim()
+      );
+      if (missingIndex >= 0) {
+        setPosNotice({
+          tone: 'err',
+          text: `Selecciona el socio nº ${missingIndex + 1} (o escribe su nombre) antes de cobrar para poder activar a los ${groupSplitSlots.length} miembros por separado.`,
+        });
+        return;
+      }
+
+      const chosenMemberIds = groupSplitSlots.map((s) => s.memberId).filter(Boolean);
+      if (new Set(chosenMemberIds).size !== chosenMemberIds.length) {
+        setPosNotice({
+          tone: 'err',
+          text: 'Has elegido al mismo socio dos veces en el grupo. Selecciona un socio distinto en cada hueco para activarlos por separado.',
+        });
+        return;
+      }
+
+      const shares = splitGroupQuoteAmongMembers(
+        posFinalEur,
+        parsedPosBase,
+        groupSplitSlots.length
+      );
+      const now = new Date();
+      const baseTimeMs = now.getTime();
+      const runningTxs = [...transactions];
+      const batchItems: Array<{
+        tx: AccountingTransaction;
+        grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' };
+      }> = [];
+
+      for (let i = 0; i < groupSplitSlots.length; i++) {
+        const slot = groupSplitSlots[i];
+        const share = shares[i];
+        const memberObj = directoryMembers.find((m) => m.id === slot.memberId);
+        const memberDisplayName = memberObj
+          ? memberObj.alias
+            ? `${memberObj.name} (@${memberObj.alias})`
+            : memberObj.name
+          : slot.walkInName.trim();
+        const receiptNumber = buildNextReceiptNumber(selectedDateIso, runningTxs);
+        const discountTag =
+          posDiscountPct > 0
+            ? ` · ${posDiscountLabel || `Dto -${posDiscountPct}%`}`
+            : '';
+        const tx: AccountingTransaction = {
+          id: `tx_${baseTimeMs}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+          receiptNumber,
+          dateIso: selectedDateIso,
+          timeLabel: formatTimeHHmm(now),
+          memberId: memberObj?.id,
+          memberCode: memberObj?.memberCode,
+          memberName: memberDisplayName,
+          concept: `${groupSplitPlanLabel} · Grupo/Familia (${i + 1}/${groupSplitSlots.length}${discountTag})`,
+          category: posCategory,
+          paymentMethod: method,
+          baseAmountEur: share.baseAmountEur,
+          discountPct: posDiscountPct,
+          discountLabel: posDiscountLabel || undefined,
+          finalAmountEur: share.finalAmountEur,
+          status: 'cobrada',
+          source: 'tpv',
+          recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
+          notes: posNotes.trim()
+            ? `${posNotes.trim()} · Pago dividido entre ${groupSplitSlots.length} socios (total ${formatEur(posFinalEur)})`
+            : `Pago familiar/grupal dividido entre ${groupSplitSlots.length} socios (total ${formatEur(posFinalEur)})`,
+          createdAtMs: baseTimeMs + i,
+        };
+        runningTxs.unshift(tx);
+        const grantGymPass =
+          memberObj && (posCategory === 'pase-dia' || posCategory === 'pase-semana')
+            ? { memberId: memberObj.id, passType: posCategory as 'pase-dia' | 'pase-semana' }
+            : undefined;
+        batchItems.push({ tx, grantGymPass });
+      }
+
+      setCharging(true);
+      setPosNotice(null);
+      try {
+        let cloudSyncedCount = 0;
+        let errText: string | undefined;
+        if (onRecordGroupSales) {
+          const res = await onRecordGroupSales(batchItems);
+          cloudSyncedCount = res.cloudSyncedCount;
+          errText = res.error;
+        } else {
+          for (const item of batchItems) {
+            const r = await onRecordSale(item.tx, item.grantGymPass);
+            if (r.savedToCloud) cloudSyncedCount += 1;
+            if (r.error && !errText) errText = r.error;
+          }
+        }
+        setLastChargedTxId(batchItems[0].tx.id);
+        const namesList = batchItems.map((b) => b.tx.memberName).join(', ');
+        setGroupSplitSlots([]);
+        setPosNotes('');
+        setPosNotice({
+          tone: cloudSyncedCount === batchItems.length ? 'ok' : 'warn',
+          text: `COBRO FAMILIA / GRUPO COMPLETADO (${formatEur(posFinalEur)} en ${
+            method === 'efectivo' ? 'Metálico' : 'Tarjeta'
+          }) · Dividido en ${batchItems.length} tickets individuales y activados por separado: ${namesList}. Cada socio recibió su ticket en su App.${
+            errText ? ` Aviso nube: ${errText}` : ''
+          }`,
+        });
+      } catch (err) {
+        setPosNotice({
+          tone: 'err',
+          text: err instanceof Error ? err.message : 'No se pudo completar el cobro grupal.',
+        });
+      } finally {
+        setCharging(false);
+      }
       return;
     }
 
@@ -530,7 +704,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         ? ` · Añadido Bono Toro con Mancuernas (${
             grantGymPass.passType === 'pase-semana' ? '7 fichas' : '1 ficha'
           }) a ${selectedMember?.name}.`
-        : '';
+        : selectedMember
+          ? ' · Ticket enviado a su App Socio y guardado en su Historial de Pagos.'
+          : '';
       const cloudNote = res.savedToCloud
         ? ' Sincronizado en la nube.'
         : res.error
@@ -809,6 +985,17 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                 className="bg-transparent font-mono font-bold text-white focus:outline-none"
               />
             </label>
+
+            {onOpenGestionVideoTutorial && (
+              <button
+                type="button"
+                onClick={onOpenGestionVideoTutorial}
+                className="min-h-[44px] px-3.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border-2 border-amber-400/60 text-xs font-black text-amber-200 flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
+              >
+                <PlayCircle className="w-4 h-4 text-amber-300" />
+                Vídeo Guía Gestión
+              </button>
+            )}
 
             {onOpenMorningCashRegister && (
               <button
@@ -1260,79 +1447,198 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="block space-y-1">
-                <span className="text-xs font-semibold text-slate-300">Socio seleccionado</span>
-                <select
-                  value={selectedMemberId}
-                  onChange={(e) => {
-                    setSelectedMemberId(e.target.value);
-                    setLastChargedTxId(null);
-                    setPosNotice(null);
-                  }}
-                  aria-label="Seleccionar socio para cobrar"
-                  className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
-                >
-                  <option value="">Cliente nuevo / Visitante sin ficha</option>
-                  {directoryMembers.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.memberCode} · {m.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              {selectedMember ? (
-                <div className="rounded-xl bg-[#0D131F] border-2 border-amber-400/40 px-3 py-2 flex items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <MemberAvatar
-                      name={selectedMember.name}
-                      avatarUrl={selectedMember.avatarUrl}
-                      size="md"
-                      accent="gold"
-                      onClick={() =>
-                        setLightboxMember({
-                          name: selectedMember.name,
-                          memberCode: selectedMember.memberCode,
-                          subtitle: `${selectedMember.tier} · ${selectedMember.feeStatus === 'al-dia' ? 'Al día' : 'Pendiente'}`,
-                          avatarUrl: selectedMember.avatarUrl,
-                        })
-                      }
-                    />
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-white truncate">{selectedMember.name}</p>
-                      <p className="text-[11px] font-mono text-amber-300 truncate">
-                        {selectedMember.memberCode} · {selectedMember.tier}
-                      </p>
-                    </div>
+            {groupSplitSlots.length > 1 ? (
+              <div
+                aria-label="Reparto de pago familiar o grupal entre socios"
+                className="rounded-xl bg-amber-400/10 border-2 border-amber-400/50 p-3.5 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                      <Users className="w-4 h-4" />
+                      Modo Familia / Grupo · {groupSplitSlots.length} socios (activación individual)
+                    </p>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      El cobro de <strong>{formatEur(posFinalEur)}</strong> se divide en{' '}
+                      {groupSplitSlots.length} tickets para que <strong>cada socio</strong> quede
+                      activo en el torno y reciba su ticket en su App.
+                    </p>
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setSelectedMemberId('');
+                    onClick={() => setGroupSplitSlots([])}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold text-slate-200 cursor-pointer"
+                  >
+                    Cambiar a 1 socio
+                  </button>
+                </div>
+
+                {(() => {
+                  const previewShares = splitGroupQuoteAmongMembers(
+                    posFinalEur,
+                    parsedPosBase,
+                    groupSplitSlots.length
+                  );
+                  return (
+                    <div className="space-y-2.5">
+                      {groupSplitSlots.map((slot, idx) => {
+                        const matched = directoryMembers.find((m) => m.id === slot.memberId);
+                        const shareAmt = previewShares[idx]?.finalAmountEur ?? 0;
+                        return (
+                          <div
+                            key={idx}
+                            className="rounded-xl bg-[#0D131F] border border-white/15 p-2.5 flex flex-col sm:flex-row sm:items-center gap-2.5"
+                          >
+                            <div className="flex items-center gap-2 min-w-[110px]">
+                              <span className="w-6 h-6 rounded-full bg-amber-400 text-[#04070D] text-xs font-black flex items-center justify-center shrink-0">
+                                {idx + 1}
+                              </span>
+                              <div>
+                                <p className="text-[11px] font-bold text-white">
+                                  Socio {idx + 1} de {groupSplitSlots.length}
+                                </p>
+                                <p className="text-[10px] font-mono font-bold text-emerald-300">
+                                  Parte: {formatEur(shareAmt)}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <select
+                                value={slot.memberId}
+                                aria-label={`Seleccionar socio ${idx + 1} del grupo`}
+                                onChange={(e) => {
+                                  const nextId = e.target.value;
+                                  setGroupSplitSlots((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, memberId: nextId } : item
+                                    )
+                                  );
+                                }}
+                                className="w-full min-h-[38px] rounded-lg bg-[#060910] border border-white/15 px-2.5 text-xs text-white focus:outline-none focus:border-amber-400"
+                              >
+                                <option value="">Elegir socio registrado...</option>
+                                {directoryMembers.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.memberCode} · {m.name}
+                                  </option>
+                                ))}
+                              </select>
+
+                              {matched ? (
+                                <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-400/35">
+                                  <MemberAvatar
+                                    name={matched.name}
+                                    avatarUrl={matched.avatarUrl}
+                                    size="xs"
+                                    accent="gold"
+                                  />
+                                  <span className="text-[11px] font-bold text-emerald-200 truncate">
+                                    ✓ Se activará {matched.name}
+                                  </span>
+                                </div>
+                              ) : (
+                                <input
+                                  type="text"
+                                  value={slot.walkInName}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setGroupSplitSlots((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, walkInName: val } : item
+                                      )
+                                    );
+                                  }}
+                                  placeholder="O escribe nombre visitante..."
+                                  className="w-full min-h-[38px] rounded-lg bg-[#060910] border border-white/15 px-2.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                                />
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-300">Socio seleccionado</span>
+                  <select
+                    value={selectedMemberId}
+                    onChange={(e) => {
+                      setSelectedMemberId(e.target.value);
                       setLastChargedTxId(null);
                       setPosNotice(null);
                     }}
-                    aria-label="Quitar socio seleccionado"
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                    aria-label="Seleccionar socio para cobrar"
+                    className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
                   >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <label className="block space-y-1">
-                  <span className="text-xs font-semibold text-slate-300">
-                    Nombre cliente / visitante
-                  </span>
-                  <input
-                    type="text"
-                    value={walkInName}
-                    onChange={(e) => setWalkInName(e.target.value)}
-                    placeholder="Ej. Laura Martín (Pase 1 Día)"
-                    className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
-                  />
+                    <option value="">Cliente nuevo / Visitante sin ficha</option>
+                    {directoryMembers.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.memberCode} · {m.name}
+                      </option>
+                    ))}
+                  </select>
                 </label>
-              )}
+
+                {selectedMember ? (
+                  <div className="rounded-xl bg-[#0D131F] border-2 border-amber-400/40 px-3 py-2 flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <MemberAvatar
+                        name={selectedMember.name}
+                        avatarUrl={selectedMember.avatarUrl}
+                        size="md"
+                        accent="gold"
+                        onClick={() =>
+                          setLightboxMember({
+                            name: selectedMember.name,
+                            memberCode: selectedMember.memberCode,
+                            subtitle: `${selectedMember.tier} · ${selectedMember.feeStatus === 'al-dia' ? 'Al día' : 'Pendiente'}`,
+                            avatarUrl: selectedMember.avatarUrl,
+                          })
+                        }
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white truncate">{selectedMember.name}</p>
+                        <p className="text-[11px] font-mono text-amber-300 truncate">
+                          {selectedMember.memberCode} · {selectedMember.tier}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedMemberId('');
+                        setLastChargedTxId(null);
+                        setPosNotice(null);
+                      }}
+                      aria-label="Quitar socio seleccionado"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-slate-300">
+                      Nombre cliente / visitante
+                    </span>
+                    <input
+                      type="text"
+                      value={walkInName}
+                      onChange={(e) => setWalkInName(e.target.value)}
+                      placeholder="Ej. Laura Martín (Pase 1 Día)"
+                      className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 
               <label className="block space-y-1 sm:col-span-2">
                 <span className="text-xs font-semibold text-slate-300">Concepto del ticket</span>
@@ -1521,28 +1827,54 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               </button>
             </div>
 
-            {lockedPaidTx && (
-              <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5">
-                <button
-                  type="button"
-                  disabled={voidingLocked}
-                  onClick={() => void handleVoidLockedCharge()}
-                  className="min-h-[42px] px-4 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border-2 border-rose-500/70 text-rose-100 text-xs font-black inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 transition-all active:scale-[0.98]"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  {voidingLocked ? 'Borrando cobro...' : 'Borrar / Anular este cobro'}
-                </button>
+            {/* Prominent Official Invoice Button right inside TPV Deck */}
+            <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const txForInvoice = lockedPaidTx ?? null;
+                  const memberForInvoice =
+                    (txForInvoice?.memberId
+                      ? directoryMembers.find((m) => m.id === txForInvoice.memberId)
+                      : selectedMember) ?? null;
+                  setInvoiceSeed({
+                    member: memberForInvoice,
+                    transaction: txForInvoice,
+                    concept: txForInvoice?.concept || posConcept,
+                    totalEur: txForInvoice?.finalAmountEur ?? posFinalEur,
+                    paymentMethod: txForInvoice?.paymentMethod || 'tarjeta',
+                    memberNameFallback: walkInName.trim() || undefined,
+                  });
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-amber-400/18 hover:bg-amber-400/28 border-2 border-amber-400/70 text-amber-200 text-xs font-black inline-flex items-center gap-2 cursor-pointer transition-all active:scale-[0.98]"
+              >
+                <FileText className="w-4 h-4 text-amber-300" />
+                Hacer Factura (Email + Perfil Socio)
+              </button>
 
-                <button
-                  type="button"
-                  onClick={handlePrepareNextSale}
-                  className="min-h-[42px] px-4 rounded-xl bg-[#162033] hover:bg-[#1E2B44] border-2 border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
-                >
-                  <Plus className="w-4 h-4 text-amber-300" />
-                  Siguiente cobro / Otro socio
-                </button>
-              </div>
-            )}
+              {lockedPaidTx && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={voidingLocked}
+                    onClick={() => void handleVoidLockedCharge()}
+                    className="min-h-[42px] px-4 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border-2 border-rose-500/70 text-rose-100 text-xs font-black inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 transition-all active:scale-[0.98]"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    {voidingLocked ? 'Borrando cobro...' : 'Borrar / Anular'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handlePrepareNextSale}
+                    className="min-h-[42px] px-4 rounded-xl bg-[#162033] hover:bg-[#1E2B44] border-2 border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
+                  >
+                    <Plus className="w-4 h-4 text-amber-300" />
+                    Siguiente cobro
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           {posNotice && (
@@ -2701,17 +3033,41 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       <td className="py-2.5 pl-3 text-right font-mono font-bold tabular-nums text-white whitespace-nowrap">
                         {formatEur(tx.finalAmountEur)}
                       </td>
-                      <td className="py-2.5 pl-2 text-right">
+                      <td className="py-2.5 pl-2 text-right whitespace-nowrap">
                         {!voided && (
-                          <button
-                            type="button"
-                            onClick={() => void onVoidSale(tx.id, 'Anulado desde TPV Gestión')}
-                            title="Anular cobro"
-                            aria-label={`Anular cobro ${tx.receiptNumber}`}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const matchedMember = tx.memberId
+                                  ? directoryMembers.find((m) => m.id === tx.memberId) ?? null
+                                  : null;
+                                setInvoiceSeed({
+                                  member: matchedMember,
+                                  transaction: tx,
+                                  concept: tx.concept,
+                                  totalEur: tx.finalAmountEur,
+                                  paymentMethod: tx.paymentMethod,
+                                  memberNameFallback: tx.memberName,
+                                });
+                              }}
+                              title="Emitir factura oficial para este cobro"
+                              aria-label={`Emitir factura para ${tx.receiptNumber}`}
+                              className="px-2 py-1 rounded-lg bg-amber-400/12 hover:bg-amber-400/25 border border-amber-400/40 text-[10px] font-bold text-amber-200 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <FileText className="w-3 h-3" />
+                              Factura
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onVoidSale(tx.id, 'Anulado desde TPV Gestión')}
+                              title="Anular cobro"
+                              aria-label={`Anular cobro ${tx.receiptNumber}`}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -2849,6 +3205,18 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         subtitle={lightboxMember?.subtitle}
         avatarUrl={lightboxMember?.avatarUrl}
         onClose={() => setLightboxMember(null)}
+      />
+
+      <InvoiceGeneratorModal
+        isOpen={Boolean(invoiceSeed)}
+        onClose={() => setInvoiceSeed(null)}
+        seed={invoiceSeed}
+        existingInvoices={invoices}
+        defaultIssuerCif={clubOperationsConfig?.issuerCif ?? ''}
+        loginHintEmail={authUser?.email ?? undefined}
+        recordedByName={authUser?.displayName || authUser?.email || 'Dirección FitnessDreams'}
+        onSaveInvoice={onSaveInvoice}
+        onMarkInvoiceEmailSent={onMarkInvoiceEmailSent}
       />
     </div>
   );

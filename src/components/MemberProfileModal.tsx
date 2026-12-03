@@ -5,7 +5,10 @@ import {
   Check,
   CheckCircle2,
   CreditCard,
+  Download,
+  FileText,
   Gift,
+  Printer,
   QrCode,
   Receipt,
   ShieldAlert,
@@ -15,16 +18,28 @@ import {
   X,
 } from 'lucide-react';
 import { BULL_AVATAR_URL, LOYALTY_REWARDS } from '../data/seedData';
-import type { AccountingTransaction, LoyaltyReward, MemberProfile } from '../types/gym';
+import type {
+  AccountingTransaction,
+  LoyaltyReward,
+  MemberInvoice,
+  MemberProfile,
+} from '../types/gym';
 import { getDisplayAlias } from '../utils/memberExperience';
 import { formatMembershipDisplay } from '../utils/direccionLogic';
 import { computeMemberPaymentSummary, formatEur } from '../utils/accountingLogic';
+import {
+  buildInvoiceHtmlDocument,
+  downloadInvoiceDocument,
+  downloadReceiptTicketDocument,
+  printHtmlDocument,
+} from '../utils/invoiceTemplate';
 
 interface MemberProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
   profile: MemberProfile;
   paymentHistory?: AccountingTransaction[];
+  invoices?: MemberInvoice[];
   onSaveProfile: (updates: {
     name: string;
     alias: string;
@@ -48,11 +63,12 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
   onClose,
   profile,
   paymentHistory = [],
+  invoices = [],
   onSaveProfile,
   onRedeemReward,
   onOpenQrPass,
 }) => {
-  const [section, setSection] = useState<'datos' | 'bonos' | 'puntos'>('datos');
+  const [section, setSection] = useState<'datos' | 'pagos' | 'bonos' | 'puntos'>('datos');
   const [name, setName] = useState(profile.name);
   const [alias, setAlias] = useState(profile.alias || getDisplayAlias(profile.alias, profile.name));
   const [phone, setPhone] = useState(profile.phone);
@@ -170,7 +186,21 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
             }`}
           >
             <UserIcon className="w-3.5 h-3.5" />
-            Datos, Alias y Pagos
+            Datos y Alias
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'pagos'}
+            onClick={() => setSection('pagos')}
+            className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              section === 'pagos'
+                ? 'bg-[#00A8FF] text-[#04070D]'
+                : 'bg-[#131B28] text-slate-300 hover:text-white'
+            }`}
+          >
+            <Receipt className="w-3.5 h-3.5" />
+            Pagos y Facturas ({paymentHistory.length + invoices.length})
           </button>
           <button
             type="button"
@@ -271,74 +301,29 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                 </div>
               </div>
 
-              {/* Member Payment History (Read-Only, synced from Reception / Gestión) */}
+              {/* Quick summary link to dedicated Pagos y Facturas tab */}
               <div
-                aria-label="Historial de pagos del socio"
-                className="rounded-2xl bg-[#06080D] border border-white/12 p-4 space-y-3"
+                aria-label="Resumen de pagos y facturas del socio"
+                className="rounded-2xl bg-[#06080D] border border-white/12 p-4 flex flex-wrap items-center justify-between gap-3"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-white flex items-center gap-2">
                     <Receipt className="w-4 h-4 text-[#33C1FF]" />
-                    <span className="text-xs font-bold text-white">
-                      Historial de Pagos y Recibos
-                    </span>
-                  </div>
-                  <span className="text-xs font-mono tabular-nums text-[#33C1FF] font-bold">
-                    {paymentSummary.paymentsCount}{' '}
-                    {paymentSummary.paymentsCount === 1 ? 'pago' : 'pagos'} ·{' '}
-                    {formatEur(paymentSummary.totalPaidEur)}
-                  </span>
-                </div>
-
-                {paymentHistory.length === 0 ? (
-                  <p className="text-xs text-slate-400 pt-2 border-t border-white/8">
-                    Aún no hay recibos registrados en tu cuenta. Cada vez que abones tu cuota, bono
-                    o pase en Recepción aparecerá aquí automáticamente.
+                    Historial de Pagos y Facturas Oficiales
                   </p>
-                ) : (
-                  <div className="divide-y divide-white/8 border-t border-white/8 max-h-56 overflow-y-auto">
-                    {paymentHistory.map((tx) => {
-                      const voided = tx.status === 'anulada';
-                      return (
-                        <div
-                          key={tx.id}
-                          className={`py-2.5 flex items-center justify-between gap-3 text-xs ${
-                            voided ? 'opacity-50 line-through' : ''
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <p className="font-semibold text-white truncate">{tx.concept}</p>
-                            <p className="text-[11px] text-slate-400 font-mono">
-                              {tx.dateIso} · {tx.timeLabel} · {tx.receiptNumber} ·{' '}
-                              <span
-                                className={
-                                  tx.paymentMethod === 'efectivo'
-                                    ? 'text-emerald-300'
-                                    : 'text-sky-300'
-                                }
-                              >
-                                {tx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'}
-                              </span>
-                              {tx.discountPct > 0 ? ` · -${tx.discountPct}%` : ''}
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <p className="font-mono font-bold tabular-nums text-white">
-                              {formatEur(tx.finalAmountEur)}
-                            </p>
-                            <p
-                              className={`text-[10px] font-semibold ${
-                                voided ? 'text-rose-400' : 'text-emerald-400'
-                              }`}
-                            >
-                              {voided ? 'Anulado' : 'Pagado'}
-                            </p>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                  <p className="text-[11px] text-slate-400">
+                    {paymentSummary.paymentsCount}{' '}
+                    {paymentSummary.paymentsCount === 1 ? 'pago' : 'pagos'} ({formatEur(paymentSummary.totalPaidEur)}) ·{' '}
+                    {invoices.length} {invoices.length === 1 ? 'factura oficial' : 'facturas oficiales'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSection('pagos')}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-[#00A8FF]/15 hover:bg-[#00A8FF]/25 border border-[#00A8FF]/40 text-xs font-bold text-[#33C1FF] cursor-pointer"
+                >
+                  Ver tickets y facturas
+                </button>
               </div>
 
               {/* Editable Personal Info & Public Alias */}
@@ -465,7 +450,192 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: BONOS DE CLASES CON FICHAS AVATAR TORO */}
+          {/* TAB 2: HISTORIAL DE PAGOS, TICKETS Y FACTURAS OFICIALES */}
+          {section === 'pagos' && (
+            <div className="space-y-5">
+              {/* Summary Strip */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="rounded-xl bg-[#06080D] border border-white/10 p-3">
+                  <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                    Total abonado
+                  </p>
+                  <p className="text-base sm:text-lg font-mono font-black tabular-nums text-white mt-0.5">
+                    {formatEur(paymentSummary.totalPaidEur)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[#06080D] border border-white/10 p-3">
+                  <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                    Pagos / Tickets
+                  </p>
+                  <p className="text-base sm:text-lg font-mono font-black tabular-nums text-[#33C1FF] mt-0.5">
+                    {paymentSummary.paymentsCount}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[#06080D] border border-amber-400/25 p-3">
+                  <p className="text-[10px] uppercase tracking-wider text-amber-300 font-semibold">
+                    Facturas PDF
+                  </p>
+                  <p className="text-base sm:text-lg font-mono font-black tabular-nums text-amber-200 mt-0.5">
+                    {invoices.length}
+                  </p>
+                </div>
+              </div>
+
+              {/* Official Invoices Section */}
+              <section
+                aria-label="Mis facturas oficiales"
+                className="rounded-2xl bg-[#06080D] border border-amber-400/30 p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-amber-300" />
+                    <h3 className="text-sm font-bold text-white">Mis Facturas Oficiales</h3>
+                  </div>
+                  <span className="text-[11px] font-mono text-amber-200">
+                    {invoices.length} {invoices.length === 1 ? 'factura' : 'facturas'}
+                  </span>
+                </div>
+
+                {invoices.length === 0 ? (
+                  <p className="text-xs text-slate-400 pt-2 border-t border-white/8">
+                    Todavía no tienes facturas emitidas. Si necesitas una factura oficial con IVA
+                    desglosado, pídela en Recepción y aparecerá aquí lista para descargar.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-white/8 border-t border-white/8">
+                    {invoices.map((inv) => (
+                      <div
+                        key={inv.id}
+                        className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-mono font-black text-amber-300">
+                              {inv.invoiceNumber}
+                            </span>
+                            <span className="text-[11px] text-slate-400 font-mono">
+                              {inv.dateIso}
+                            </span>
+                            {inv.sentToEmail && (
+                              <span className="text-[10px] font-semibold text-emerald-300">
+                                · Enviada por email
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-semibold text-white mt-0.5 truncate">
+                            {inv.concept}
+                          </p>
+                          <p className="text-[11px] text-slate-400 font-mono tabular-nums">
+                            Base {formatEur(inv.subtotalBaseEur)} + IVA {inv.taxRatePct}% (
+                            {formatEur(inv.taxAmountEur)}) ={' '}
+                            <strong className="text-white">{formatEur(inv.totalEur)}</strong>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => printHtmlDocument(buildInvoiceHtmlDocument(inv))}
+                            className="min-h-[36px] px-2.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-slate-200 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            Imprimir
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadInvoiceDocument(inv)}
+                            className="min-h-[36px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Descargar
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Complete Payment & Ticket History */}
+              <section
+                aria-label="Historial de pagos y tickets de compra"
+                className="rounded-2xl bg-[#06080D] border border-white/12 p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Receipt className="w-4 h-4 text-[#33C1FF]" />
+                    <h3 className="text-sm font-bold text-white">
+                      Historial de Pagos y Tickets
+                    </h3>
+                  </div>
+                  <span className="text-[11px] text-slate-400">
+                    Fecha, concepto y justificante
+                  </span>
+                </div>
+
+                {paymentHistory.length === 0 ? (
+                  <p className="text-xs text-slate-400 pt-2 border-t border-white/8">
+                    Aún no hay pagos registrados en tu cuenta. Cada cuota, pase o compra en
+                    Recepción quedará guardada aquí y recibirás el ticket en tus mensajes.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-white/8 border-t border-white/8">
+                    {paymentHistory.map((tx) => {
+                      const voided = tx.status === 'anulada';
+                      return (
+                        <div
+                          key={tx.id}
+                          className={`py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
+                            voided ? 'opacity-50 line-through' : ''
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-white truncate">{tx.concept}</p>
+                            <p className="text-[11px] text-slate-400 font-mono">
+                              {tx.dateIso} · {tx.timeLabel} · {tx.receiptNumber} ·{' '}
+                              <span
+                                className={
+                                  tx.paymentMethod === 'efectivo'
+                                    ? 'text-emerald-300'
+                                    : 'text-sky-300'
+                                }
+                              >
+                                {tx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'}
+                              </span>
+                              {tx.discountPct > 0 ? ` · -${tx.discountPct}%` : ''}
+                            </p>
+                          </div>
+                          <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                            <div className="text-left sm:text-right">
+                              <p className="font-mono font-bold tabular-nums text-white">
+                                {formatEur(tx.finalAmountEur)}
+                              </p>
+                              <p
+                                className={`text-[10px] font-semibold ${
+                                  voided ? 'text-rose-400' : 'text-emerald-400'
+                                }`}
+                              >
+                                {voided ? 'Anulado' : 'Pagado'}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => downloadReceiptTicketDocument(tx)}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-[#131B28] hover:bg-[#1b273a] border border-white/15 text-[11px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5 text-[#33C1FF]" />
+                              Ticket
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* TAB 3: BONOS DE CLASES CON FICHAS AVATAR TORO */}
           {section === 'bonos' && (
             <div className="space-y-4">
               <div>
