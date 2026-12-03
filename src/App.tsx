@@ -1,17 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
+  ArrowLeft,
   Bell,
   BellOff,
   CalendarCheck,
   Camera,
   Dumbbell,
-  ExternalLink,
   FileText,
   Home,
   MapPin,
   PlayCircle,
   QrCode,
+  ShieldCheck,
   Trophy,
   UserCheck,
 } from 'lucide-react';
@@ -4455,10 +4456,51 @@ export default function App() {
     );
   }
 
+  // Strict isolation: ONLY Coach and Dirección standalone apps get staff workspace switching.
+  // Regular members opening App Socio (/) NEVER see Coach or Dirección buttons.
+  const isStartedFromCoachApp =
+    standaloneAppId === 'coach-javi' || standaloneAppId === 'coach-joel';
+  const isStartedFromDireccionApp = standaloneAppId === 'direccion';
+  const canUseStaffWorkspaceSwitcher = isStartedFromCoachApp || isStartedFromDireccionApp;
+  const staffCoachLabel = isStartedFromCoachApp ? appConfig.shortName : 'Coach';
+
   // Show Registration & Camera Photo Capture view on first entry or when editing profile
   if (!state.profile.isRegistered || editingProfile) {
     return (
       <>
+        {canUseStaffWorkspaceSwitcher && (
+          <div className="bg-[#0D1422] border-b border-amber-400/40 px-3 sm:px-6 py-2">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-amber-200">
+                Acceso rápido Staff · {appConfig.shortName}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingProfile(false);
+                    setWorkspaceMode('coach');
+                  }}
+                  className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Volver a {staffCoachLabel}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingProfile(false);
+                    setWorkspaceMode('direccion');
+                  }}
+                  className="min-h-[34px] px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 text-amber-100 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-300" />
+                  Ir a Dirección
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {authError && (
           <div
             role="alert"
@@ -4531,11 +4573,11 @@ export default function App() {
             {workspaceMode === 'coach' && (
               <span className="inline-flex items-center gap-1.5 sm:gap-2 pl-1 pr-2 sm:pr-2.5 py-1 rounded-xl bg-amber-500/18 border border-amber-500/50 text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-amber-200 whitespace-nowrap shrink-0">
                 <img
-                  src={appConfig.icon192Href}
-                  alt={appConfig.shortName}
+                  src={isStartedFromCoachApp ? appConfig.icon192Href : '/icon-coach-javi-192.png'}
+                  alt={staffCoachLabel}
                   className="w-6 h-6 rounded-lg object-cover object-top border border-amber-400/70 shrink-0"
                 />
-                <span>{appConfig.shortName}</span>
+                <span>{staffCoachLabel}</span>
               </span>
             )}
             {workspaceMode === 'direccion' && (
@@ -4619,17 +4661,26 @@ export default function App() {
               </>
             ) : workspaceMode === 'coach' ? (
               <>
-                <a
-                  href="/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-[11px] sm:text-xs font-black flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMode('socio');
+                    setActiveTab('inicio');
+                  }}
+                  className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-[11px] sm:text-xs font-black flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <QrCode className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                  <span className="hidden sm:inline">Mi App Socio</span>
+                  <span className="hidden sm:inline">App Socio</span>
                   <span className="sm:hidden">Socio</span>
-                  <ExternalLink className="w-3 h-3 shrink-0 opacity-75 hidden sm:inline" />
-                </a>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceMode('direccion')}
+                  className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-[11px] sm:text-xs font-black flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <span>Dirección</span>
+                </button>
                 <PWAInstallButton compact appId={standaloneAppId} />
                 <button
                   type="button"
@@ -4654,6 +4705,33 @@ export default function App() {
               </>
             ) : (
               <>
+                {canUseStaffWorkspaceSwitcher && (
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceMode('coach')}
+                    className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-[11px] sm:text-xs font-black flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                    <span className="hidden sm:inline">
+                      {isStartedFromCoachApp ? `Volver a ${appConfig.shortName}` : 'Ir a Coach'}
+                    </span>
+                    <span className="sm:hidden">Coach</span>
+                  </button>
+                )}
+                {canUseStaffWorkspaceSwitcher && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMode('socio');
+                      setActiveTab('inicio');
+                    }}
+                    className="min-h-[38px] px-2 sm:px-3 py-1.5 rounded-xl bg-[#00A8FF]/20 hover:bg-[#00A8FF]/35 border border-[#00A8FF]/55 text-[#33C1FF] hover:text-white text-[11px] sm:text-xs font-black flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">App Socio</span>
+                    <span className="sm:hidden">Socio</span>
+                  </button>
+                )}
                 <PWAInstallButton compact appId="direccion" />
                 <button
                   type="button"
@@ -4689,6 +4767,42 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* Staff-only quick return bar when Coach/Dirección switches to App Socio (100% hidden for normal members) */}
+      {canUseStaffWorkspaceSwitcher && workspaceMode === 'socio' && (
+        <div
+          role="region"
+          aria-label="Cambio rápido de modo Staff"
+          className="sticky top-14 md:top-16 z-20 bg-[#0D1422]/95 backdrop-blur-md border-b border-amber-400/45 px-3 sm:px-6 py-2"
+        >
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-amber-200 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span>
+                Viendo App Socio desde <strong className="text-white">{appConfig.shortName}</strong>
+              </span>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('coach')}
+                className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Volver a {staffCoachLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('direccion')}
+                className="min-h-[34px] px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 text-amber-100 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-300" />
+                Ir a Dirección
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {authError && (
         <div
