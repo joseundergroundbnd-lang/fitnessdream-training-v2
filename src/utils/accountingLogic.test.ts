@@ -24,6 +24,7 @@ import {
   getBillingPeriodOptions,
   matchesMemberSearchQuery,
   mergeOrAddGymAccessToroPack,
+  mergeOrAddToroClassPacks,
   splitGroupQuoteAmongMembers,
 } from './accountingLogic';
 import type { AccountingTransaction, DailyCashClosure, MemberInvoice } from '../types/gym';
@@ -579,6 +580,58 @@ test('billing period helpers support early advance payments across year rollover
   assert.equal(covAfterAdvance.nextUnpaidPeriod.key, '2027-02');
   assert.equal(covAfterAdvance.nextDueDateLabel, 'Día 5 de Febrero 2027');
 });
+
+test('mergeOrAddToroClassPacks adds new Toro discipline packs and tops up remaining classes without losing existing passes', () => {
+  const initial = mergeOrAddToroClassPacks([], [
+    {
+      discipline: 'Boxeo',
+      totalClasses: 8,
+      packTitle: 'Bono 8 clases · Boxeo',
+      avatarUrl: '/images/toro-boxeo.png',
+    },
+    {
+      discipline: 'Jiu-Jitsu',
+      totalClasses: 4,
+      packTitle: 'Bono 4 clases · Jiu-Jitsu',
+      avatarUrl: '/images/toro-bjj.png',
+    },
+  ]);
+  assert.equal(initial.length, 2);
+  assert.equal(initial[0].discipline, 'Boxeo');
+  assert.equal(initial[0].totalClasses, 8);
+  assert.equal(initial[0].usedClasses, 0);
+  assert.equal(initial[1].discipline, 'Jiu-Jitsu');
+  assert.equal(initial[1].totalClasses, 4);
+
+  // Member uses 3 Boxeo classes, then buys another 8-class Boxeo pack in MEMBRESIAS y TPV
+  const afterUsage = initial.map((p) =>
+    p.discipline === 'Boxeo' ? { ...p, usedClasses: 3 } : p
+  );
+  const toppedUp = mergeOrAddToroClassPacks(afterUsage, [
+    {
+      discipline: 'Boxeo',
+      totalClasses: 8,
+      packTitle: 'Bono 8 clases · Boxeo',
+      avatarUrl: '/images/toro-boxeo.png',
+    },
+    {
+      discipline: 'Jumping Fitness',
+      totalClasses: 10,
+      packTitle: 'Bono 10 clases · Jumping Fitness',
+      avatarUrl: '/images/toro-jumping.png',
+    },
+  ]);
+  assert.equal(toppedUp.length, 3);
+  const boxeo = toppedUp.find((p) => p.discipline === 'Boxeo');
+  assert.ok(boxeo);
+  assert.equal(boxeo.totalClasses, 16); // 8 previous + 8 new
+  assert.equal(boxeo.usedClasses, 3); // attendance history preserved
+  assert.equal(boxeo.totalClasses - boxeo.usedClasses, 13); // 5 remaining + 8 new
+  const jumping = toppedUp.find((p) => p.discipline === 'Jumping Fitness');
+  assert.ok(jumping);
+  assert.equal(jumping.totalClasses, 10);
+});
+
 
 
 

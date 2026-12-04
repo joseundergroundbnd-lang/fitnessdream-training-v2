@@ -4,9 +4,8 @@ import {
   AlertTriangle,
   ArrowRight,
   Camera,
-  Check,
   CheckCircle2,
-  Copy,
+  CreditCard,
   Hash,
   KeyRound,
   LogIn,
@@ -14,13 +13,10 @@ import {
   Mail,
   Pencil,
   Plus,
-  QrCode,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
-  Smartphone,
-  Ticket,
   Trash2,
   UserCheck,
   UserPlus,
@@ -31,7 +27,6 @@ import { BOOTSTRAPPED_OWNER_EMAIL, OFFICIAL_GYM_EMAIL } from '../firebase';
 import { COACH_TEAM } from '../data/seedData';
 import type {
   ActivityPack,
-  ClassDiscipline,
   ClubOperationsConfig,
   FeeStatus,
   GymClassSession,
@@ -39,25 +34,14 @@ import type {
   OnDutyCoachId,
   PaymentMethod,
 } from '../types/gym';
-import { buildTurnstileScannerUrl, resolveDirectPublicUrl } from '../utils/pwaUtils';
-import { buildMemberQrPayload } from '../utils/qrPass';
-import {
-  buildGymAccessToroPack,
-  formatEur,
-  getTierBasePriceEur,
-  roundEur,
-} from '../utils/accountingLogic';
 import {
   buildClubOperationalAlerts,
-  buildToroActivityPack,
   computeNextMemberNumber,
   extractNumberFromMemberCode,
   formatMembershipDisplay,
   formatSequentialMemberCode,
   getOnDutyCoachDisplayLabel,
   isLikelyNonGoogleEmail,
-  MEMBERSHIP_PLAN_CATALOG,
-  TORO_PACK_CATALOG,
 } from '../utils/direccionLogic';
 import {
   getStaffRoleLabel,
@@ -66,7 +50,6 @@ import {
 } from '../utils/staffAuth';
 import type { LiveAccessLog, LiveGymMember } from '../services/liveGymService';
 import { MemberAvatar, MemberPhotoCaptureModal } from './MemberPhotoTools';
-import { RealQrCode } from './RealQrCode';
 
 export interface WalkInMemberCreateInput {
   name: string;
@@ -115,7 +98,8 @@ interface ReceptionLivePanelProps {
   onRefreshLiveMembers?: () => Promise<{ count: number; error?: string }>;
   isRefreshingMembers?: boolean;
   onOpenTurnstileScanner: () => void;
-  onNavigateTab: (tab: 'usuarios' | 'estadisticas' | 'fichajes') => void;
+  onNavigateTab: (tab: 'usuarios' | 'estadisticas' | 'fichajes' | 'gestion') => void;
+  onGoToMembershipsPos?: (memberId?: string) => void;
   onEditMemberFromReception?: (memberId: string) => void;
   onDeleteMember?: (memberId: string) => Promise<void>;
   onRenumberMembersCorrelatively?: () => Promise<{
@@ -147,6 +131,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   isRefreshingMembers = false,
   onOpenTurnstileScanner,
   onNavigateTab,
+  onGoToMembershipsPos,
   onEditMemberFromReception,
   onDeleteMember,
   onRenumberMembersCorrelatively,
@@ -160,26 +145,6 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   const [photoModalOpen, setPhotoModalOpen] = useState<boolean>(false);
   const [syncingSixReal, setSyncingSixReal] = useState<boolean>(false);
   const [sixRealNotice, setSixRealNotice] = useState<string | null>(null);
-  const [selectedTier, setSelectedTier] = useState<
-    'Normal' | 'Trimestral' | 'Pase 1 Día' | 'Pase 1 Semana' | 'Premium' | 'Solo Bonos'
-  >('Normal');
-  const [billingDay, setBillingDay] = useState<number>(5);
-  const [feeStatus, setFeeStatus] = useState<FeeStatus>('al-dia');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('tarjeta');
-  const [isFamilyOrCouple, setIsFamilyOrCouple] = useState<boolean>(false);
-  const [selectedPacks, setSelectedPacks] = useState<
-    Record<ClassDiscipline, { enabled: boolean; count: number }>
-  >({
-    'Jiu-Jitsu': { enabled: false, count: 8 },
-    Boxeo: { enabled: false, count: 8 },
-    'Jumping Fitness': { enabled: false, count: 8 },
-  });
-
-  const altaBasePriceEur = useMemo(() => getTierBasePriceEur(selectedTier), [selectedTier]);
-  const altaFinalPriceEur = useMemo(() => {
-    if (altaBasePriceEur <= 0) return 0;
-    return isFamilyOrCouple ? roundEur(altaBasePriceEur * 0.9) : altaBasePriceEur;
-  }, [altaBasePriceEur, isFamilyOrCouple]);
 
   const [creating, setCreating] = useState(false);
   const [formNotice, setFormNotice] = useState<{
@@ -191,8 +156,6 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   const [shiftNoteDraft, setShiftNoteDraft] = useState(clubOperationsConfig.shiftNote ?? '');
   const [coachSwitchNotice, setCoachSwitchNotice] = useState<string | null>(null);
 
-  const [copiedKey, setCopiedKey] = useState<'scanner' | 'client' | null>(null);
-  const [previewQrMember, setPreviewQrMember] = useState<LiveGymMember | null>(null);
   const [showStaffAccounts, setShowStaffAccounts] = useState(false);
 
   const [staffEmailInput, setStaffEmailInput] = useState('');
@@ -249,13 +212,6 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
     [nextMemberNumber]
   );
 
-  const clientAppUrl = useMemo(() => {
-    if (typeof window === 'undefined') return resolveDirectPublicUrl();
-    return resolveDirectPublicUrl(window.location.origin);
-  }, []);
-
-  const scannerUrl = useMemo(() => buildTurnstileScannerUrl(clientAppUrl), [clientAppUrl]);
-
   const pendingFeesCount = useMemo(
     () => displayedMembers.filter((m) => m.feeStatus === 'pendiente').length,
     [displayedMembers]
@@ -270,16 +226,6 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       }),
     [atRiskMembersCount, classes, pendingFeesCount]
   );
-
-  const handleCopy = async (text: string, key: 'scanner' | 'client') => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey(null), 2200);
-    } catch {
-      // Clipboard fallback ignored
-    }
-  };
 
   const handleCoachDutyChange = async (coachId: OnDutyCoachId) => {
     await onSelectOnDutyCoach(coachId, shiftNoteDraft.trim() || undefined);
@@ -300,18 +246,6 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       return;
     }
 
-    const activePacks: ActivityPack[] = (
-      Object.entries(selectedPacks) as Array<[ClassDiscipline, { enabled: boolean; count: number }]>
-    )
-      .filter(([, cfg]) => cfg.enabled)
-      .map(([discipline, cfg]) => buildToroActivityPack(discipline, cfg.count));
-
-    if (selectedTier === 'Pase 1 Día') {
-      activePacks.unshift(buildGymAccessToroPack('pase-dia'));
-    } else if (selectedTier === 'Pase 1 Semana') {
-      activePacks.unshift(buildGymAccessToroPack('pase-semana'));
-    }
-
     const assignedCoachName =
       clubOperationsConfig.onDutyCoachId === 'coach-joel' ? 'Joel' : 'Javi Busta';
 
@@ -324,35 +258,21 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
         avatarUrl: memberPhotoUrl || undefined,
         phone: phone.trim() || '600 000 000',
         email: email.trim() || undefined,
-        tier: selectedTier,
-        monthlyFee: altaFinalPriceEur,
-        feeStatus,
-        billingDay,
+        tier: 'Normal',
+        monthlyFee: 0,
+        feeStatus: 'pendiente',
+        billingDay: 5,
         assignedCoach: assignedCoachName,
-        activityPacks: activePacks,
+        activityPacks: [],
         memberNumber: nextMemberNumber,
-        paymentMethod,
-        isFamilyOrCouple,
-        initialPaidAmountEur: feeStatus === 'al-dia' ? altaFinalPriceEur : 0,
+        initialPaidAmountEur: 0,
       });
-
-      const paymentSummary =
-        feeStatus === 'al-dia' && altaFinalPriceEur > 0
-          ? ` · Cobro ${formatEur(altaFinalPriceEur)} (${
-              paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'
-            }) enviado a Gestión`
-          : '';
 
       setFormNotice({
         tone: result.savedToCloud ? 'ok' : 'warn',
         text: result.savedToCloud
-          ? `Alta completada: ${fullName} · Nº Socio ${result.member.memberCode} (${formatMembershipDisplay(
-              selectedTier,
-              altaFinalPriceEur
-            ).planLabel}${
-              activePacks.length > 0 ? ` + ${activePacks.length} bono(s) Toro` : ''
-            })${paymentSummary}. Sincronizado con Gestión, Coaches y Torno QR.`
-          : `Alta guardada localmente: ${fullName} · Nº Socio ${result.member.memberCode}${paymentSummary}.`,
+          ? `Alta registrada: ${fullName} · Nº Socio ${result.member.memberCode}. Pasa ahora a «MEMBRESIAS y TPV» para asignarle cuota/bonos, cobrarle y activar su QR.`
+          : `Alta guardada localmente: ${fullName} · Nº Socio ${result.member.memberCode}. Pasa a «MEMBRESIAS y TPV» para cobrarle y activar su QR.`,
         createdMember: result.member,
       });
 
@@ -362,11 +282,6 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       setEmail('');
       setPhone('');
       setMemberPhotoUrl('');
-      setSelectedPacks({
-        'Jiu-Jitsu': { enabled: false, count: 8 },
-        Boxeo: { enabled: false, count: 8 },
-        'Jumping Fitness': { enabled: false, count: 8 },
-      });
     } catch (err) {
       setFormNotice({
         tone: 'err',
@@ -678,8 +593,13 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                   Alta Oficial de Nuevo Socio
                 </p>
                 <h2 className="text-2xl font-bold text-white tracking-[0.01em] mt-0.5">
-                  Registrar Socio, Membresía y Bonos Toro
+                  Registrar Ficha del Nuevo Socio
                 </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Crea primero la ficha aquí. Luego búscalo en{' '}
+                  <strong className="text-amber-300">MEMBRESIAS y TPV</strong> para cobrar su tarifa,
+                  bonos y comprobar su QR.
+                </p>
               </div>
               <div className="px-3.5 py-2 rounded-xl bg-amber-400/15 border border-amber-400/50 text-right">
                 <p className="text-[10px] uppercase tracking-wider text-amber-200 font-bold">
@@ -813,206 +733,21 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
               </label>
             </div>
 
-            {/* Membresía Selector (Mensual 44€ / Trimestral 115€ / 1 Día 10€ / 1 Semana 25€ / Premium / Solo Bonos) */}
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                  Tarifa / Membresía (se sincroniza con Gestión)
-                </span>
-                <button
-                  type="button"
-                  aria-pressed={isFamilyOrCouple}
-                  onClick={() => setIsFamilyOrCouple((v) => !v)}
-                  className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
-                    isFamilyOrCouple
-                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                      : 'bg-[#06080D] border-white/15 text-slate-300'
-                  }`}
-                >
-                  {isFamilyOrCouple ? '✓ Pareja / Familia -10%' : 'Aplicar -10% Pareja/Familia'}
-                </button>
-              </div>
+            {/* Submit Alta (Pendiente de cobro en MEMBRESIAS y TPV) */}
+            <div className="pt-3 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-slate-400">
+                El QR quedará <strong className="text-amber-300">pendiente de pago</strong> hasta
+                cobrar la tarifa en <strong className="text-white">MEMBRESIAS y TPV</strong>.
+              </p>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                {MEMBERSHIP_PLAN_CATALOG.map((plan) => {
-                  const isSelected = selectedTier === plan.tier;
-                  return (
-                    <button
-                      key={plan.tier}
-                      type="button"
-                      aria-pressed={isSelected}
-                      onClick={() => setSelectedTier(plan.tier)}
-                      className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
-                        isSelected
-                          ? 'bg-amber-400/15 border-amber-400 text-white'
-                          : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/25'
-                      }`}
-                    >
-                      <div>
-                        <p className="text-sm font-bold text-white">{plan.tier}</p>
-                        <p className="text-[11px] font-semibold text-amber-300 mt-0.5">
-                          {plan.priceLabel}
-                        </p>
-                      </div>
-                      <p className="text-[11px] text-slate-400 leading-snug">{plan.summary}</p>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Bonos Toro (Jiu-Jitsu, Boxeo, Jumping) */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                  <Ticket className="w-3.5 h-3.5" />
-                  Añadir Bonos Toro (Opcional · Precio por definir)
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                {TORO_PACK_CATALOG.map((item) => {
-                  const state = selectedPacks[item.discipline];
-                  return (
-                    <div
-                      key={item.id}
-                      className={`rounded-xl border p-3 space-y-2.5 transition-all ${
-                        state.enabled
-                          ? 'bg-amber-400/12 border-amber-400/60'
-                          : 'bg-[#06080D] border-white/10'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        aria-pressed={state.enabled}
-                        onClick={() =>
-                          setSelectedPacks((prev) => ({
-                            ...prev,
-                            [item.discipline]: {
-                              ...prev[item.discipline],
-                              enabled: !prev[item.discipline].enabled,
-                            },
-                          }))
-                        }
-                        className="w-full flex items-center gap-2.5 text-left cursor-pointer"
-                      >
-                        <img
-                          src={item.avatarUrl}
-                          alt={item.packTitle}
-                          className={`w-10 h-10 rounded-lg object-cover border shrink-0 ${
-                            state.enabled
-                              ? 'border-amber-400 opacity-100'
-                              : 'border-white/15 opacity-70'
-                          }`}
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-white truncate">{item.packTitle}</p>
-                          <p className="text-[10px] text-amber-300">{item.priceLabel}</p>
-                        </div>
-                      </button>
-
-                      {state.enabled && (
-                        <div className="flex items-center gap-1 pt-1 border-t border-white/10">
-                          {item.availableCounts.map((cnt) => (
-                            <button
-                              key={cnt}
-                              type="button"
-                              onClick={() =>
-                                setSelectedPacks((prev) => ({
-                                  ...prev,
-                                  [item.discipline]: { enabled: true, count: cnt },
-                                }))
-                              }
-                              className={`flex-1 min-h-[28px] rounded-lg text-[11px] font-mono font-bold cursor-pointer ${
-                                state.count === cnt
-                                  ? 'bg-amber-400 text-[#04070D]'
-                                  : 'bg-[#0D121B] text-slate-300 border border-white/10'
-                              }`}
-                            >
-                              {cnt} cl.
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Cobro (Metálico / Tarjeta) + Estado + Submit */}
-            <div className="space-y-3 pt-2 border-t border-white/10">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    aria-pressed={paymentMethod === 'efectivo'}
-                    onClick={() => setPaymentMethod('efectivo')}
-                    className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold cursor-pointer ${
-                      paymentMethod === 'efectivo'
-                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                        : 'bg-[#06080D] border-white/15 text-slate-300'
-                    }`}
-                  >
-                    Cobro Metálico
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={paymentMethod === 'tarjeta'}
-                    onClick={() => setPaymentMethod('tarjeta')}
-                    className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold cursor-pointer ${
-                      paymentMethod === 'tarjeta'
-                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                        : 'bg-[#06080D] border-white/15 text-slate-300'
-                    }`}
-                  >
-                    Cobro Tarjeta
-                  </button>
-                </div>
-
-                <span className="text-xs font-mono font-bold tabular-nums text-amber-300">
-                  Importe alta: {formatEur(altaFinalPriceEur)}
-                  {isFamilyOrCouple && altaBasePriceEur > 0 ? ' (-10%)' : ''}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <select
-                    value={billingDay}
-                    onChange={(e) => setBillingDay(Number(e.target.value))}
-                    aria-label="Día de cobro mensual"
-                    className="min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
-                  >
-                    {[1, 5, 10, 15, 20, 25].map((d) => (
-                      <option key={d} value={d}>
-                        Cobro día {d}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    value={feeStatus}
-                    onChange={(e) => setFeeStatus(e.target.value as FeeStatus)}
-                    aria-label="Estado inicial de cuota"
-                    className="min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
-                  >
-                    <option value="al-dia">Cuota al día (Registra cobro en Gestión)</option>
-                    <option value="pendiente">Cuota pendiente (Sin cobro aún)</option>
-                  </select>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={creating}
-                  className="min-h-[46px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#04070D] text-sm font-black flex items-center gap-2 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  {creating
-                    ? 'Registrando alta...'
-                    : `Dar de Alta (${nextMemberCode}${altaFinalPriceEur > 0 && feeStatus === 'al-dia' ? ` · ${formatEur(altaFinalPriceEur)}` : ''})`}
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={creating}
+                className="min-h-[46px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#04070D] text-sm font-black flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                {creating ? 'Registrando alta...' : `Dar de Alta Socio (${nextMemberCode})`}
+              </button>
             </div>
 
             {formNotice && (
@@ -1030,11 +765,18 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                 {formNotice.createdMember && (
                   <button
                     type="button"
-                    onClick={() => setPreviewQrMember(formNotice.createdMember!)}
-                    className="min-h-[34px] px-3 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    onClick={() => {
+                      if (onGoToMembershipsPos) {
+                        onGoToMembershipsPos(formNotice.createdMember!.id);
+                      } else {
+                        onNavigateTab('gestion');
+                      }
+                    }}
+                    className="min-h-[36px] px-3.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
                   >
-                    <QrCode className="w-3.5 h-3.5" />
-                    Probar QR ahora
+                    <CreditCard className="w-3.5 h-3.5" />
+                    Cobrar en MEMBRESIAS y TPV
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
@@ -1200,6 +942,16 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                           </>
                         ) : (
                           <>
+                            {onGoToMembershipsPos && (
+                              <button
+                                type="button"
+                                onClick={() => onGoToMembershipsPos(m.id)}
+                                className="min-h-[32px] px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-[11px] font-bold text-amber-200 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <CreditCard className="w-3 h-3 text-amber-300" />
+                                Cobrar / TPV
+                              </button>
+                            )}
                             {onEditMemberFromReception && (
                               <button
                                 type="button"
@@ -1229,7 +981,10 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
               </div>
             </div>
           )}
+        </div>
 
+        {/* Right 5 cols: Registro del Torno en Directo + Cuentas Google Autorizadas */}
+        <div className="lg:col-span-5 space-y-5">
           {/* Live Turnstile Access Log Feed */}
           <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between">
@@ -1253,7 +1008,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                 aparecerá aquí en tiempo real.
               </p>
             ) : (
-              <div className="divide-y divide-white/8 border-t border-white/8 max-h-72 overflow-y-auto">
+              <div className="divide-y divide-white/8 border-t border-white/8 max-h-80 overflow-y-auto">
                 {liveAccessLogs.slice(0, 10).map((log) => (
                   <div
                     key={log.id}
@@ -1290,72 +1045,8 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
               </div>
             )}
           </div>
-        </div>
 
-        {/* Right 5 cols: Lector QR Móvil (Altas + Puntos Tienda/Bar + Fichaje) & Authorized Staff */}
-        <div className="lg:col-span-5 space-y-5">
-          <div className="rounded-2xl bg-[#0D121B] border border-amber-400/35 p-5 space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-400/15 border border-amber-400/45 flex items-center justify-center shrink-0">
-                <Smartphone className="w-5 h-5 text-amber-300" />
-              </div>
-              <div>
-                <p className="text-xs font-bold text-amber-300">
-                  Lector Dual · Acceso + Puntos Tienda/Bar
-                </p>
-                <h3 className="text-lg font-bold text-white">Usar un móvil como Lector QR</h3>
-              </div>
-            </div>
 
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Escanea este QR con el móvil de mostrador para{' '}
-              <strong className="text-white">probar el QR de cada alta nueva</strong>,{' '}
-              <strong className="text-white">fichar empleados</strong> o{' '}
-              <strong className="text-amber-200">
-                sumar puntos por compras en Tienda, Suplementación o Fit Café
-              </strong>
-              .
-            </p>
-
-            <div className="rounded-xl bg-white p-3.5 flex flex-col items-center">
-              <RealQrCode
-                value={scannerUrl}
-                size={148}
-                label="Código QR para abrir el Lector QR Dual en el móvil de mostrador"
-              />
-              <p className="mt-2 text-[11px] font-mono text-slate-700 break-all text-center">
-                {scannerUrl}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={onOpenTurnstileScanner}
-                className="min-h-[42px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Camera className="w-4 h-4" />
-                Abrir Lector aquí
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCopy(scannerUrl, 'scanner')}
-                className="min-h-[42px] px-3 rounded-xl bg-[#131B28] hover:border-amber-400 border border-white/12 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                {copiedKey === 'scanner' ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    Copiado
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5 text-amber-300" />
-                    Copiar enlace Lector
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
 
           {/* Collapsible Authorized Google Accounts Card */}
           <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-4 space-y-3">
@@ -1540,51 +1231,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
         )}
       </section>
 
-      {/* Scannable QR Preview Modal for New Registration Testing */}
-      {previewQrMember && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Pase QR de ${previewQrMember.name}`}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-sm rounded-3xl bg-[#0D121B] border border-amber-400/50 p-6 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-bold text-amber-300">Probar QR de alta nueva</p>
-                <h3 className="text-xl font-bold text-white">{previewQrMember.name}</h3>
-                <p className="text-xs font-mono text-slate-400">
-                  Nº {previewQrMember.memberCode} · {previewQrMember.tier}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreviewQrMember(null)}
-                aria-label="Cerrar ventana QR"
-                className="min-h-[36px] min-w-[36px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <div className="rounded-2xl bg-white p-4 flex flex-col items-center">
-              <RealQrCode
-                value={buildMemberQrPayload(previewQrMember.id, previewQrMember.memberCode)}
-                size={200}
-                label={`Pase QR oficial de ${previewQrMember.name}`}
-              />
-              <p className="mt-2 text-xs font-mono font-bold text-slate-900">
-                {previewQrMember.memberCode}
-              </p>
-            </div>
-
-            <p className="text-xs text-slate-300 text-center">
-              Apunta el móvil con el <strong className="text-white">Lector QR</strong> a este
-              código para comprobar que el alta funciona al instante.
-            </p>
-          </div>
-        </div>
-      )}
 
       {/* Camera / Mobile QR Photo Capture Modal for New Member Registration */}
       <MemberPhotoCaptureModal

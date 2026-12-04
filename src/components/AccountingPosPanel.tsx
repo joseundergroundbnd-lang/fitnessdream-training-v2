@@ -7,11 +7,14 @@ import {
   BarChart3,
   Calculator,
   CalendarDays,
+  Camera,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Cloud,
   Coins,
+  Copy,
   CreditCard,
   Download,
   FileSpreadsheet,
@@ -21,14 +24,18 @@ import {
   Mail,
   PlayCircle,
   Plus,
+  QrCode,
   Receipt,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
+  ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Sunrise,
+  Ticket,
   Trash2,
   Users,
   X,
@@ -37,9 +44,11 @@ import type {
   AccountingSaleCategory,
   AccountingTransaction,
   CashDenominationCounts,
+  ClassDiscipline,
   ClubOperationsConfig,
   DailyCashClosure,
   MemberInvoice,
+  MembershipTier,
   PaymentMethod,
 } from '../types/gym';
 import type { DirectoryMemberWithSource } from '../utils/memberSync';
@@ -73,13 +82,18 @@ import {
   roundEur,
   splitGroupQuoteAmongMembers,
   type CalculatorPlanId,
+  type MemberSaleMembershipUpdate,
 } from '../utils/accountingLogic';
+import { TORO_PACK_CATALOG } from '../utils/direccionLogic';
+import { buildTurnstileScannerUrl, resolveDirectPublicUrl } from '../utils/pwaUtils';
+import { buildMemberQrPayload } from '../utils/qrPass';
 import {
   buildClosureExcelArtifact,
   downloadClosureExcel,
 } from '../utils/accountingExcel';
 import { MemberAvatar, MemberPhotoLightbox } from './MemberPhotoTools';
 import { InvoiceGeneratorModal, type InvoiceDraftSeed } from './InvoiceGeneratorModal';
+import { RealQrCode } from './RealQrCode';
 import {
   authorizeGmailSendAccess,
   hasCachedGmailSendToken,
@@ -99,12 +113,14 @@ interface AccountingPosPanelProps {
   onUpdateEmailRecipients: (next: string[]) => void;
   onRecordSale: (
     tx: AccountingTransaction,
-    grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' }
+    grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' },
+    memberUpdate?: MemberSaleMembershipUpdate
   ) => Promise<{ savedToCloud: boolean; error?: string }>;
   onRecordGroupSales?: (
     items: Array<{
       tx: AccountingTransaction;
       grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' };
+      memberUpdate?: MemberSaleMembershipUpdate;
     }>
   ) => Promise<{ savedCount: number; cloudSyncedCount: number; error?: string }>;
   onVoidSale: (txId: string, reason: string) => Promise<void>;
@@ -130,6 +146,9 @@ interface AccountingPosPanelProps {
   onRefreshCloudSync?: () => Promise<{ count: number; error?: string }>;
   isRefreshingCloud?: boolean;
   onSignInGoogle?: (loginHintEmail?: string) => Promise<void>;
+  onOpenTurnstileScanner?: () => void;
+  initialSelectedMemberId?: string | null;
+  onConsumeInitialSelectedMember?: () => void;
 }
 
 interface PendingEmailConfirmation {
@@ -179,6 +198,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   onRefreshCloudSync,
   isRefreshingCloud = false,
   onSignInGoogle,
+  onOpenTurnstileScanner,
+  initialSelectedMemberId,
+  onConsumeInitialSelectedMember,
 }) => {
   const todayIso = useMemo(() => getLocalDateIso(), []);
   const [selectedDateIso, setSelectedDateIso] = useState<string>(todayIso);
@@ -196,6 +218,30 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   // Invoice Generator Modal seed
   const [invoiceSeed, setInvoiceSeed] = useState<InvoiceDraftSeed | null>(null);
 
+  // Mobile QR Reader & Member QR Verification Modal (moved here from Altas Nuevas)
+  const [copiedScannerLink, setCopiedScannerLink] = useState(false);
+  const [qrVerifyMemberModal, setQrVerifyMemberModal] =
+    useState<DirectoryMemberWithSource | null>(null);
+  const [qrCardView, setQrCardView] = useState<'member' | 'scanner'>('member');
+
+  const scannerUrl = useMemo(() => {
+    const base =
+      typeof window === 'undefined'
+        ? resolveDirectPublicUrl()
+        : resolveDirectPublicUrl(window.location.origin);
+    return buildTurnstileScannerUrl(base);
+  }, []);
+
+  const handleCopyScannerUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(scannerUrl);
+      setCopiedScannerLink(true);
+      window.setTimeout(() => setCopiedScannerLink(false), 2200);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  };
+
   // Family / Group Multi-Member Split Mode (populated when Calculator quote has >1 person)
   const [groupSplitSlots, setGroupSplitSlots] = useState<
     Array<{ memberId: string; walkInName: string }>
@@ -206,6 +252,15 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   const [memberSearchQuery, setMemberSearchQuery] = useState<string>('');
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
   const [walkInName, setWalkInName] = useState<string>('');
+  const [posMembershipTier, setPosMembershipTier] = useState<MembershipTier>('Normal');
+  const [posBillingDay, setPosBillingDay] = useState<number>(5);
+  const [posToroBonos, setPosToroBonos] = useState<
+    Record<ClassDiscipline, { enabled: boolean; count: number; priceEur: string }>
+  >({
+    'Jiu-Jitsu': { enabled: false, count: 8, priceEur: '45' },
+    Boxeo: { enabled: false, count: 8, priceEur: '45' },
+    'Jumping Fitness': { enabled: false, count: 8, priceEur: '45' },
+  });
   const billingPeriodOptions = useMemo(() => getBillingPeriodOptions(new Date(), 3), []);
   const [posBillingPeriodKey, setPosBillingPeriodKey] = useState<string>(
     () => billingPeriodOptions[0]?.key ?? getLocalDateIso().slice(0, 7)
@@ -222,6 +277,24 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   const [posNotice, setPosNotice] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(
     null
   );
+
+  // Pre-select newly registered member handed off from "Recepción y Altas"
+  useEffect(() => {
+    if (!initialSelectedMemberId) return;
+    const match = directoryMembers.find((m) => m.id === initialSelectedMemberId);
+    if (match) {
+      setSelectedMemberId(match.id);
+      setPosBillingDay(match.billingDay ?? 5);
+      setMemberSearchQuery('');
+      setLastChargedTxId(null);
+      setQrCardView('member');
+      setPosNotice({
+        tone: 'ok',
+        text: `Socio ${match.name} (${match.memberCode}) cargado desde Altas Nuevas. Elige su cuota, añade bonos Toro o descuento si tiene y cobra para activar su QR.`,
+      });
+    }
+    onConsumeInitialSelectedMember?.();
+  }, [directoryMembers, initialSelectedMemberId, onConsumeInitialSelectedMember]);
 
   const isMembershipCategory = posCategory === 'mensualidad' || posCategory === 'trimestral';
   const activeBillingPeriod = useMemo(
@@ -441,23 +514,55 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     [calcAddonEur, calcExtraPct, calcFamilyDiscount, calcPeople, calcPlanId]
   );
 
+  const selectedToroBonosList = useMemo(() => {
+    return TORO_PACK_CATALOG.filter((item) => posToroBonos[item.discipline]?.enabled).map(
+      (item) => {
+        const cfg = posToroBonos[item.discipline];
+        const parsedPrice = Number.parseFloat(cfg.priceEur.replace(',', '.'));
+        const priceEur = Number.isFinite(parsedPrice) && parsedPrice >= 0 ? roundEur(parsedPrice) : 0;
+        return {
+          discipline: item.discipline,
+          packTitle: item.packTitle,
+          avatarUrl: item.avatarUrl,
+          totalClasses: cfg.count,
+          priceEur,
+        };
+      }
+    );
+  }, [posToroBonos]);
+
+  const toroBonosSubtotalEur = useMemo(
+    () => roundEur(selectedToroBonosList.reduce((acc, b) => acc + b.priceEur, 0)),
+    [selectedToroBonosList]
+  );
+
   const parsedPosBase = useMemo(() => {
     const num = Number.parseFloat(posBaseEur.replace(',', '.'));
     return Number.isFinite(num) && num >= 0 ? roundEur(num) : 0;
   }, [posBaseEur]);
 
+  const posGrossTotalEur = useMemo(
+    () => roundEur(parsedPosBase + toroBonosSubtotalEur),
+    [parsedPosBase, toroBonosSubtotalEur]
+  );
+
   const posFinalEur = useMemo(() => {
-    const discountAmt = roundEur(parsedPosBase * (posDiscountPct / 100));
-    return roundEur(Math.max(0, parsedPosBase - discountAmt));
-  }, [parsedPosBase, posDiscountPct]);
+    const safePct = Math.max(0, Math.min(100, posDiscountPct));
+    const discountAmt = roundEur(posGrossTotalEur * (safePct / 100));
+    return roundEur(Math.max(0, posGrossTotalEur - discountAmt));
+  }, [posGrossTotalEur, posDiscountPct]);
 
   const applyPosPreset = (preset: {
     concept: string;
     category: AccountingSaleCategory;
     priceEur: number;
+    tier?: MembershipTier;
   }) => {
     setPosConcept(preset.concept);
     setPosCategory(preset.category);
+    if (preset.tier) {
+      setPosMembershipTier(preset.tier);
+    }
     setPosBaseEur(String(preset.priceEur));
     setPosDiscountPct(0);
     setPosDiscountLabel('');
@@ -472,6 +577,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       quote.appliedDiscountPct > 0 ? ` (${quote.discountLabel})` : '';
     setPosConcept(`${quote.plan.label}${peopleText}${discountText}`);
     setPosCategory(quote.plan.category);
+    setPosMembershipTier(quote.plan.tier);
     setPosBaseEur(String(roundEur(quote.subtotalEur + quote.extraAddonEur)));
     setPosDiscountPct(quote.appliedDiscountPct);
     setPosDiscountLabel(quote.appliedDiscountPct > 0 ? quote.discountLabel : '');
@@ -574,6 +680,13 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     setMemberSearchQuery('');
     setWalkInName('');
     setGroupSplitSlots([]);
+    setPosToroBonos({
+      'Jiu-Jitsu': { enabled: false, count: 8, priceEur: '45' },
+      Boxeo: { enabled: false, count: 8, priceEur: '45' },
+      'Jumping Fitness': { enabled: false, count: 8, priceEur: '45' },
+    });
+    setPosDiscountPct(0);
+    setPosDiscountLabel('');
     setPosNotes('');
     setPosNotice(null);
   };
@@ -624,7 +737,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
       const shares = splitGroupQuoteAmongMembers(
         posFinalEur,
-        parsedPosBase,
+        posGrossTotalEur,
         groupSplitSlots.length
       );
       const now = new Date();
@@ -633,6 +746,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       const batchItems: Array<{
         tx: AccountingTransaction;
         grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' };
+        memberUpdate?: MemberSaleMembershipUpdate;
       }> = [];
 
       for (let i = 0; i < groupSplitSlots.length; i++) {
@@ -684,7 +798,27 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           memberObj && (posCategory === 'pase-dia' || posCategory === 'pase-semana')
             ? { memberId: memberObj.id, passType: posCategory as 'pase-dia' | 'pase-semana' }
             : undefined;
-        batchItems.push({ tx, grantGymPass });
+        const memberUpdate: MemberSaleMembershipUpdate | undefined = memberObj
+          ? {
+              memberId: memberObj.id,
+              tier:
+                posCategory === 'trimestral'
+                  ? 'Trimestral'
+                  : posCategory === 'mensualidad'
+                  ? posMembershipTier
+                  : memberObj.tier,
+              monthlyFee:
+                posCategory === 'mensualidad' || posCategory === 'trimestral'
+                  ? share.finalAmountEur
+                  : undefined,
+              billingDay:
+                posCategory === 'mensualidad' || posCategory === 'trimestral'
+                  ? Math.min(28, Math.max(1, Math.round(posBillingDay || 1)))
+                  : undefined,
+              activateFeeStatus: true,
+            }
+          : undefined;
+        batchItems.push({ tx, grantGymPass, memberUpdate });
       }
 
       setCharging(true);
@@ -698,7 +832,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           errText = res.error;
         } else {
           for (const item of batchItems) {
-            const r = await onRecordSale(item.tx, item.grantGymPass);
+            const r = await onRecordSale(item.tx, item.grantGymPass, item.memberUpdate);
             if (r.savedToCloud) cloudSyncedCount += 1;
             if (r.error && !errText) errText = r.error;
           }
@@ -733,7 +867,13 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       : walkInName.trim() || 'Cliente mostrador';
 
     const now = new Date();
-    const rawConcept = posConcept.trim() || 'Cobro TPV';
+    const bonosSuffix =
+      selectedToroBonosList.length > 0
+        ? ` + ${selectedToroBonosList
+            .map((b) => `Bono ${b.discipline} (${b.totalClasses} cl.)`)
+            .join(' + ')}`
+        : '';
+    const rawConcept = `${posConcept.trim() || 'Cobro TPV'}${bonosSuffix}`;
     const finalConcept = activeBillingPeriod
       ? buildBillingPeriodConcept(rawConcept, activeBillingPeriod)
       : rawConcept;
@@ -749,11 +889,15 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       memberCode: selectedMember?.memberCode,
       memberName: memberDisplayName,
       concept: finalConcept,
-      category: posCategory,
+      category:
+        posMembershipTier === 'Solo Bonos' && selectedToroBonosList.length > 0
+          ? 'bono-toro'
+          : posCategory,
       paymentMethod: method,
-      baseAmountEur: parsedPosBase,
+      baseAmountEur: posGrossTotalEur,
       discountPct: posDiscountPct,
-      discountLabel: posDiscountLabel || undefined,
+      discountLabel:
+        posDiscountPct > 0 ? posDiscountLabel || `Descuento -${posDiscountPct}%` : undefined,
       finalAmountEur: posFinalEur,
       status: 'cobrada',
       source: 'tpv',
@@ -767,18 +911,56 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         ? { memberId: selectedMember.id, passType: posCategory as 'pase-dia' | 'pase-semana' }
         : undefined;
 
+    const shouldUpdateMembership =
+      Boolean(selectedMember) &&
+      (posCategory !== 'fit-cafe-tienda' || selectedToroBonosList.length > 0);
+
+    const memberUpdate: MemberSaleMembershipUpdate | undefined =
+      selectedMember && shouldUpdateMembership
+        ? {
+            memberId: selectedMember.id,
+            tier: posCategory === 'fit-cafe-tienda' ? undefined : posMembershipTier,
+            monthlyFee:
+              posCategory === 'fit-cafe-tienda'
+                ? undefined
+                : posMembershipTier === 'Solo Bonos'
+                  ? 0
+                  : roundEur(parsedPosBase * (1 - Math.max(0, Math.min(100, posDiscountPct)) / 100)),
+            billingDay: isMembershipCategory ? posBillingDay : undefined,
+            addToroPacks:
+              selectedToroBonosList.length > 0
+                ? selectedToroBonosList.map((b) => ({
+                    discipline: b.discipline,
+                    totalClasses: b.totalClasses,
+                    packTitle: b.packTitle,
+                    avatarUrl: b.avatarUrl,
+                  }))
+                : undefined,
+            activateFeeStatus: true,
+          }
+        : undefined;
+
     setCharging(true);
     setPosNotice(null);
     try {
-      const res = await onRecordSale(tx, grantGymPass);
+      const res = await onRecordSale(tx, grantGymPass, memberUpdate);
       setLastChargedTxId(tx.id);
+      if (selectedMember) {
+        setQrCardView('member');
+      }
       const tokenNote = grantGymPass
         ? ` · Añadido Bono Toro con Mancuernas (${
             grantGymPass.passType === 'pase-semana' ? '7 fichas' : '1 ficha'
-          }) a ${selectedMember?.name}.`
-        : selectedMember
-          ? ' · Ticket enviado a su App Socio y guardado en su Historial de Pagos.'
-          : '';
+          }) y QR ACTIVADO.`
+        : selectedMember && shouldUpdateMembership
+          ? ` · QR APTO ACTIVADO${
+              selectedToroBonosList.length > 0
+                ? ` + ${selectedToroBonosList.length} bono(s) Toro`
+                : ''
+            } · Ya puedes comprobar su QR con el visor móvil.`
+          : selectedMember
+            ? ' · Ticket enviado a su App Socio y guardado en su Historial de Pagos.'
+            : '';
       const cloudNote = res.savedToCloud
         ? ' Sincronizado en la nube.'
         : res.error
@@ -792,6 +974,11 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       });
       setWalkInName('');
       setPosNotes('');
+      setPosToroBonos({
+        'Jiu-Jitsu': { enabled: false, count: 8, priceEur: '45' },
+        Boxeo: { enabled: false, count: 8, priceEur: '45' },
+        'Jumping Fitness': { enabled: false, count: 8, priceEur: '45' },
+      });
     } catch (err) {
       setPosNotice({
         tone: 'err',
@@ -1019,10 +1206,10 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           <div className="space-y-1">
             <p className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
               <Receipt className="w-4 h-4" />
-              Contabilidad, TPV y Caja Registradora · FitnessDreams
+              MEMBRESIAS y TPV · Cuotas, Bonos Toro, Caja y Verificación QR
             </p>
             <h2 className="text-xl sm:text-2xl font-bold text-white">
-              Gestión de Cobros, Apertura Mañana y Cierre Diario (Z)
+              MEMBRESIAS y TPV · Cobro de Socios, Bonos y Cierre Diario (Z)
             </h2>
             <p className="text-xs text-slate-400">
               Cambio inicial fijo en caja:{' '}
@@ -1271,20 +1458,20 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         </div>
       </div>
 
-      {/* ROW 2: MODERNIZED TPV CAJA REGISTRADORA (7 cols) + CALCULADORA DE CUOTAS Y DESCUENTOS -10% (5 cols) */}
+      {/* ROW 2: MEMBRESIAS y TPV CONSOLE (7 cols) + VISOR QR MÓVIL & CALCULADORA (5 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* TPV REGISTER CONSOLE */}
         <section
-          aria-label="TPV Caja Registradora"
+          aria-label="MEMBRESIAS y TPV Caja Registradora"
           className="lg:col-span-7 rounded-2xl bg-[#0B1019] border-2 border-amber-400/45 shadow-[0_18px_48px_rgba(0,0,0,0.5)] p-5 sm:p-6 space-y-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10">
             <div>
               <p className="text-xs font-black uppercase tracking-widest text-amber-300">
-                TERMINAL PUNTO DE VENTA · TPV FITNESSDREAMS
+                MEMBRESIAS Y TPV · TERMINAL PUNTO DE VENTA
               </p>
               <h3 className="text-lg sm:text-xl font-bold text-white mt-0.5">
-                Selecciona tarifa, busca socio por nombre o nº y cobra
+                Busca al socio, elige cuota, bonos Toro, descuento y cobra
               </h3>
             </div>
             <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-[#06080D] border border-white/15 text-slate-200">
@@ -1292,165 +1479,32 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             </span>
           </div>
 
-          {/* MODERN HIGH-CONTRAST TACTILE TARIFF KEYPAD */}
-          <div className="space-y-2">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              1 · Botonera rápida de tarifas
-            </p>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              <button
-                type="button"
-                onClick={() =>
-                  applyPosPreset({
-                    concept: 'Cuota Mensual',
-                    category: 'mensualidad',
-                    priceEur: MEMBERSHIP_PRICE_MONTHLY_EUR,
-                  })
-                }
-                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                  posCategory === 'mensualidad'
-                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
-                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
-                }`}
-              >
-                <p className="text-xs font-extrabold uppercase tracking-wide">Cuota Mensual</p>
-                <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
-                  44,00 €
-                </p>
-                <p className="text-[11px] text-slate-400 mt-0.5">Acceso mes completo</p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  applyPosPreset({
-                    concept: 'Cuota Trimestral (3 meses)',
-                    category: 'trimestral',
-                    priceEur: MEMBERSHIP_PRICE_QUARTERLY_EUR,
-                  })
-                }
-                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                  posCategory === 'trimestral'
-                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
-                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
-                }`}
-              >
-                <p className="text-xs font-extrabold uppercase tracking-wide">Trimestral</p>
-                <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
-                  115,00 €
-                </p>
-                <p className="text-[11px] text-slate-400 mt-0.5">3 meses completos</p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  applyPosPreset({
-                    concept: 'Pase 1 Día · 1 ficha Toro con Mancuernas',
-                    category: 'pase-dia',
-                    priceEur: DAY_PASS_PRICE_EUR,
-                  })
-                }
-                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                  posCategory === 'pase-dia'
-                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
-                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <p className="text-xs font-extrabold uppercase tracking-wide">Pase 1 Día</p>
-                  <img
-                    src={TORO_MANCUERNAS_AVATAR_URL}
-                    alt="Toro con Mancuernas"
-                    className="w-6 h-6 rounded-md object-cover border border-amber-400/60"
-                  />
-                </div>
-                <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
-                  10,00 €
-                </p>
-                <p className="text-[11px] text-slate-400 mt-0.5">1 Toro con Mancuernas</p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  applyPosPreset({
-                    concept: 'Pase 1 Semana · 7 fichas Toro con Mancuernas',
-                    category: 'pase-semana',
-                    priceEur: WEEK_PASS_PRICE_EUR,
-                  })
-                }
-                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                  posCategory === 'pase-semana'
-                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
-                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <p className="text-xs font-extrabold uppercase tracking-wide">Pase 1 Semana</p>
-                  <img
-                    src={TORO_MANCUERNAS_AVATAR_URL}
-                    alt="Toro con Mancuernas"
-                    className="w-6 h-6 rounded-md object-cover border border-amber-400/60"
-                  />
-                </div>
-                <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
-                  25,00 €
-                </p>
-                <p className="text-[11px] text-slate-400 mt-0.5">7 Toros con Mancuernas</p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  applyPosPreset({
-                    concept: 'Bono Clases Toro (Jiu-Jitsu / Boxeo / Jumping)',
-                    category: 'bono-toro',
-                    priceEur: 45,
-                  })
-                }
-                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                  posCategory === 'bono-toro'
-                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
-                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
-                }`}
-              >
-                <p className="text-xs font-extrabold uppercase tracking-wide">Bono Clases</p>
-                <p className="text-xl font-black font-mono tabular-nums text-white mt-1">
-                  45,00 €
-                </p>
-                <p className="text-[11px] text-slate-400 mt-0.5">BJJ · Boxeo · Jumping</p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  applyPosPreset({
-                    concept: 'Fit Café / Suplementación / Tienda',
-                    category: 'fit-cafe-tienda',
-                    priceEur: 6,
-                  })
-                }
-                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                  posCategory === 'fit-cafe-tienda'
-                    ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
-                    : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
-                }`}
-              >
-                <p className="text-xs font-extrabold uppercase tracking-wide">Fit Café</p>
-                <p className="text-xl font-black font-mono tabular-nums text-white mt-1">
-                  6,00 €
-                </p>
-                <p className="text-[11px] text-slate-400 mt-0.5">Batidos · Merch · Agua</p>
-              </button>
+          {/* 1 · BUSCAR SOCIO PRIMERO (CON ESTADO LIVE DEL QR) */}
+          <div className="rounded-xl bg-[#060910] border-2 border-amber-400/35 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                1 · Buscar socio (por nombre, @alias o nº de socio)
+              </p>
+              {selectedMember && (
+                <span
+                  className={`inline-flex items-center gap-1.5 text-[11px] font-black ${
+                    selectedMember.feeStatus === 'al-dia' ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  {selectedMember.feeStatus === 'al-dia' ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      QR APTO · Cuota al día
+                    </>
+                  ) : (
+                    <>
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      QR BLOQUEADO · Pendiente de pago
+                    </>
+                  )}
+                </span>
+              )}
             </div>
-          </div>
-
-          {/* 2 · MEMBER SEARCH BY NUMBER OR NAME + TICKET DETAILS */}
-          <div className="rounded-xl bg-[#060910] border-2 border-slate-800 p-4 space-y-3.5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              2 · Buscar socio (por nombre, @alias o nº de socio) y detalle del ticket
-            </p>
 
             {/* Instant Search by Member Number or Name */}
             <div className="space-y-2">
@@ -1463,12 +1517,15 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && filteredPosMembers.length > 0) {
                       e.preventDefault();
-                      setSelectedMemberId(filteredPosMembers[0].id);
+                      const first = filteredPosMembers[0];
+                      setSelectedMemberId(first.id);
+                      setPosBillingDay(first.billingDay ?? 5);
+                      setMemberSearchQuery('');
                       setLastChargedTxId(null);
                       setPosNotice(null);
                     }
                   }}
-                  aria-label="Buscar socio en TPV por nombre o número de socio"
+                  aria-label="Buscar socio en MEMBRESIAS y TPV por nombre o número de socio"
                   placeholder="Buscar por nº socio (ej. 1, 001, FD-0001), nombre o @alias..."
                   className="w-full min-h-[44px] pl-10 pr-3 rounded-xl bg-[#0D131F] border-2 border-slate-700/90 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                 />
@@ -1489,6 +1546,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                           type="button"
                           onClick={() => {
                             setSelectedMemberId(m.id);
+                            setPosBillingDay(m.billingDay ?? 5);
                             setMemberSearchQuery('');
                             setLastChargedTxId(null);
                             setPosNotice(null);
@@ -1503,12 +1561,12 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                             name={m.name}
                             avatarUrl={m.avatarUrl}
                             size="xs"
-                            accent="gold"
+                            accent={m.feeStatus === 'al-dia' ? 'emerald' : 'gold'}
                           />
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-bold text-white truncate">{m.name}</p>
                             <p className="text-[10px] font-mono text-amber-300 truncate">
-                              {m.memberCode} · {m.feeStatus === 'al-dia' ? 'Al día' : 'Pendiente'}
+                              {m.memberCode} · {m.feeStatus === 'al-dia' ? 'QR Apto' : 'Pendiente pago'}
                             </p>
                           </div>
                         </button>
@@ -1548,7 +1606,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                 {(() => {
                   const previewShares = splitGroupQuoteAmongMembers(
                     posFinalEur,
-                    parsedPosBase,
+                    posGrossTotalEur,
                     groupSplitSlots.length
                   );
                   return (
@@ -1640,7 +1698,10 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   <select
                     value={selectedMemberId}
                     onChange={(e) => {
-                      setSelectedMemberId(e.target.value);
+                      const nextId = e.target.value;
+                      setSelectedMemberId(nextId);
+                      const found = directoryMembers.find((m) => m.id === nextId);
+                      if (found) setPosBillingDay(found.billingDay ?? 5);
                       setLastChargedTxId(null);
                       setPosNotice(null);
                     }}
@@ -1650,48 +1711,68 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     <option value="">Cliente nuevo / Visitante sin ficha</option>
                     {directoryMembers.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.memberCode} · {m.name}
+                        {m.memberCode} · {m.name}{' '}
+                        {m.feeStatus === 'pendiente' ? '(Pendiente)' : '(Al día)'}
                       </option>
                     ))}
                   </select>
                 </label>
 
                 {selectedMember ? (
-                  <div className="rounded-xl bg-[#0D131F] border-2 border-amber-400/40 px-3 py-2 flex items-center justify-between gap-2.5">
+                  <div
+                    className={`rounded-xl bg-[#0D131F] border-2 px-3 py-2 flex items-center justify-between gap-2 ${
+                      selectedMember.feeStatus === 'al-dia'
+                        ? 'border-emerald-400/50'
+                        : 'border-amber-400/50'
+                    }`}
+                  >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <MemberAvatar
                         name={selectedMember.name}
                         avatarUrl={selectedMember.avatarUrl}
                         size="md"
-                        accent="gold"
+                        accent={selectedMember.feeStatus === 'al-dia' ? 'emerald' : 'gold'}
                         onClick={() =>
                           setLightboxMember({
                             name: selectedMember.name,
                             memberCode: selectedMember.memberCode,
-                            subtitle: `${selectedMember.tier} · ${selectedMember.feeStatus === 'al-dia' ? 'Al día' : 'Pendiente'}`,
+                            subtitle: `${selectedMember.tier} · ${selectedMember.feeStatus === 'al-dia' ? 'QR Apto' : 'Pendiente de pago'}`,
                             avatarUrl: selectedMember.avatarUrl,
                           })
                         }
                       />
                       <div className="min-w-0">
-                        <p className="text-xs font-bold text-white truncate">{selectedMember.name}</p>
+                        <p className="text-xs font-bold text-white truncate">
+                          {selectedMember.name}
+                        </p>
                         <p className="text-[11px] font-mono text-amber-300 truncate">
                           {selectedMember.memberCode} · {selectedMember.tier}
                         </p>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedMemberId('');
-                        setLastChargedTxId(null);
-                        setPosNotice(null);
-                      }}
-                      aria-label="Quitar socio seleccionado"
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setQrVerifyMemberModal(selectedMember)}
+                        title="Mostrar QR del socio para comprobar con el lector móvil"
+                        className="min-h-[32px] px-2.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/60 text-amber-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <QrCode className="w-3.5 h-3.5" />
+                        Ver QR
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedMemberId('');
+                          setLastChargedTxId(null);
+                          setPosNotice(null);
+                        }}
+                        aria-label="Quitar socio seleccionado"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <label className="block space-y-1">
@@ -1709,6 +1790,324 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                 )}
               </div>
             )}
+          </div>
+
+          {/* 2 · ELEGIR MEMBRESÍA / CUOTA + BONOS TORO OPCIONALES + DESCUENTO */}
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  2 · Elegir tarifa / membresía del socio
+                </p>
+                {selectedMember && isMembershipCategory && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
+                    <span>Día de cobro:</span>
+                    <select
+                      value={posBillingDay}
+                      onChange={(e) => setPosBillingDay(Number(e.target.value))}
+                      aria-label="Día de cobro mensual del socio"
+                      className="min-h-[30px] rounded-lg bg-[#060910] border border-white/15 px-2 text-xs font-mono text-amber-300 focus:outline-none focus:border-amber-400"
+                    >
+                      {[1, 5, 10, 15, 20, 25].map((d) => (
+                        <option key={d} value={d}>
+                          Día {d}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyPosPreset({
+                      concept: 'Cuota Mensual',
+                      category: 'mensualidad',
+                      priceEur: MEMBERSHIP_PRICE_MONTHLY_EUR,
+                      tier: 'Normal',
+                    })
+                  }
+                  className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                    posCategory === 'mensualidad' && posMembershipTier === 'Normal'
+                      ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                      : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                  }`}
+                >
+                  <p className="text-xs font-extrabold uppercase tracking-wide">Cuota Mensual</p>
+                  <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
+                    44,00 €
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Normal · Mes completo</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyPosPreset({
+                      concept: 'Cuota Trimestral (3 meses)',
+                      category: 'trimestral',
+                      priceEur: MEMBERSHIP_PRICE_QUARTERLY_EUR,
+                      tier: 'Trimestral',
+                    })
+                  }
+                  className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                    posCategory === 'trimestral'
+                      ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                      : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                  }`}
+                >
+                  <p className="text-xs font-extrabold uppercase tracking-wide">Trimestral</p>
+                  <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
+                    115,00 €
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">3 meses completos</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyPosPreset({
+                      concept: 'Pase 1 Día · 1 ficha Toro con Mancuernas',
+                      category: 'pase-dia',
+                      priceEur: DAY_PASS_PRICE_EUR,
+                      tier: 'Pase 1 Día',
+                    })
+                  }
+                  className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                    posCategory === 'pase-dia'
+                      ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                      : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <p className="text-xs font-extrabold uppercase tracking-wide">Pase 1 Día</p>
+                    <img
+                      src={TORO_MANCUERNAS_AVATAR_URL}
+                      alt="Toro con Mancuernas"
+                      className="w-6 h-6 rounded-md object-cover border border-amber-400/60"
+                    />
+                  </div>
+                  <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
+                    10,00 €
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">1 Toro con Mancuernas</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyPosPreset({
+                      concept: 'Pase 1 Semana · 7 fichas Toro con Mancuernas',
+                      category: 'pase-semana',
+                      priceEur: WEEK_PASS_PRICE_EUR,
+                      tier: 'Pase 1 Semana',
+                    })
+                  }
+                  className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                    posCategory === 'pase-semana'
+                      ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                      : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <p className="text-xs font-extrabold uppercase tracking-wide">Pase 1 Semana</p>
+                    <img
+                      src={TORO_MANCUERNAS_AVATAR_URL}
+                      alt="Toro con Mancuernas"
+                      className="w-6 h-6 rounded-md object-cover border border-amber-400/60"
+                    />
+                  </div>
+                  <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
+                    25,00 €
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">7 Toros con Mancuernas</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyPosPreset({
+                      concept: 'Membresía Premium (Gym + 3 clases)',
+                      category: 'mensualidad',
+                      priceEur: MEMBERSHIP_PRICE_MONTHLY_EUR,
+                      tier: 'Premium',
+                    })
+                  }
+                  className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                    posCategory === 'mensualidad' && posMembershipTier === 'Premium'
+                      ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                      : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                  }`}
+                >
+                  <p className="text-xs font-extrabold uppercase tracking-wide">Premium</p>
+                  <p className="text-xl font-black font-mono tabular-nums text-white mt-1">
+                    Editable
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Gym + 3 clases / sem.</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyPosPreset({
+                      concept: 'Solo Bonos Toro',
+                      category: 'bono-toro',
+                      priceEur: 0,
+                      tier: 'Solo Bonos',
+                    })
+                  }
+                  className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                    posCategory === 'bono-toro' && posMembershipTier === 'Solo Bonos'
+                      ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                      : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
+                  }`}
+                >
+                  <p className="text-xs font-extrabold uppercase tracking-wide">Solo Bonos</p>
+                  <p className="text-xl font-black font-mono tabular-nums text-white mt-1">
+                    Por bono
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Sin cuota fija · Elige abajo</p>
+                </button>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyPosPreset({
+                      concept: 'Fit Café / Suplementación / Tienda',
+                      category: 'fit-cafe-tienda',
+                      priceEur: 6,
+                    })
+                  }
+                  className={`min-h-[34px] px-3 rounded-lg border text-xs font-bold cursor-pointer transition-colors ${
+                    posCategory === 'fit-cafe-tienda'
+                      ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                      : 'bg-[#060910] border-white/12 text-slate-300 hover:border-amber-400/50'
+                  }`}
+                >
+                  + Venta rápida Fit Café / Suplementación / Tienda (6,00 €)
+                </button>
+              </div>
+            </div>
+
+            {/* BONOS TORO DE CLASES (JIU-JITSU, BOXEO, JUMPING) — COMBINABLE CON CUOTA O SOLO BONOS */}
+            <div className="rounded-xl bg-[#060910] border border-amber-400/30 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <Ticket className="w-3.5 h-3.5" />
+                  Añadir Bonos Toro de Clases (Opcional · Jiu-Jitsu, Boxeo, Jumping)
+                </span>
+                {toroBonosSubtotalEur > 0 && (
+                  <span className="text-xs font-mono font-bold tabular-nums text-emerald-300">
+                    +{formatEur(toroBonosSubtotalEur)} en bonos
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {TORO_PACK_CATALOG.map((item) => {
+                  const cfg = posToroBonos[item.discipline];
+                  return (
+                    <div
+                      key={item.id}
+                      className={`rounded-xl border p-2.5 space-y-2 transition-all ${
+                        cfg.enabled
+                          ? 'bg-amber-400/12 border-amber-400/70'
+                          : 'bg-[#0D131F] border-white/10'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={cfg.enabled}
+                        onClick={() => {
+                          setPosToroBonos((prev) => ({
+                            ...prev,
+                            [item.discipline]: {
+                              ...prev[item.discipline],
+                              enabled: !prev[item.discipline].enabled,
+                            },
+                          }));
+                          setLastChargedTxId(null);
+                        }}
+                        className="w-full flex items-center gap-2 text-left cursor-pointer"
+                      >
+                        <img
+                          src={item.avatarUrl}
+                          alt={item.packTitle}
+                          className={`w-9 h-9 rounded-lg object-cover border shrink-0 ${
+                            cfg.enabled
+                              ? 'border-amber-400 opacity-100'
+                              : 'border-white/15 opacity-70'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white truncate">{item.discipline}</p>
+                          <p className="text-[10px] text-amber-300">
+                            {cfg.enabled ? `${cfg.count} clases activado` : 'Pulsar para añadir'}
+                          </p>
+                        </div>
+                      </button>
+
+                      {cfg.enabled && (
+                        <div className="space-y-1.5 pt-1.5 border-t border-white/10">
+                          <div className="flex items-center gap-1">
+                            {item.availableCounts.map((cnt) => (
+                              <button
+                                key={cnt}
+                                type="button"
+                                onClick={() => {
+                                  setPosToroBonos((prev) => ({
+                                    ...prev,
+                                    [item.discipline]: {
+                                      ...prev[item.discipline],
+                                      enabled: true,
+                                      count: cnt,
+                                    },
+                                  }));
+                                  setLastChargedTxId(null);
+                                }}
+                                className={`flex-1 min-h-[26px] rounded-md text-[11px] font-mono font-bold cursor-pointer ${
+                                  cfg.count === cnt
+                                    ? 'bg-amber-400 text-[#04070D]'
+                                    : 'bg-[#060910] text-slate-300 border border-white/10'
+                                }`}
+                              >
+                                {cnt} cl.
+                              </button>
+                            ))}
+                          </div>
+                          <label className="flex items-center justify-between gap-1.5 text-[11px] text-slate-300">
+                            <span>Precio (€):</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.5"
+                              value={cfg.priceEur}
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                setPosToroBonos((prev) => ({
+                                  ...prev,
+                                  [item.discipline]: {
+                                    ...prev[item.discipline],
+                                    priceEur: v,
+                                  },
+                                }));
+                                setLastChargedTxId(null);
+                              }}
+                              aria-label={`Precio bono ${item.discipline}`}
+                              className="w-20 min-h-[28px] rounded-md bg-[#060910] border border-white/15 px-2 text-xs font-mono font-bold tabular-nums text-white text-right focus:outline-none focus:border-amber-400"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
 
             {isMembershipCategory && (
               <div className="rounded-xl bg-[#0B111C] border border-sky-400/35 p-3 space-y-2.5">
@@ -1775,7 +2174,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       <p className="text-slate-200">
                         <strong className="text-white">{selectedMember.name}</strong> · Día de cobro:{' '}
                         <strong className="text-amber-300 font-mono">
-                          día {selectedMember.billingDay ?? 5}
+                          día {posBillingDay}
                         </strong>
                         {selectedMemberCoverage.latestCoveredMonthLabel && (
                           <>
@@ -1812,77 +2211,145 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-
-              <label className="block space-y-1 sm:col-span-2">
-                <span className="text-xs font-semibold text-slate-300">Concepto del ticket</span>
-                <input
-                  type="text"
-                  value={posConcept}
-                  onChange={(e) => {
-                    setPosConcept(e.target.value);
-                    setLastChargedTxId(null);
-                  }}
-                  className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-sm text-white focus:outline-none focus:border-amber-400"
-                />
-                {activeBillingPeriod && (
-                  <p className="text-[11px] text-slate-400">
-                    Ticket final:{' '}
-                    <span className="text-sky-300 font-semibold">
-                      {buildBillingPeriodConcept(posConcept, activeBillingPeriod)}
-                    </span>
-                  </p>
-                )}
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-xs font-semibold text-slate-300">Importe base (€)</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={posBaseEur}
-                  onChange={(e) => {
-                    setPosBaseEur(e.target.value);
-                    setLastChargedTxId(null);
-                  }}
-                  className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-base font-mono font-bold tabular-nums text-white focus:outline-none focus:border-amber-400"
-                />
-              </label>
-
-              <div className="space-y-1">
-                <span className="text-xs font-semibold text-slate-300">
-                  Descuento Pareja / Familia
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    aria-pressed={posDiscountPct === 10}
-                    onClick={() => {
-                      if (posDiscountPct === 10) {
-                        setPosDiscountPct(0);
-                        setPosDiscountLabel('');
-                      } else {
-                        setPosDiscountPct(10);
-                        setPosDiscountLabel('Pareja / Familia -10%');
-                      }
+            {/* DETALLE TICKET + DESCUENTO FLEXIBLE */}
+            <div className="rounded-xl bg-[#060910] border border-slate-800 p-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1 sm:col-span-2">
+                  <span className="text-xs font-semibold text-slate-300">Concepto del ticket</span>
+                  <input
+                    type="text"
+                    value={posConcept}
+                    onChange={(e) => {
+                      setPosConcept(e.target.value);
+                      setLastChargedTxId(null);
                     }}
-                    className={`flex-1 min-h-[42px] rounded-xl border-2 text-xs font-bold cursor-pointer transition-colors ${
-                      posDiscountPct === 10
-                        ? 'bg-amber-400/20 border-amber-400 text-amber-200'
-                        : 'bg-[#0D131F] border-slate-700/80 text-slate-300 hover:border-white/30'
-                    }`}
-                  >
-                    {posDiscountPct === 10 ? '✓ -10% Familia' : 'Aplicar -10%'}
-                  </button>
+                    className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-sm text-white focus:outline-none focus:border-amber-400"
+                  />
+                  {(activeBillingPeriod || selectedToroBonosList.length > 0) && (
+                    <p className="text-[11px] text-slate-400">
+                      Ticket final:{' '}
+                      <span className="text-sky-300 font-semibold">
+                        {activeBillingPeriod
+                          ? buildBillingPeriodConcept(
+                              `${posConcept}${
+                                selectedToroBonosList.length > 0
+                                  ? ` + ${selectedToroBonosList
+                                      .map((b) => `Bono ${b.discipline} (${b.totalClasses} cl.)`)
+                                      .join(' + ')}`
+                                  : ''
+                              }`,
+                              activeBillingPeriod
+                            )
+                          : `${posConcept}${
+                              selectedToroBonosList.length > 0
+                                ? ` + ${selectedToroBonosList
+                                    .map((b) => `Bono ${b.discipline} (${b.totalClasses} cl.)`)
+                                    .join(' + ')}`
+                                : ''
+                            }`}
+                      </span>
+                    </p>
+                  )}
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-300">
+                    Importe cuota base (€)
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={posBaseEur}
+                    onChange={(e) => {
+                      setPosBaseEur(e.target.value);
+                      setLastChargedTxId(null);
+                    }}
+                    className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-base font-mono font-bold tabular-nums text-white focus:outline-none focus:border-amber-400"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-300">Nota opcional</span>
                   <input
                     type="text"
                     value={posNotes}
                     onChange={(e) => setPosNotes(e.target.value)}
-                    placeholder="Nota opcional..."
+                    placeholder="Ej. Promo estudiante / Familia..."
                     aria-label="Nota del cobro"
-                    className="flex-1 min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                    className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                   />
+                </label>
+              </div>
+
+              {/* FLEXIBLE DISCOUNT SELECTOR (0%, -10% Familia, -15%, -20%, Custom %) */}
+              <div className="space-y-1.5 pt-2 border-t border-white/10">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-300">
+                    Descuento aplicado al socio (si tiene)
+                  </span>
+                  {posDiscountPct > 0 && (
+                    <span className="text-xs font-mono font-bold text-emerald-300">
+                      -{posDiscountPct}% ({formatEur(roundEur(posGrossTotalEur - posFinalEur))})
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { pct: 0, label: 'Sin dto.' },
+                    { pct: 10, label: '-10% Familia' },
+                    { pct: 15, label: '-15%' },
+                    { pct: 20, label: '-20%' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.pct}
+                      type="button"
+                      aria-pressed={posDiscountPct === opt.pct}
+                      onClick={() => {
+                        setPosDiscountPct(opt.pct);
+                        setPosDiscountLabel(
+                          opt.pct === 0
+                            ? ''
+                            : opt.pct === 10
+                              ? 'Pareja / Familia -10%'
+                              : `Descuento especial -${opt.pct}%`
+                        );
+                        setLastChargedTxId(null);
+                      }}
+                      className={`min-h-[38px] px-3 rounded-xl border-2 text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                        posDiscountPct === opt.pct
+                          ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                          : 'bg-[#0D131F] border-slate-700/80 text-slate-300 hover:border-white/30'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+
+                  <label className="inline-flex items-center gap-1.5 ml-auto text-xs text-slate-300">
+                    <span>Otro %:</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={posDiscountPct}
+                      onChange={(e) => {
+                        const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                        setPosDiscountPct(val);
+                        setPosDiscountLabel(
+                          val === 0
+                            ? ''
+                            : val === 10
+                              ? 'Pareja / Familia -10%'
+                              : `Descuento -${val}%`
+                        );
+                        setLastChargedTxId(null);
+                      }}
+                      aria-label="Porcentaje de descuento personalizado"
+                      className="w-16 min-h-[38px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-2 text-xs font-mono font-bold tabular-nums text-white text-center focus:outline-none focus:border-amber-400"
+                    />
+                  </label>
                 </div>
               </div>
             </div>
@@ -2009,30 +2476,49 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               </button>
             </div>
 
-            {/* Prominent Official Invoice Button right inside TPV Deck */}
+            {/* Prominent Official Invoice + Immediate QR Check right inside TPV Deck */}
             <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  const txForInvoice = lockedPaidTx ?? null;
-                  const memberForInvoice =
-                    (txForInvoice?.memberId
-                      ? directoryMembers.find((m) => m.id === txForInvoice.memberId)
-                      : selectedMember) ?? null;
-                  setInvoiceSeed({
-                    member: memberForInvoice,
-                    transaction: txForInvoice,
-                    concept: txForInvoice?.concept || posConcept,
-                    totalEur: txForInvoice?.finalAmountEur ?? posFinalEur,
-                    paymentMethod: txForInvoice?.paymentMethod || 'tarjeta',
-                    memberNameFallback: walkInName.trim() || undefined,
-                  });
-                }}
-                className="min-h-[44px] px-4 rounded-xl bg-amber-400/18 hover:bg-amber-400/28 border-2 border-amber-400/70 text-amber-200 text-xs font-black inline-flex items-center gap-2 cursor-pointer transition-all active:scale-[0.98]"
-              >
-                <FileText className="w-4 h-4 text-amber-300" />
-                Hacer Factura (Email + Perfil Socio)
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const txForInvoice = lockedPaidTx ?? null;
+                    const memberForInvoice =
+                      (txForInvoice?.memberId
+                        ? directoryMembers.find((m) => m.id === txForInvoice.memberId)
+                        : selectedMember) ?? null;
+                    setInvoiceSeed({
+                      member: memberForInvoice,
+                      transaction: txForInvoice,
+                      concept: txForInvoice?.concept || posConcept,
+                      totalEur: txForInvoice?.finalAmountEur ?? posFinalEur,
+                      paymentMethod: txForInvoice?.paymentMethod || 'tarjeta',
+                      memberNameFallback: walkInName.trim() || undefined,
+                    });
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl bg-amber-400/18 hover:bg-amber-400/28 border-2 border-amber-400/70 text-amber-200 text-xs font-black inline-flex items-center gap-2 cursor-pointer transition-all active:scale-[0.98]"
+                >
+                  <FileText className="w-4 h-4 text-amber-300" />
+                  Hacer Factura (Email + Perfil Socio)
+                </button>
+
+                {selectedMember && (
+                  <button
+                    type="button"
+                    onClick={() => setQrVerifyMemberModal(selectedMember)}
+                    className={`min-h-[44px] px-4 rounded-xl border-2 text-xs font-black inline-flex items-center gap-2 cursor-pointer transition-all active:scale-[0.98] ${
+                      selectedMember.feeStatus === 'al-dia'
+                        ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400 text-emerald-200'
+                        : 'bg-[#131B28] hover:border-amber-400 border-white/20 text-slate-200'
+                    }`}
+                  >
+                    <QrCode className="w-4 h-4" />
+                    {selectedMember.feeStatus === 'al-dia'
+                      ? `✓ QR APTO · Comprobar QR`
+                      : `Ver QR (${selectedMember.memberCode})`}
+                  </button>
+                )}
+              </div>
 
               {lockedPaidTx && (
                 <div className="flex flex-wrap items-center gap-2">
@@ -2109,180 +2595,375 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           )}
         </section>
 
-        {/* CALCULADORA DE MEMBRESÍAS Y DESCUENTOS (-10% PAREJA/FAMILIA) */}
-        <section
-          aria-label="Calculadora de membresías y descuentos"
-          className="lg:col-span-5 rounded-2xl bg-[#0D121B] border border-white/15 p-5 sm:p-6 space-y-4"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                <Calculator className="w-4 h-4" />
-                Calculadora de Cuotas y Descuentos
-              </p>
-              <h3 className="text-lg font-bold text-white mt-0.5">
-                Parejas, Familias (-10%) y Pases
-              </h3>
-            </div>
-          </div>
-
-          {/* Plan Selector */}
-          <div className="grid grid-cols-2 gap-2">
-            {OFFICIAL_GYM_TARIFFS.map((tariff) => {
-              const active = calcPlanId === tariff.id;
-              return (
-                <button
-                  key={tariff.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setCalcPlanId(tariff.id)}
-                  className={`p-2.5 rounded-xl border text-left cursor-pointer ${
-                    active
-                      ? 'bg-amber-400/15 border-amber-400 text-white'
-                      : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/25'
-                  }`}
-                >
-                  <p className="text-xs font-bold truncate">{tariff.label}</p>
-                  <p className="text-sm font-black font-mono tabular-nums text-amber-300">
-                    {formatEur(tariff.basePriceEur)}
+        {/* RIGHT 5 COLS: VISOR QR MÓVIL (COMPROBAR ACCESO DEL SOCIO) + CALCULADORA DE CUOTAS */}
+        <div className="lg:col-span-5 space-y-5">
+          {/* VISOR / LECTOR QR MÓVIL PARA COMPROBAR SI FUNCIONA EL QR DEL SOCIO TRAS COBRAR */}
+          <section
+            aria-label="Visor QR móvil para comprobar acceso del socio"
+            className="rounded-2xl bg-[#0D121B] border-2 border-amber-400/45 p-5 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-amber-400/15 border border-amber-400/45 flex items-center justify-center shrink-0">
+                  <Smartphone className="w-5 h-5 text-amber-300" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                    Visor QR Móvil · Comprobar Acceso
                   </p>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Number of People */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-300 flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5 text-amber-300" />
-                Personas (individual, pareja o familia)
-              </span>
-              <span className="font-mono font-bold text-white">{calcPeople} pers.</span>
+                  <h3 className="text-base sm:text-lg font-bold text-white leading-tight mt-0.5">
+                    Comprobar QR del socio tras el pago
+                  </h3>
+                </div>
+              </div>
             </div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {[1, 2, 3, 4, 5].map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  onClick={() => {
-                    setCalcPeople(n);
-                    if (n >= 2) setCalcFamilyDiscount(true);
-                  }}
-                  className={`min-h-[36px] rounded-lg text-xs font-mono font-bold cursor-pointer ${
-                    calcPeople === n
-                      ? 'bg-amber-400 text-[#04070D]'
-                      : 'bg-[#06080D] border border-white/10 text-slate-300 hover:border-white/25'
-                  }`}
+
+            {/* Segmented switch: Member QR Verification vs Open Mobile Scanner */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#060910] border border-white/10">
+              <button
+                type="button"
+                onClick={() => setQrCardView('member')}
+                className={`min-h-[36px] px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                  qrCardView === 'member'
+                    ? 'bg-amber-400 text-[#04070D]'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <QrCode className="w-3.5 h-3.5 shrink-0" />
+                QR del Socio
+              </button>
+              <button
+                type="button"
+                onClick={() => setQrCardView('scanner')}
+                className={`min-h-[36px] px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                  qrCardView === 'scanner'
+                    ? 'bg-amber-400 text-[#04070D]'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                Móvil Lector QR
+              </button>
+            </div>
+
+            {qrCardView === 'member' ? (
+              selectedMember ? (
+                <div className="space-y-3">
+                  <div
+                    className={`rounded-xl px-3.5 py-2.5 border flex items-center justify-between gap-2 text-xs ${
+                      selectedMember.feeStatus === 'al-dia'
+                        ? 'bg-emerald-950/45 border-emerald-500/50 text-emerald-100'
+                        : 'bg-rose-950/45 border-rose-500/50 text-rose-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {selectedMember.feeStatus === 'al-dia' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-black truncate">
+                          {selectedMember.feeStatus === 'al-dia'
+                            ? 'QR APTO · ACCESO PERMITIDO'
+                            : 'PENDIENTE DE PAGO · BLOQUEADO'}
+                        </p>
+                        <p className="text-[11px] opacity-85 truncate">
+                          {selectedMember.name} · {selectedMember.memberCode} ·{' '}
+                          {selectedMember.tier}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-white p-3.5 flex flex-col items-center">
+                    <RealQrCode
+                      value={buildMemberQrPayload(selectedMember.id, selectedMember.memberCode)}
+                      size={156}
+                      label={`Pase QR oficial de ${selectedMember.name}`}
+                    />
+                    <p className="mt-2 text-xs font-mono font-bold text-slate-900">
+                      {selectedMember.memberCode} ·{' '}
+                      {selectedMember.feeStatus === 'al-dia' ? 'APTO' : 'PENDIENTE'}
+                    </p>
+                  </div>
+
+                  <p className="text-[11px] text-slate-300 text-center leading-relaxed">
+                    {selectedMember.feeStatus === 'al-dia'
+                      ? 'Escanea este código con el móvil lector para verificar que el torno da paso correctamente.'
+                      : 'Cobra su cuota o bono en el TPV de la izquierda para activar el QR como APTO al instante.'}
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setQrVerifyMemberModal(selectedMember)}
+                      className="min-h-[40px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <QrCode className="w-4 h-4" />
+                      Ampliar QR
+                    </button>
+                    {onOpenTurnstileScanner && (
+                      <button
+                        type="button"
+                        onClick={onOpenTurnstileScanner}
+                        className="min-h-[40px] px-3 rounded-xl bg-[#131B28] hover:border-amber-400 border border-white/15 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Camera className="w-4 h-4 text-amber-300" />
+                        Abrir Lector aquí
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-[#060910] border border-white/10 p-4 text-center space-y-3">
+                  <QrCode className="w-9 h-9 text-amber-300/70 mx-auto" />
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold text-white">
+                      Busca y selecciona un socio en el TPV
+                    </p>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Al seleccionar al socio verás aquí su estado de acceso y su QR para comprobar
+                      con el lector móvil justo después de cobrarle.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setQrCardView('scanner')}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    Ver QR para abrir Lector en Móvil
+                  </button>
+                </div>
+              )
+            ) : (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Escanea este código con el <strong className="text-white">móvil de mostrador</strong>{' '}
+                  para abrir el <strong className="text-amber-200">Lector QR Dual</strong> y probar
+                  el QR de cada socio recién cobrado, fichar empleados o sumar puntos de tienda.
+                </p>
+
+                <div className="rounded-xl bg-white p-3.5 flex flex-col items-center">
+                  <RealQrCode
+                    value={scannerUrl}
+                    size={148}
+                    label="Código QR para abrir el Lector QR Dual en el móvil de mostrador"
+                  />
+                  <p className="mt-2 text-[11px] font-mono text-slate-700 break-all text-center">
+                    {scannerUrl}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {onOpenTurnstileScanner && (
+                    <button
+                      type="button"
+                      onClick={onOpenTurnstileScanner}
+                      className="min-h-[42px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Camera className="w-4 h-4" />
+                      Abrir Lector aquí
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyScannerUrl()}
+                    className="min-h-[42px] px-3 rounded-xl bg-[#131B28] hover:border-amber-400 border border-white/12 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    {copiedScannerLink ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        Copiado
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-amber-300" />
+                        Copiar enlace Lector
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* CALCULADORA DE MEMBRESÍAS Y DESCUENTOS (-10% PAREJA/FAMILIA) */}
+          <section
+            aria-label="Calculadora de membresías y descuentos"
+            className="rounded-2xl bg-[#0D121B] border border-white/15 p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <Calculator className="w-4 h-4" />
+                  Calculadora de Cuotas y Descuentos
+                </p>
+                <h3 className="text-lg font-bold text-white mt-0.5">
+                  Parejas, Familias (-10%) y Pases
+                </h3>
+              </div>
+            </div>
+
+            {/* Plan Selector */}
+            <div className="grid grid-cols-2 gap-2">
+              {OFFICIAL_GYM_TARIFFS.map((tariff) => {
+                const active = calcPlanId === tariff.id;
+                return (
+                  <button
+                    key={tariff.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setCalcPlanId(tariff.id)}
+                    className={`p-2.5 rounded-xl border text-left cursor-pointer ${
+                      active
+                        ? 'bg-amber-400/15 border-amber-400 text-white'
+                        : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <p className="text-xs font-bold truncate">{tariff.label}</p>
+                    <p className="text-sm font-black font-mono tabular-nums text-amber-300">
+                      {formatEur(tariff.basePriceEur)}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Number of People */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-300 flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-amber-300" />
+                  Personas (individual, pareja o familia)
+                </span>
+                <span className="font-mono font-bold text-white">{calcPeople} pers.</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => {
+                      setCalcPeople(n);
+                      if (n >= 2) setCalcFamilyDiscount(true);
+                    }}
+                    className={`min-h-[36px] rounded-lg text-xs font-mono font-bold cursor-pointer ${
+                      calcPeople === n
+                        ? 'bg-amber-400 text-[#04070D]'
+                        : 'bg-[#06080D] border border-white/10 text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Discounts */}
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                aria-pressed={calcFamilyDiscount}
+                onClick={() => setCalcFamilyDiscount((v) => !v)}
+                className={`w-full min-h-[42px] px-3.5 rounded-xl border text-xs font-bold flex items-center justify-between cursor-pointer ${
+                  calcFamilyDiscount
+                    ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
+                    : 'bg-[#06080D] border-white/12 text-slate-300'
+                }`}
+              >
+                <span>Descuento Pareja / Familia (-10%)</span>
+                <span className="font-mono">{calcFamilyDiscount ? 'ACTIVO -10%' : 'OFF'}</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-slate-400">Dto. adicional (%)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="40"
+                    value={calcExtraPct}
+                    onChange={(e) => setCalcExtraPct(e.target.value)}
+                    className="w-full min-h-[38px] rounded-lg bg-[#06080D] border border-white/12 px-2.5 text-xs font-mono text-white"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-slate-400">Extra bono / matrícula (€)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={calcAddonEur}
+                    onChange={(e) => setCalcAddonEur(e.target.value)}
+                    className="w-full min-h-[38px] rounded-lg bg-[#06080D] border border-white/12 px-2.5 text-xs font-mono text-white"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Live Breakdown */}
+            <div className="rounded-xl bg-[#06080D] border border-amber-400/35 p-4 space-y-2 text-xs">
+              <div className="flex justify-between text-slate-300">
+                <span>
+                  Subtotal ({quote.peopleCount} × {formatEur(quote.unitBaseEur)})
+                </span>
+                <span className="font-mono tabular-nums">{formatEur(quote.subtotalEur)}</span>
+              </div>
+              {quote.appliedDiscountPct > 0 && (
+                <div className="flex justify-between text-emerald-300">
+                  <span>
+                    {quote.discountLabel} (-{quote.appliedDiscountPct}%)
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    -{formatEur(quote.discountAmountEur)}
+                  </span>
+                </div>
+              )}
+              {quote.extraAddonEur > 0 && (
+                <div className="flex justify-between text-slate-300">
+                  <span>Extras añadidos</span>
+                  <span className="font-mono tabular-nums">+{formatEur(quote.extraAddonEur)}</span>
+                </div>
+              )}
+              <div className="pt-2 border-t border-white/10 flex items-baseline justify-between">
+                <div>
+                  <p className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
+                    Total calculado
+                  </p>
+                  {quote.peopleCount > 1 && (
+                    <p className="text-[11px] font-mono text-slate-400">
+                      {formatEur(quote.perPersonEur)} / persona
+                    </p>
+                  )}
+                </div>
+                <span
+                  data-testid="calculator-total-eur"
+                  className="text-2xl font-black font-mono tabular-nums text-amber-300"
                 >
-                  {n}
-                </button>
-              ))}
+                  {formatEur(quote.totalEur)}
+                </span>
+              </div>
+              {quote.tokensGrantedTotal > 0 && (
+                <p className="text-[11px] text-amber-200 pt-1">
+                  Incluye{' '}
+                  <strong className="font-mono">{quote.tokensGrantedTotal}</strong> fichas Toro con
+                  Mancuernas.
+                </p>
+              )}
             </div>
-          </div>
 
-          {/* Discounts */}
-          <div className="space-y-2.5">
             <button
               type="button"
-              aria-pressed={calcFamilyDiscount}
-              onClick={() => setCalcFamilyDiscount((v) => !v)}
-              className={`w-full min-h-[42px] px-3.5 rounded-xl border text-xs font-bold flex items-center justify-between cursor-pointer ${
-                calcFamilyDiscount
-                  ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
-                  : 'bg-[#06080D] border-white/12 text-slate-300'
-              }`}
+              onClick={handleLoadQuoteIntoPos}
+              className="w-full min-h-[44px] rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black flex items-center justify-center gap-2 cursor-pointer"
             >
-              <span>Descuento Pareja / Familia (-10%)</span>
-              <span className="font-mono">{calcFamilyDiscount ? 'ACTIVO -10%' : 'OFF'}</span>
+              Cargar importe en el TPV
+              <ArrowRight className="w-4 h-4" />
             </button>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="block space-y-1">
-                <span className="text-[11px] text-slate-400">Dto. adicional (%)</span>
-                <input
-                  type="number"
-                  min="0"
-                  max="40"
-                  value={calcExtraPct}
-                  onChange={(e) => setCalcExtraPct(e.target.value)}
-                  className="w-full min-h-[38px] rounded-lg bg-[#06080D] border border-white/12 px-2.5 text-xs font-mono text-white"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-[11px] text-slate-400">Extra bono / matrícula (€)</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.5"
-                  value={calcAddonEur}
-                  onChange={(e) => setCalcAddonEur(e.target.value)}
-                  className="w-full min-h-[38px] rounded-lg bg-[#06080D] border border-white/12 px-2.5 text-xs font-mono text-white"
-                />
-              </label>
-            </div>
-          </div>
-
-          {/* Live Breakdown */}
-          <div className="rounded-xl bg-[#06080D] border border-amber-400/35 p-4 space-y-2 text-xs">
-            <div className="flex justify-between text-slate-300">
-              <span>
-                Subtotal ({quote.peopleCount} × {formatEur(quote.unitBaseEur)})
-              </span>
-              <span className="font-mono tabular-nums">{formatEur(quote.subtotalEur)}</span>
-            </div>
-            {quote.appliedDiscountPct > 0 && (
-              <div className="flex justify-between text-emerald-300">
-                <span>
-                  {quote.discountLabel} (-{quote.appliedDiscountPct}%)
-                </span>
-                <span className="font-mono tabular-nums">
-                  -{formatEur(quote.discountAmountEur)}
-                </span>
-              </div>
-            )}
-            {quote.extraAddonEur > 0 && (
-              <div className="flex justify-between text-slate-300">
-                <span>Extras añadidos</span>
-                <span className="font-mono tabular-nums">+{formatEur(quote.extraAddonEur)}</span>
-              </div>
-            )}
-            <div className="pt-2 border-t border-white/10 flex items-baseline justify-between">
-              <div>
-                <p className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-                  Total calculado
-                </p>
-                {quote.peopleCount > 1 && (
-                  <p className="text-[11px] font-mono text-slate-400">
-                    {formatEur(quote.perPersonEur)} / persona
-                  </p>
-                )}
-              </div>
-              <span
-                data-testid="calculator-total-eur"
-                className="text-2xl font-black font-mono tabular-nums text-amber-300"
-              >
-                {formatEur(quote.totalEur)}
-              </span>
-            </div>
-            {quote.tokensGrantedTotal > 0 && (
-              <p className="text-[11px] text-amber-200 pt-1">
-                Incluye{' '}
-                <strong className="font-mono">{quote.tokensGrantedTotal}</strong> fichas Toro con
-                Mancuernas.
-              </p>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={handleLoadQuoteIntoPos}
-            className="w-full min-h-[44px] rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black flex items-center justify-center gap-2 cursor-pointer"
-          >
-            Cargar importe en el TPV
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        </section>
+          </section>
+        </div>
       </div>
 
       {/* ROW 3: GRÁFICAS DE VENTAS POR SEPARADO (METÁLICO, TARJETA) Y TOTAL Z */}
@@ -3429,6 +4110,84 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         onSaveInvoice={onSaveInvoice}
         onMarkInvoiceEmailSent={onMarkInvoiceEmailSent}
       />
+
+      {/* Scannable Member QR Verification Modal (Comprobar tras cobro en MEMBRESIAS y TPV) */}
+      {qrVerifyMemberModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Comprobar pase QR de ${qrVerifyMemberModal.name}`}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-[#0D121B] border-2 border-amber-400/55 p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  Verificación QR · MEMBRESIAS y TPV
+                </p>
+                <h3 className="text-xl font-bold text-white">{qrVerifyMemberModal.name}</h3>
+                <p className="text-xs font-mono text-slate-400">
+                  {qrVerifyMemberModal.memberCode} · {qrVerifyMemberModal.tier}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrVerifyMemberModal(null)}
+                aria-label="Cerrar ventana QR"
+                className="min-h-[36px] min-w-[36px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {(() => {
+              const liveTarget =
+                directoryMembers.find((m) => m.id === qrVerifyMemberModal.id) ??
+                qrVerifyMemberModal;
+              const isApto = liveTarget.feeStatus === 'al-dia';
+              return (
+                <>
+                  <div
+                    className={`rounded-xl px-3.5 py-2.5 border text-xs font-bold flex items-center gap-2 ${
+                      isApto
+                        ? 'bg-emerald-950/50 border-emerald-500/55 text-emerald-200'
+                        : 'bg-rose-950/50 border-rose-500/55 text-rose-200'
+                    }`}
+                  >
+                    {isApto ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span>QR APTO · Cuota al día (Acceso permitido)</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                        <span>QR BLOQUEADO · Pendiente de pago</span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="rounded-2xl bg-white p-4 flex flex-col items-center">
+                    <RealQrCode
+                      value={buildMemberQrPayload(liveTarget.id, liveTarget.memberCode)}
+                      size={210}
+                      label={`Pase QR oficial de ${liveTarget.name}`}
+                    />
+                    <p className="mt-2 text-xs font-mono font-bold text-slate-900">
+                      {liveTarget.memberCode}
+                    </p>
+                  </div>
+
+                  <p className="text-xs text-slate-300 text-center">
+                    Apunta el móvil con el <strong className="text-white">Lector QR</strong> a este
+                    código para comprobar que el socio accede correctamente.
+                  </p>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

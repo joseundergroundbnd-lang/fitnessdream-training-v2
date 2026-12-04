@@ -86,6 +86,7 @@ import {
   matchesMemberSearchQuery,
   mergeOrAddGymAccessToroPack,
   type BillingPeriodOption,
+  type MemberSaleMembershipUpdate,
 } from '../utils/accountingLogic';
 import {
   buildInvoiceHtmlDocument,
@@ -249,12 +250,14 @@ interface AdminDashboardViewProps {
   onUpdateAccountingEmailRecipients: (next: string[]) => void;
   onRecordAccountingSale: (
     tx: AccountingTransaction,
-    grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' }
+    grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' },
+    memberUpdate?: MemberSaleMembershipUpdate
   ) => Promise<{ savedToCloud: boolean; error?: string }>;
   onRecordGroupAccountingSales?: (
     items: Array<{
       tx: AccountingTransaction;
       grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' };
+      memberUpdate?: MemberSaleMembershipUpdate;
     }>
   ) => Promise<{ savedCount: number; cloudSyncedCount: number; error?: string }>;
   onVoidAccountingSale: (txId: string, reason: string) => Promise<void>;
@@ -363,6 +366,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onOpenGestionVideoTutorial,
 }) => {
   const [subtab, setSubtab] = useState<DireccionSubtab>('recepcion');
+  const [pendingPosMemberId, setPendingPosMemberId] = useState<string | null>(null);
   const [resendingInvoiceId, setResendingInvoiceId] = useState<string | null>(null);
   const [memberInvoiceNotice, setMemberInvoiceNotice] = useState<string | null>(null);
 
@@ -943,7 +947,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         {(
           [
             { id: 'recepcion', label: 'Recepción y Altas', icon: UserCheck },
-            { id: 'gestion', label: 'Gestión', icon: Receipt },
+            { id: 'gestion', label: 'MEMBRESIAS y TPV', icon: Receipt },
             {
               id: 'usuarios',
               label: `Usuarios y Chat (${directoryMembers.length})`,
@@ -1021,6 +1025,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           isRefreshingMembers={isRefreshingMembers}
           onOpenTurnstileScanner={onOpenTurnstileScanner}
           onNavigateTab={(target) => setSubtab(target)}
+          onGoToMembershipsPos={(memberId) => {
+            if (memberId) {
+              setPendingPosMemberId(memberId);
+            }
+            setSubtab('gestion');
+          }}
           onEditMemberFromReception={(memberId) => {
             const found = directoryMembers.find((m) => m.id === memberId);
             setSubtab('usuarios');
@@ -1035,7 +1045,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         />
       )}
 
-      {/* TAB 1B: GESTIÓN — CONTABILIDAD, TPV, GRÁFICAS, ARQUEO 100 € Y CIERRE Z CON GMAIL */}
+      {/* TAB 1B: MEMBRESIAS y TPV — CUOTAS, BONOS TORO, DESCUENTOS, VERIFICACIÓN QR, ARQUEO 100 € Y CIERRE Z */}
       {subtab === 'gestion' && (
         <AccountingPosPanel
           authUser={authUser}
@@ -1060,6 +1070,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           onRefreshCloudSync={onRefreshLiveMembers}
           isRefreshingCloud={isRefreshingMembers}
           onSignInGoogle={onSignInGoogle}
+          onOpenTurnstileScanner={onOpenTurnstileScanner}
+          initialSelectedMemberId={pendingPosMemberId}
+          onConsumeInitialSelectedMember={() => setPendingPosMemberId(null)}
         />
       )}
 

@@ -255,6 +255,8 @@ import {
   getTierBasePriceEur,
   mapTierToSaleCategory,
   mergeOrAddGymAccessToroPack,
+  mergeOrAddToroClassPacks,
+  type MemberSaleMembershipUpdate,
 } from './utils/accountingLogic';
 import { parseMobilePhotoCaptureParams } from './utils/photoUtils';
 
@@ -1818,6 +1820,7 @@ export default function App() {
     memberId: string,
     updates: {
       tier?: MembershipTier;
+      monthlyFee?: number;
       billingDay?: number;
       loyaltyPoints?: number;
       activityPacks?: ActivityPack[];
@@ -1827,10 +1830,34 @@ export default function App() {
       authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
     );
     const nextMonthlyFee =
-      updates.tier !== undefined ? getDefaultMonthlyFeeForTier(updates.tier) : undefined;
+      typeof updates.monthlyFee === 'number'
+        ? updates.monthlyFee
+        : updates.tier !== undefined
+          ? getDefaultMonthlyFeeForTier(updates.tier)
+          : undefined;
     if (effectiveAdmin) {
       if (liveMembers.some((m) => m.id === memberId)) {
-        await updateLiveMemberReceptionSettings(memberId, updates);
+        await updateLiveMemberReceptionSettings(memberId, {
+          ...updates,
+          monthlyFee: nextMonthlyFee,
+        });
+        setLiveMembers((prev) =>
+          prev.map((m) =>
+            m.id === memberId
+              ? {
+                  ...m,
+                  tier: updates.tier ?? m.tier,
+                  monthlyFee: nextMonthlyFee ?? m.monthlyFee,
+                  billingDay: updates.billingDay ?? m.billingDay,
+                  loyaltyPoints:
+                    typeof updates.loyaltyPoints === 'number'
+                      ? updates.loyaltyPoints
+                      : m.loyaltyPoints,
+                  activityPacks: updates.activityPacks ?? m.activityPacks,
+                }
+              : m
+          )
+        );
         return;
       }
       const seededOrLocal = localDemoMembers.find((m) => m.id === memberId);
@@ -2452,7 +2479,8 @@ export default function App() {
 
   const handleRecordAccountingSale = async (
     tx: AccountingTransaction,
-    grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' }
+    grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' },
+    memberUpdate?: MemberSaleMembershipUpdate
   ): Promise<{ savedToCloud: boolean; error?: string }> => {
     let savedToCloud = false;
     let cloudError: string | undefined;
@@ -2499,31 +2527,66 @@ export default function App() {
       ],
     }));
 
-    if (grantGymPass) {
+    const targetMemberId = memberUpdate?.memberId || grantGymPass?.memberId || enrichedTx.memberId;
+    if (targetMemberId) {
       const memberRecord = [...liveMembers, ...localDemoMembers].find(
-        (m) => m.id === grantGymPass.memberId
+        (m) => m.id === targetMemberId
       );
-      const nextPacks = mergeOrAddGymAccessToroPack(
-        memberRecord?.activityPacks ?? [],
-        grantGymPass.passType
-      );
-      const nextTier: MembershipTier =
-        grantGymPass.passType === 'pase-dia' ? 'Pase 1 Día' : 'Pase 1 Semana';
-      await handleUpdateMemberReceptionSettings(grantGymPass.memberId, {
-        tier: nextTier,
-        activityPacks: nextPacks,
-      });
-      await handleToggleLiveMemberFee(grantGymPass.memberId, 'al-dia');
-    } else if (
-      enrichedTx.memberId &&
-      (enrichedTx.category === 'mensualidad' || enrichedTx.category === 'trimestral')
-    ) {
-      if (enrichedTx.category === 'trimestral') {
-        await handleUpdateMemberReceptionSettings(enrichedTx.memberId, {
-          tier: 'Trimestral',
-        });
+      let nextPacks = memberRecord?.activityPacks ?? [];
+      let packsChanged = false;
+
+      if (grantGymPass) {
+        nextPacks = mergeOrAddGymAccessToroPack(nextPacks, grantGymPass.passType);
+        packsChanged = true;
       }
-      await handleToggleLiveMemberFee(enrichedTx.memberId, 'al-dia');
+      if (memberUpdate?.addToroPacks && memberUpdate.addToroPacks.length > 0) {
+        nextPacks = mergeOrAddToroClassPacks(nextPacks, memberUpdate.addToroPacks);
+        packsChanged = true;
+      }
+
+      const resolvedTier: MembershipTier | undefined =
+        memberUpdate?.tier ??
+        (grantGymPass
+          ? grantGymPass.passType === 'pase-dia'
+            ? 'Pase 1 Día'
+            : 'Pase 1 Semana'
+          : enrichedTx.category === 'trimestral'
+            ? 'Trimestral'
+            : enrichedTx.category === 'mensualidad'
+              ? 'Normal'
+              : undefined);
+
+      const settingsPayload: {
+        tier?: MembershipTier;
+        monthlyFee?: number;
+        billingDay?: number;
+        activityPacks?: ActivityPack[];
+      } = {};
+      if (resolvedTier !== undefined) settingsPayload.tier = resolvedTier;
+      if (typeof memberUpdate?.monthlyFee === 'number') {
+        settingsPayload.monthlyFee = memberUpdate.monthlyFee;
+      }
+      if (typeof memberUpdate?.billingDay === 'number') {
+        settingsPayload.billingDay = memberUpdate.billingDay;
+      }
+      if (packsChanged) {
+        settingsPayload.activityPacks = nextPacks;
+      }
+
+      if (Object.keys(settingsPayload).length > 0) {
+        await handleUpdateMemberReceptionSettings(targetMemberId, settingsPayload);
+      }
+
+      const shouldActivateQr =
+        Boolean(grantGymPass) ||
+        Boolean(memberUpdate?.activateFeeStatus) ||
+        enrichedTx.category === 'mensualidad' ||
+        enrichedTx.category === 'trimestral' ||
+        enrichedTx.category === 'bono-toro';
+
+      if (shouldActivateQr) {
+        await handleToggleLiveMemberFee(targetMemberId, 'al-dia');
+      }
     }
 
     // Automatically deliver purchase receipt ticket message to the member's App Socio chat (+ push)
@@ -2549,13 +2612,14 @@ export default function App() {
     items: Array<{
       tx: AccountingTransaction;
       grantGymPass?: { memberId: string; passType: 'pase-dia' | 'pase-semana' };
+      memberUpdate?: MemberSaleMembershipUpdate;
     }>
   ): Promise<{ savedCount: number; cloudSyncedCount: number; error?: string }> => {
     let savedCount = 0;
     let cloudSyncedCount = 0;
     let firstError: string | undefined;
     for (const item of items) {
-      const res = await handleRecordAccountingSale(item.tx, item.grantGymPass);
+      const res = await handleRecordAccountingSale(item.tx, item.grantGymPass, item.memberUpdate);
       savedCount += 1;
       if (res.savedToCloud) cloudSyncedCount += 1;
       if (res.error && !firstError) firstError = res.error;

@@ -139,6 +139,50 @@ export function mergeOrAddGymAccessToroPack(
   return existingPacks.map((p, i) => (i === idx ? nextPack : p));
 }
 
+export interface MemberSaleMembershipUpdate {
+  memberId: string;
+  tier?: MembershipTier;
+  monthlyFee?: number;
+  billingDay?: number;
+  addToroPacks?: Array<{
+    discipline: 'Jiu-Jitsu' | 'Boxeo' | 'Jumping Fitness';
+    totalClasses: number;
+    packTitle: string;
+    avatarUrl: string;
+  }>;
+  activateFeeStatus?: boolean;
+}
+
+export function mergeOrAddToroClassPacks(
+  existingPacks: ActivityPack[],
+  additions: NonNullable<MemberSaleMembershipUpdate['addToroPacks']>
+): ActivityPack[] {
+  if (!additions.length) return existingPacks;
+  const next = [...existingPacks];
+  for (const add of additions) {
+    const safeAdd = Math.max(1, Math.min(50, Math.round(add.totalClasses)));
+    const idx = next.findIndex((p) => p.discipline === add.discipline);
+    if (idx >= 0) {
+      const current = next[idx];
+      const nextTotal = Math.min(50, current.totalClasses + safeAdd);
+      next[idx] = {
+        ...current,
+        totalClasses: nextTotal,
+        packName: `${add.packTitle} (${nextTotal} clases)`,
+      };
+    } else {
+      next.push({
+        discipline: add.discipline,
+        packName: `${add.packTitle} (${safeAdd} clases)`,
+        totalClasses: safeAdd,
+        usedClasses: 0,
+        avatarUrl: add.avatarUrl,
+      });
+    }
+  }
+  return next.slice(0, 6);
+}
+
 export function consumeGymAccessToroToken(packs: ActivityPack[]): {
   updated: ActivityPack[];
   hasGymPass: boolean;
