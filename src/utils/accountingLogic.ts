@@ -353,6 +353,7 @@ export function computeDailyCashSummary(
     'pase-semana': 0,
     'bono-toro': 0,
     'fit-cafe-tienda': 0,
+    taquilla: 0,
     otro: 0,
   };
 
@@ -438,6 +439,7 @@ export const SALE_CATEGORY_LABELS: Record<AccountingSaleCategory, string> = {
   'pase-semana': 'Pases 1 Semana (25 €)',
   'bono-toro': 'Bonos Clases Toro',
   'fit-cafe-tienda': 'Fit Café y Tienda',
+  taquilla: 'Taquillas (1–50)',
   otro: 'Otros cobros',
 };
 
@@ -485,6 +487,7 @@ export function buildDailyRevenueChartSeries(
     'pase-semana': 0,
     'bono-toro': 0,
     'fit-cafe-tienda': 0,
+    taquilla: 0,
     otro: 0,
   };
 

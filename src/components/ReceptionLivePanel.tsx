@@ -245,6 +245,14 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       });
       return;
     }
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setFormNotice({
+        tone: 'err',
+        text: 'Introduce el correo Gmail del socio para vincular automáticamente su ficha cuando entre en la App de Socio.',
+      });
+      return;
+    }
 
     const assignedCoachName =
       clubOperationsConfig.onDutyCoachId === 'coach-joel' ? 'Joel' : 'Javi Busta';
@@ -257,7 +265,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
         alias: alias.trim() || undefined,
         avatarUrl: memberPhotoUrl || undefined,
         phone: phone.trim() || '600 000 000',
-        email: email.trim() || undefined,
+        email: cleanEmail,
         tier: 'Normal',
         monthlyFee: 0,
         feeStatus: 'pendiente',
@@ -271,7 +279,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       setFormNotice({
         tone: result.savedToCloud ? 'ok' : 'warn',
         text: result.savedToCloud
-          ? `Alta registrada: ${fullName} · Nº Socio ${result.member.memberCode}. Pasa ahora a «MEMBRESIAS y TPV» para asignarle cuota/bonos, cobrarle y activar su QR.`
+          ? `Alta vinculada por Gmail (${cleanEmail}): ${fullName} · Nº Socio ${result.member.memberCode}. Cuando el socio entre con ese Gmail en su App, se le rellenarán todos los datos automáticamente y solo añadirá su foto.`
           : `Alta guardada localmente: ${fullName} · Nº Socio ${result.member.memberCode}. Pasa a «MEMBRESIAS y TPV» para cobrarle y activar su QR.`,
         createdMember: result.member,
       });
@@ -712,21 +720,26 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                 />
               </label>
               <label className="block space-y-1 sm:col-span-2">
-                <span className="text-xs font-semibold text-slate-300">
-                  Correo electrónico (cuenta de Google / Gmail recomendada)
+                <span className="text-xs font-bold text-[#33C1FF] flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5" />
+                  Gmail del socio * (vincula automáticamente su App de Socio)
                 </span>
                 <input
                   type="email"
+                  required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="Ej. carlos.mendoza@gmail.com"
-                  className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                  className="w-full min-h-[42px] rounded-xl bg-[#06080D] border-2 border-[#00A8FF]/55 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#33C1FF]"
                 />
+                <p className="text-[11px] text-slate-400 leading-snug">
+                  Cuando el socio descargue la App y pulse <strong className="text-white">«Entrar con Google»</strong> usando este Gmail, sus datos y Nº de Socio (<strong className="font-mono text-amber-300">{nextMemberCode}</strong>) se rellenarán solos y <strong className="text-white">solo podrá añadir su foto</strong>.
+                </p>
                 {isLikelyNonGoogleEmail(email) && (
                   <p className="rounded-lg bg-amber-950/55 border border-amber-400/50 px-3 py-2 text-[11px] text-amber-200 leading-snug">
                     Aviso: el acceso a la App de Socio usa inicio con Google. Los correos{' '}
                     <strong>@hotmail / @outlook / @yahoo</strong> no funcionan salvo que estén
-                    vinculados a una cuenta de Google; usa preferiblemente un{' '}
+                    vinculados a una cuenta de Google; usa un{' '}
                     <strong>@gmail.com</strong>.
                   </p>
                 )}

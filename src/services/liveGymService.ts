@@ -32,6 +32,8 @@ import type {
   ClubOperationsConfig,
   DailyCashClosure,
   FeeStatus,
+  GymLocker,
+  MemberEmailLink,
   MemberInvoice,
   MembershipTier,
   MemberSuggestion,
@@ -40,6 +42,12 @@ import type {
   PurchasePointCategory,
   StaffTimeLog,
 } from '../types/gym';
+import {
+  DEFAULT_LOCKER_PRICE_EUR,
+  TOTAL_GYM_LOCKERS,
+  formatLockerId,
+  normalizeMemberEmailKey,
+} from '../utils/lockerLogic';
 import { evaluateTurnstileAccess } from '../utils/gymLogic';
 import {
   TORO_MANCUERNAS_AVATAR_URL,
@@ -135,6 +143,9 @@ export interface LiveGymMember {
   lastOutreachNote?: string;
   assignedCoach: string;
   isRealMember: boolean;
+  registeredByReception?: boolean;
+  receptionSourceId?: string;
+  linkedEmailKey?: string;
   email?: string;
   phone?: string;
 }
@@ -360,6 +371,15 @@ function mapMemberDocToLiveGymMember(
     lastOutreachNote: typeof d.lastOutreachNote === 'string' ? d.lastOutreachNote : undefined,
     assignedCoach: String(d.assignedCoach ?? 'Javi Busta'),
     isRealMember: Boolean(d.isRealMember ?? true),
+    registeredByReception: d.registeredByReception === true ? true : undefined,
+    receptionSourceId:
+      typeof d.receptionSourceId === 'string' && d.receptionSourceId.trim()
+        ? d.receptionSourceId.trim()
+        : undefined,
+    linkedEmailKey:
+      typeof d.linkedEmailKey === 'string' && d.linkedEmailKey.trim()
+        ? d.linkedEmailKey.trim()
+        : undefined,
   };
   return { member, sortMs: updatedTs };
 }
@@ -528,6 +548,14 @@ export async function upsertSignedInMemberProfile(
         : undefined;
 
     if (!existingSnap.exists()) {
+      // Check if Dirección pre-registered this member by their Gmail!
+      if (user.emailVerified && user.email) {
+        const receptionLink = await lookupReceptionMemberByGoogleEmail(user.email);
+        if (receptionLink) {
+          return await claimReceptionMemberWithGoogle(user, receptionLink, cleanAvatarUrl || undefined);
+        }
+      }
+
       const memberCode = explicitMemberCode || generateMemberCodeFromUid(uid);
       const monthlyFee =
         defaultTier === 'Socio Fundador' ? 34.9 : defaultTier === 'Socio Club' ? 46.9 : 0;
@@ -606,8 +634,63 @@ export async function upsertSignedInMemberProfile(
       };
     }
 
-    // Update Tier-2 allowed identity fields (name, alias, goal, avatarUrl, memberCode, memberNumber)
-    // Fee status, tier, billingDay & loyaltyPoints remain strictly controlled by Reception/Admin!
+    const data = existingSnap.data();
+
+    // Tier 2A: If this member was registered by Dirección via Gmail, they can ONLY update their photo!
+    if (data.registeredByReception === true) {
+      if (cleanAvatarUrl) {
+        await withCloudWriteTimeout(
+          updateDoc(memberRef, {
+            avatarUrl: cleanAvatarUrl,
+            updatedAt: serverTimestamp(),
+          }),
+          'actualizar tu foto de perfil'
+        );
+        if (typeof data.linkedEmailKey === 'string' && data.linkedEmailKey) {
+          await updateDoc(doc(db, 'memberEmailLinks', sanitizeId(data.linkedEmailKey)), {
+            claimedByUid: uid,
+            memberId: uid,
+            avatarUrl: cleanAvatarUrl,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      }
+      const persistedTier: MembershipTier = normalizeMembershipTier(data.tier);
+      return {
+        id: uid,
+        uid,
+        memberNumber: typeof data.memberNumber === 'number' ? data.memberNumber : undefined,
+        memberCode: String(data.memberCode ?? generateMemberCodeFromUid(uid)),
+        name: String(data.name ?? cleanName),
+        alias: typeof data.alias === 'string' && data.alias.trim() ? data.alias.trim() : undefined,
+        avatarUrl:
+          cleanAvatarUrl ||
+          (typeof data.avatarUrl === 'string' && data.avatarUrl.trim() ? data.avatarUrl.trim() : undefined),
+        tier: persistedTier,
+        goal: String(data.goal ?? cleanGoal),
+        feeStatus: normalizeFeeStatus(data.feeStatus),
+        monthlyFee: Number(data.monthlyFee ?? 0),
+        billingDay: typeof data.billingDay === 'number' ? data.billingDay : 5,
+        loyaltyPoints: typeof data.loyaltyPoints === 'number' ? data.loyaltyPoints : 0,
+        activityPacks: parseActivityPacksList(data.activityPacks),
+        streakDays: Number(data.streakDays ?? 1),
+        totalCheckIns: Number(data.totalCheckIns ?? 0),
+        lastCheckInLabel: String(data.lastCheckInLabel ?? 'Activo'),
+        daysSinceLastVisit: Number(data.daysSinceLastVisit ?? 0),
+        outreachStatus: (data.outreachStatus as LiveGymMember['outreachStatus']) ?? 'pendiente',
+        assignedCoach: String(data.assignedCoach ?? 'Javi Busta'),
+        isRealMember: Boolean(data.isRealMember ?? true),
+        registeredByReception: true,
+        receptionSourceId:
+          typeof data.receptionSourceId === 'string' ? data.receptionSourceId : undefined,
+        linkedEmailKey:
+          typeof data.linkedEmailKey === 'string' ? data.linkedEmailKey : undefined,
+        email: cleanEmail,
+        phone: cleanPhone,
+      };
+    }
+
+    // Tier 2B: Self-registered member can update personal identity fields
     const updatePayload: Record<string, unknown> = {
       name: cleanName,
       alias: cleanAlias,
@@ -655,7 +738,6 @@ export async function upsertSignedInMemberProfile(
       console.warn('[FitnessDreams] Aviso actualizando contacto privado:', contactErr);
     }
 
-    const data = existingSnap.data();
     const persistedTier: MembershipTier = normalizeMembershipTier(data.tier);
     const finalMemberCode =
       (typeof updatePayload.memberCode === 'string' && updatePayload.memberCode) ||
@@ -749,6 +831,9 @@ export async function createWalkInPilotMember(input: {
 
   const memberRef = doc(db, 'members', memberId);
   const privateRef = doc(db, 'members', memberId, 'private', 'contact');
+  const normalizedEmail = cleanEmail.trim().toLowerCase();
+  const hasValidEmail = isValidStaffEmail(normalizedEmail);
+  const linkedEmailKey = hasValidEmail ? normalizeMemberEmailKey(normalizedEmail) : undefined;
 
   const docPayload: Record<string, unknown> = {
     uid: memberId,
@@ -768,6 +853,7 @@ export async function createWalkInPilotMember(input: {
     outreachStatus: 'pendiente',
     assignedCoach: cleanCoach,
     isRealMember: true,
+    registeredByReception: true,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -775,6 +861,7 @@ export async function createWalkInPilotMember(input: {
   if (cleanAlias) docPayload.alias = cleanAlias;
   if (cleanAvatarUrl) docPayload.avatarUrl = cleanAvatarUrl;
   if (cleanPacks.length > 0) docPayload.activityPacks = cleanPacks;
+  if (linkedEmailKey) docPayload.linkedEmailKey = linkedEmailKey;
 
   try {
     await withCloudWriteTimeout(setDoc(memberRef, docPayload), 'dar de alta al nuevo socio');
@@ -788,7 +875,7 @@ export async function createWalkInPilotMember(input: {
       await withCloudWriteTimeout(
         setDoc(privateRef, {
           uid: memberId,
-          email: cleanEmail,
+          email: normalizedEmail || cleanEmail,
           phone: cleanPhone,
           updatedAt: serverTimestamp(),
         }),
@@ -797,6 +884,31 @@ export async function createWalkInPilotMember(input: {
       );
     } catch (contactErr) {
       console.warn('[FitnessDreams] Aviso guardando contacto privado del alta:', contactErr);
+    }
+
+    // Create Gmail pre-registration link so when the member signs in with Google on their phone,
+    // all reception data auto-populates and only their photo can be added.
+    if (hasValidEmail && linkedEmailKey) {
+      await upsertMemberEmailLink({
+        email: normalizedEmail,
+        memberId,
+        memberCode,
+        memberNumber,
+        name: cleanName,
+        alias: cleanAlias || undefined,
+        phone: cleanPhone,
+        avatarUrl: cleanAvatarUrl || undefined,
+        tier: cleanTier,
+        goal: String(docPayload.goal),
+        feeStatus,
+        monthlyFee,
+        billingDay,
+        loyaltyPoints: 0,
+        activityPacks: cleanPacks,
+        assignedCoach: cleanCoach,
+      }).catch((linkErr) => {
+        console.warn('[FitnessDreams] Aviso guardando vínculo Gmail del alta:', linkErr);
+      });
     }
 
     return {
@@ -822,7 +934,9 @@ export async function createWalkInPilotMember(input: {
       outreachStatus: 'pendiente',
       assignedCoach: cleanCoach,
       isRealMember: true,
-      email: cleanEmail,
+      registeredByReception: true,
+      linkedEmailKey,
+      email: normalizedEmail || cleanEmail,
       phone: cleanPhone,
     };
   } catch (error) {
@@ -836,14 +950,16 @@ export async function createWalkInPilotMember(input: {
  */
 export async function setLiveMemberFeeStatus(memberId: string, feeStatus: FeeStatus): Promise<void> {
   const cleanId = sanitizeId(memberId);
+  const normalizedFee = normalizeFeeStatus(feeStatus);
   try {
     await withCloudWriteTimeout(
       updateDoc(doc(db, 'members', cleanId), {
-        feeStatus: normalizeFeeStatus(feeStatus),
+        feeStatus: normalizedFee,
         updatedAt: serverTimestamp(),
       }),
       'cambiar el estado de cuota'
     );
+    void syncExistingMemberEmailLinkFromMemberId(cleanId, { feeStatus: normalizedFee });
   } catch (error) {
     throw new Error(formatFirestoreErrorMessage(error, 'cambiar el estado de cuota'));
   }
@@ -898,6 +1014,15 @@ export async function updateLiveMemberReceptionSettings(
       updateDoc(doc(db, 'members', cleanId), payload),
       'actualizar la membresía o puntos del socio'
     );
+    const linkPatch: Record<string, unknown> = {};
+    if (payload.tier !== undefined) linkPatch.tier = payload.tier;
+    if (payload.monthlyFee !== undefined) linkPatch.monthlyFee = payload.monthlyFee;
+    if (payload.billingDay !== undefined) linkPatch.billingDay = payload.billingDay;
+    if (payload.loyaltyPoints !== undefined) linkPatch.loyaltyPoints = payload.loyaltyPoints;
+    if (payload.activityPacks !== undefined) linkPatch.activityPacks = payload.activityPacks;
+    if (Object.keys(linkPatch).length > 0) {
+      void syncExistingMemberEmailLinkFromMemberId(cleanId, linkPatch);
+    }
   } catch (error) {
     throw new Error(formatFirestoreErrorMessage(error, 'actualizar la membresía o puntos del socio'));
   }
@@ -1447,12 +1572,32 @@ export function subscribeLiveMemberSelf(
         outreachStatus: (d.outreachStatus as LiveGymMember['outreachStatus']) ?? 'pendiente',
         assignedCoach: String(d.assignedCoach ?? 'Javi Busta'),
         isRealMember: Boolean(d.isRealMember ?? true),
+        registeredByReception: d.registeredByReception === true ? true : undefined,
+        receptionSourceId:
+          typeof d.receptionSourceId === 'string' && d.receptionSourceId.trim()
+            ? d.receptionSourceId.trim()
+            : undefined,
+        linkedEmailKey:
+          typeof d.linkedEmailKey === 'string' && d.linkedEmailKey.trim()
+            ? d.linkedEmailKey.trim()
+            : undefined,
       });
     },
     (error) => {
       console.error(`[FitnessDreams] Error suscripción ${path}:`, error);
     }
   );
+}
+
+function deduplicateSupersededWalkIns(list: LiveGymMember[]): LiveGymMember[] {
+  const claimedSourceIds = new Set<string>();
+  for (const m of list) {
+    if (m.receptionSourceId && m.receptionSourceId !== m.id) {
+      claimedSourceIds.add(m.receptionSourceId);
+    }
+  }
+  if (claimedSourceIds.size === 0) return list;
+  return list.filter((m) => !claimedSourceIds.has(m.id));
 }
 
 /**
@@ -1462,10 +1607,11 @@ export async function fetchAllLiveMembersFromServer(): Promise<LiveGymMember[]> 
   const q = query(collection(db, 'members'), limit(200));
   try {
     const snapshot = await getDocsFromServer(q);
-    return snapshot.docs
+    const list = snapshot.docs
       .map(mapMemberDocToLiveGymMember)
       .sort((a, b) => b.sortMs - a.sortMs)
       .map((entry) => entry.member);
+    return deduplicateSupersededWalkIns(list);
   } catch (error) {
     console.error('[FitnessDreams] Error leyendo socios desde servidor:', error);
     throw new Error(formatFirestoreErrorMessage(error, 'leer los socios de la nube'));
@@ -1485,7 +1631,7 @@ export function subscribeAllLiveMembers(
         .map(mapMemberDocToLiveGymMember)
         .sort((a, b) => b.sortMs - a.sortMs)
         .map((entry) => entry.member);
-      onData(list);
+      onData(deduplicateSupersededWalkIns(list));
     },
     (error) => {
       console.error('[FitnessDreams] Error suscripción directorio de socios:', error);
@@ -2449,6 +2595,7 @@ function normalizeSaleCategory(raw: unknown): AccountingSaleCategory {
     raw === 'pase-dia' ||
     raw === 'pase-semana' ||
     raw === 'bono-toro' ||
+    raw === 'taquilla' ||
     raw === 'fit-cafe-tienda' ||
     raw === 'otro'
   ) {
@@ -2873,11 +3020,13 @@ export async function updateLiveMemberFullProfile(
       } catch {
         // Proceed with create/upsert
       }
+      const finalEmail = clampText(updates.email ?? prevEmail, 160).trim().toLowerCase();
+      const finalPhone = clampText(updates.phone ?? prevPhone, 32);
       if (existsPrivate) {
         await withCloudWriteTimeout(
           updateDoc(privateRef, {
-            email: clampText(updates.email ?? prevEmail, 160),
-            phone: clampText(updates.phone ?? prevPhone, 32),
+            email: finalEmail,
+            phone: finalPhone,
             updatedAt: serverTimestamp(),
           }),
           'actualizar contacto privado del socio',
@@ -2887,13 +3036,76 @@ export async function updateLiveMemberFullProfile(
         await withCloudWriteTimeout(
           setDoc(privateRef, {
             uid: cleanId,
-            email: clampText(updates.email ?? prevEmail, 160),
-            phone: clampText(updates.phone ?? prevPhone, 32),
+            email: finalEmail,
+            phone: finalPhone,
             updatedAt: serverTimestamp(),
           }),
           'guardar contacto privado del socio',
           5000
         );
+      }
+
+      // Sync Gmail pre-registration link when Dirección sets or changes a member's email
+      if (isValidStaffEmail(finalEmail)) {
+        const newKey = normalizeMemberEmailKey(finalEmail);
+        const oldKey = isValidStaffEmail(prevEmail)
+          ? normalizeMemberEmailKey(prevEmail)
+          : undefined;
+        await updateDoc(doc(db, 'members', cleanId), {
+          linkedEmailKey: newKey,
+          registeredByReception: true,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        const freshMemberSnap = await getDoc(doc(db, 'members', cleanId)).catch(() => null);
+        if (freshMemberSnap && freshMemberSnap.exists()) {
+          const md = freshMemberSnap.data();
+          await upsertMemberEmailLink({
+            email: finalEmail,
+            memberId: cleanId,
+            memberCode: String(md.memberCode ?? 'FD-0001'),
+            memberNumber: typeof md.memberNumber === 'number' ? md.memberNumber : undefined,
+            name: String(md.name ?? 'Socio'),
+            alias: typeof md.alias === 'string' && md.alias.trim() ? md.alias.trim() : undefined,
+            phone: finalPhone,
+            avatarUrl:
+              typeof md.avatarUrl === 'string' && md.avatarUrl.trim()
+                ? md.avatarUrl.trim()
+                : undefined,
+            tier: normalizeMembershipTier(md.tier),
+            goal: String(md.goal ?? 'Alta en recepción'),
+            feeStatus: normalizeFeeStatus(md.feeStatus),
+            monthlyFee: Number(md.monthlyFee ?? 0),
+            billingDay: typeof md.billingDay === 'number' ? md.billingDay : 5,
+            loyaltyPoints: typeof md.loyaltyPoints === 'number' ? md.loyaltyPoints : 0,
+            activityPacks: parseActivityPacksList(md.activityPacks),
+            assignedCoach: String(md.assignedCoach ?? 'Javi Busta'),
+          }).catch(() => {});
+        }
+        if (oldKey && oldKey !== newKey) {
+          await deleteDoc(doc(db, 'memberEmailLinks', oldKey)).catch(() => {});
+        }
+      }
+    } else {
+      const linkPatch: Record<string, unknown> = {};
+      for (const k of [
+        'name',
+        'alias',
+        'memberNumber',
+        'memberCode',
+        'avatarUrl',
+        'goal',
+        'assignedCoach',
+        'tier',
+        'monthlyFee',
+        'billingDay',
+        'feeStatus',
+        'loyaltyPoints',
+        'activityPacks',
+      ]) {
+        if (memberPayload[k] !== undefined) linkPatch[k] = memberPayload[k];
+      }
+      if (Object.keys(linkPatch).length > 0) {
+        void syncExistingMemberEmailLinkFromMemberId(cleanId, linkPatch);
       }
     }
   } catch (error) {
@@ -2994,10 +3206,27 @@ export async function upsertLiveMemberRecord(member: LiveGymMember): Promise<Liv
 export async function deleteLiveMember(memberId: string): Promise<void> {
   const cleanId = sanitizeId(memberId);
   try {
+    let linkedEmailKeyToDelete: string | undefined;
+    try {
+      const memberSnap = await getDoc(doc(db, 'members', cleanId));
+      if (memberSnap.exists()) {
+        const lk = memberSnap.data().linkedEmailKey;
+        if (typeof lk === 'string' && lk.trim()) linkedEmailKeyToDelete = lk.trim();
+      }
+    } catch {
+      // Optional lookup
+    }
     try {
       await deleteDoc(doc(db, 'members', cleanId, 'private', 'contact'));
     } catch {
       // Private contact doc may not exist
+    }
+    if (linkedEmailKeyToDelete) {
+      try {
+        await deleteDoc(doc(db, 'memberEmailLinks', sanitizeId(linkedEmailKeyToDelete)));
+      } catch {
+        // Link doc may not exist
+      }
     }
     await withCloudWriteTimeout(
       deleteDoc(doc(db, 'members', cleanId)),
@@ -3354,6 +3583,459 @@ export async function markLiveMemberInvoiceEmailSent(params: {
     console.warn('[FitnessDreams] Aviso actualizando envío email de factura:', error);
   }
 }
+
+// ---------------------------------------------------------------------------
+// 16. Reception Gmail Pre-Registration Links (/memberEmailLinks/{emailKey})
+// ---------------------------------------------------------------------------
+
+function mapMemberEmailLinkDoc(emailKey: string, d: DocumentData): MemberEmailLink {
+  return {
+    emailKey,
+    email: String(d.email ?? ''),
+    memberId: String(d.memberId ?? ''),
+    memberCode: String(d.memberCode ?? 'FD-0001'),
+    memberNumber: typeof d.memberNumber === 'number' ? d.memberNumber : undefined,
+    name: String(d.name ?? 'Socio'),
+    alias: typeof d.alias === 'string' && d.alias.trim() ? d.alias.trim() : undefined,
+    phone: String(d.phone ?? ''),
+    avatarUrl: typeof d.avatarUrl === 'string' && d.avatarUrl.trim() ? d.avatarUrl.trim() : undefined,
+    tier: normalizeMembershipTier(d.tier),
+    goal: String(d.goal ?? 'Alta en recepción'),
+    feeStatus: normalizeFeeStatus(d.feeStatus),
+    monthlyFee: Number(d.monthlyFee ?? 0),
+    billingDay: typeof d.billingDay === 'number' ? d.billingDay : 5,
+    loyaltyPoints: typeof d.loyaltyPoints === 'number' ? d.loyaltyPoints : 0,
+    activityPacks: parseActivityPacksList(d.activityPacks),
+    assignedCoach: String(d.assignedCoach ?? 'Javi Busta'),
+    claimedByUid: typeof d.claimedByUid === 'string' && d.claimedByUid.trim() ? d.claimedByUid.trim() : undefined,
+  };
+}
+
+export async function upsertMemberEmailLink(input: {
+  email: string;
+  memberId: string;
+  memberCode: string;
+  memberNumber?: number;
+  name: string;
+  alias?: string;
+  phone: string;
+  avatarUrl?: string;
+  tier: MembershipTier;
+  goal: string;
+  feeStatus: FeeStatus;
+  monthlyFee: number;
+  billingDay?: number;
+  loyaltyPoints?: number;
+  activityPacks?: ActivityPack[];
+  assignedCoach: string;
+  claimedByUid?: string;
+}): Promise<MemberEmailLink | null> {
+  const cleanEmail = input.email.trim().toLowerCase();
+  if (!isValidStaffEmail(cleanEmail)) return null;
+  const emailKey = sanitizeId(normalizeMemberEmailKey(cleanEmail));
+  if (emailKey.length < 3) return null;
+
+  const ref = doc(db, 'memberEmailLinks', emailKey);
+  const existingSnap = await getDoc(ref).catch(() => null);
+  const cleanPacks = (input.activityPacks ?? []).slice(0, 6).map((p) => ({
+    discipline: p.discipline,
+    packName: clampText(p.packName, 80, 'Bono Toro'),
+    totalClasses: Math.max(1, Math.min(50, Math.round(p.totalClasses))),
+    usedClasses: Math.max(0, Math.min(50, Math.round(p.usedClasses))),
+    avatarUrl: clampText(p.avatarUrl, 160, TORO_MANCUERNAS_AVATAR_URL),
+  }));
+
+  const commonFields: Record<string, unknown> = {
+    memberId: sanitizeId(input.memberId),
+    memberCode: sanitizeMemberCode(input.memberCode),
+    name: clampText(input.name, 100, 'Socio'),
+    phone: clampText(input.phone || '', 32),
+    tier: normalizeMembershipTier(input.tier),
+    goal: clampText(input.goal || 'Alta en recepción', 120, 'Alta en recepción'),
+    feeStatus: normalizeFeeStatus(input.feeStatus),
+    monthlyFee: Math.max(0, Math.min(2000, roundEur(input.monthlyFee))),
+    billingDay: Math.min(28, Math.max(1, Math.round(input.billingDay ?? 5))),
+    loyaltyPoints: Math.max(0, Math.min(1000000, Math.round(input.loyaltyPoints ?? 0))),
+    assignedCoach: clampText(input.assignedCoach || 'Javi Busta', 60, 'Javi Busta'),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof input.memberNumber === 'number' && input.memberNumber >= 1) {
+    commonFields.memberNumber = Math.min(999999, Math.floor(input.memberNumber));
+  }
+  if (input.alias?.trim()) commonFields.alias = clampText(input.alias, 40);
+  if (input.avatarUrl?.trim() && input.avatarUrl.trim().length <= 120000) {
+    commonFields.avatarUrl = input.avatarUrl.trim();
+  }
+  if (cleanPacks.length > 0) commonFields.activityPacks = cleanPacks;
+  if (input.claimedByUid?.trim()) commonFields.claimedByUid = sanitizeId(input.claimedByUid);
+
+  if (existingSnap && existingSnap.exists()) {
+    await withCloudWriteTimeout(updateDoc(ref, commonFields), 'actualizar vínculo Gmail del socio', 6000);
+  } else {
+    await withCloudWriteTimeout(
+      setDoc(ref, {
+        emailKey,
+        email: cleanEmail,
+        ...commonFields,
+        createdAt: serverTimestamp(),
+      }),
+      'crear vínculo Gmail del socio',
+      6000
+    );
+  }
+
+  return {
+    emailKey,
+    email: cleanEmail,
+    memberId: String(commonFields.memberId),
+    memberCode: String(commonFields.memberCode),
+    memberNumber: typeof commonFields.memberNumber === 'number' ? commonFields.memberNumber : undefined,
+    name: String(commonFields.name),
+    alias: typeof commonFields.alias === 'string' ? commonFields.alias : undefined,
+    phone: String(commonFields.phone),
+    avatarUrl: typeof commonFields.avatarUrl === 'string' ? commonFields.avatarUrl : undefined,
+    tier: normalizeMembershipTier(commonFields.tier),
+    goal: String(commonFields.goal),
+    feeStatus: normalizeFeeStatus(commonFields.feeStatus),
+    monthlyFee: Number(commonFields.monthlyFee ?? 0),
+    billingDay: Number(commonFields.billingDay ?? 5),
+    loyaltyPoints: Number(commonFields.loyaltyPoints ?? 0),
+    activityPacks: cleanPacks,
+    assignedCoach: String(commonFields.assignedCoach),
+    claimedByUid: typeof commonFields.claimedByUid === 'string' ? commonFields.claimedByUid : undefined,
+  };
+}
+
+async function syncExistingMemberEmailLinkFromMemberId(
+  memberId: string,
+  patch: Record<string, unknown>
+): Promise<void> {
+  try {
+    const memberSnap = await getDoc(doc(db, 'members', sanitizeId(memberId)));
+    if (!memberSnap.exists()) return;
+    const lk = memberSnap.data().linkedEmailKey;
+    if (typeof lk !== 'string' || !lk.trim()) return;
+    const linkRef = doc(db, 'memberEmailLinks', sanitizeId(lk));
+    const linkSnap = await getDoc(linkRef);
+    if (!linkSnap.exists()) return;
+    await updateDoc(linkRef, {
+      ...patch,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking sync
+  }
+}
+
+export async function lookupReceptionMemberByGoogleEmail(
+  email: string | null | undefined
+): Promise<MemberEmailLink | null> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!isValidStaffEmail(cleanEmail)) return null;
+  const emailKey = sanitizeId(normalizeMemberEmailKey(cleanEmail));
+  if (emailKey.length < 3) return null;
+  try {
+    const snap = await getDoc(doc(db, 'memberEmailLinks', emailKey));
+    if (!snap.exists()) return null;
+    return mapMemberEmailLinkDoc(snap.id, snap.data());
+  } catch {
+    return null;
+  }
+}
+
+export async function claimReceptionMemberWithGoogle(
+  user: User,
+  link: MemberEmailLink,
+  chosenAvatarUrl?: string
+): Promise<LiveGymMember> {
+  const uid = sanitizeId(user.uid);
+  const memberRef = doc(db, 'members', uid);
+  const privateRef = doc(db, 'members', uid, 'private', 'contact');
+  const linkRef = doc(db, 'memberEmailLinks', sanitizeId(link.emailKey));
+
+  const cleanAvatar =
+    chosenAvatarUrl && chosenAvatarUrl.trim().length <= 120000
+      ? chosenAvatarUrl.trim()
+      : link.avatarUrl || (user.photoURL && user.photoURL.length <= 120000 ? user.photoURL : '');
+
+  const existingSnap = await getDoc(memberRef).catch(() => null);
+  if (!existingSnap || !existingSnap.exists()) {
+    const createPayload: Record<string, unknown> = {
+      uid,
+      memberCode: sanitizeMemberCode(link.memberCode),
+      name: clampText(link.name, 100, 'Socio'),
+      tier: normalizeMembershipTier(link.tier),
+      goal: clampText(link.goal || 'Alta en recepción', 120, 'Alta en recepción'),
+      feeStatus: normalizeFeeStatus(link.feeStatus),
+      monthlyFee: Math.max(0, Math.min(2000, roundEur(link.monthlyFee))),
+      billingDay: Math.min(28, Math.max(1, Math.round(link.billingDay ?? 5))),
+      loyaltyPoints: Math.max(0, Math.min(1000000, Math.round(link.loyaltyPoints ?? 0))),
+      streakDays: 1,
+      totalCheckIns: 0,
+      lastCheckInLabel: 'App vinculada por Gmail',
+      daysSinceLastVisit: 0,
+      outreachStatus: 'pendiente',
+      assignedCoach: clampText(link.assignedCoach || 'Javi Busta', 60, 'Javi Busta'),
+      isRealMember: true,
+      registeredByReception: true,
+      receptionSourceId: sanitizeId(link.memberId),
+      linkedEmailKey: sanitizeId(link.emailKey),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof link.memberNumber === 'number' && link.memberNumber >= 1) {
+      createPayload.memberNumber = Math.min(999999, Math.floor(link.memberNumber));
+    }
+    if (link.alias?.trim()) createPayload.alias = clampText(link.alias, 40);
+    if (cleanAvatar) createPayload.avatarUrl = cleanAvatar;
+    if (Array.isArray(link.activityPacks) && link.activityPacks.length > 0) {
+      createPayload.activityPacks = link.activityPacks.slice(0, 6).map((p) => ({
+        discipline: p.discipline,
+        packName: clampText(p.packName, 80, 'Bono Toro'),
+        totalClasses: Math.max(1, Math.min(50, Math.round(p.totalClasses))),
+        usedClasses: Math.max(0, Math.min(50, Math.round(p.usedClasses))),
+        avatarUrl: clampText(p.avatarUrl, 160, TORO_MANCUERNAS_AVATAR_URL),
+      }));
+    }
+
+    await withCloudWriteTimeout(
+      setDoc(memberRef, createPayload),
+      'vincular tu ficha registrada en recepción'
+    );
+
+    await withCloudWriteTimeout(
+      setDoc(privateRef, {
+        uid,
+        email: link.email,
+        phone: clampText(link.phone || '', 32),
+        updatedAt: serverTimestamp(),
+      }),
+      'guardar contacto vinculado',
+      5000
+    ).catch(() => {});
+  } else if (cleanAvatar) {
+    await withCloudWriteTimeout(
+      updateDoc(memberRef, {
+        avatarUrl: cleanAvatar,
+        updatedAt: serverTimestamp(),
+      }),
+      'guardar tu foto de perfil'
+    );
+  }
+
+  // Mark the Gmail invite as claimed by this Google UID (allowed by Firestore rules!)
+  const linkUpdate: Record<string, unknown> = {
+    claimedByUid: uid,
+    memberId: uid,
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanAvatar) linkUpdate.avatarUrl = cleanAvatar;
+  await updateDoc(linkRef, linkUpdate).catch((err) => {
+    console.warn('[FitnessDreams] Aviso marcando vínculo Gmail como reclamado:', err);
+  });
+
+  return {
+    id: uid,
+    uid,
+    memberCode: link.memberCode,
+    memberNumber: link.memberNumber,
+    name: link.name,
+    alias: link.alias,
+    avatarUrl: cleanAvatar || undefined,
+    tier: link.tier,
+    goal: link.goal,
+    feeStatus: link.feeStatus,
+    monthlyFee: link.monthlyFee,
+    billingDay: link.billingDay ?? 5,
+    loyaltyPoints: link.loyaltyPoints ?? 0,
+    activityPacks: link.activityPacks,
+    streakDays: 1,
+    totalCheckIns: 0,
+    lastCheckInLabel: 'App vinculada por Gmail',
+    daysSinceLastVisit: 0,
+    outreachStatus: 'pendiente',
+    assignedCoach: link.assignedCoach,
+    isRealMember: true,
+    registeredByReception: true,
+    receptionSourceId: link.memberId,
+    linkedEmailKey: link.emailKey,
+    email: link.email,
+    phone: link.phone,
+  };
+}
+
+/**
+ * Called automatically when an admin (Dirección) sees a claimed reception member (`receptionSourceId`),
+ * deleting the temporary `pilot_*` placeholder doc so there are zero duplicates in Firestore.
+ */
+export async function reconcileClaimedReceptionMember(
+  pilotMemberId: string,
+  claimedUid: string
+): Promise<void> {
+  const cleanPilotId = sanitizeId(pilotMemberId);
+  const cleanClaimedUid = sanitizeId(claimedUid);
+  if (!cleanPilotId || cleanPilotId === cleanClaimedUid) return;
+  try {
+    const pilotRef = doc(db, 'members', cleanPilotId);
+    const pilotSnap = await getDoc(pilotRef);
+    if (!pilotSnap.exists()) return;
+    // Delete only the superseded pilot doc & its private contact (keep /memberEmailLinks intact!)
+    await deleteDoc(doc(db, 'members', cleanPilotId, 'private', 'contact')).catch(() => {});
+    await deleteDoc(pilotRef);
+  } catch (err) {
+    console.warn('[FitnessDreams] Aviso conciliando ficha temporal de recepción:', err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 17. Numbered Gym Lockers 1..50 (/gymLockers/{lockerId})
+// ---------------------------------------------------------------------------
+
+function mapGymLockerDoc(lockerId: string, d: DocumentData): GymLocker {
+  const num = Math.max(1, Math.min(TOTAL_GYM_LOCKERS, Math.floor(Number(d.lockerNumber ?? 1))));
+  const ts = d.updatedAt ? formatTimestampLabel(d.updatedAt).label : undefined;
+  return {
+    lockerId,
+    lockerNumber: num,
+    status: d.status === 'alquilada' ? 'alquilada' : 'disponible',
+    memberId: typeof d.memberId === 'string' && d.memberId.trim() ? d.memberId.trim() : undefined,
+    memberCode: typeof d.memberCode === 'string' && d.memberCode.trim() ? d.memberCode.trim() : undefined,
+    memberName: typeof d.memberName === 'string' && d.memberName.trim() ? d.memberName.trim() : undefined,
+    monthlyPriceEur: roundEur(Number(d.monthlyPriceEur ?? DEFAULT_LOCKER_PRICE_EUR)),
+    billingMonthKey:
+      typeof d.billingMonthKey === 'string' && d.billingMonthKey.trim()
+        ? d.billingMonthKey.trim()
+        : undefined,
+    rentedSinceIso:
+      typeof d.rentedSinceIso === 'string' && d.rentedSinceIso.trim()
+        ? d.rentedSinceIso.trim()
+        : undefined,
+    lastReceiptNumber:
+      typeof d.lastReceiptNumber === 'string' && d.lastReceiptNumber.trim()
+        ? d.lastReceiptNumber.trim()
+        : undefined,
+    notes: typeof d.notes === 'string' && d.notes.trim() ? d.notes.trim() : undefined,
+    updatedAtLabel: ts,
+  };
+}
+
+export function subscribeGymLockers(
+  isAdminUser: boolean,
+  uid: string,
+  onData: (lockers: GymLocker[]) => void
+): Unsubscribe {
+  const col = collection(db, 'gymLockers');
+  const q = isAdminUser
+    ? query(col, limit(60))
+    : query(col, where('memberId', '==', sanitizeId(uid)), limit(10));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((snap) => mapGymLockerDoc(snap.id, snap.data()))
+        .sort((a, b) => a.lockerNumber - b.lockerNumber);
+      onData(list);
+    },
+    (error) => {
+      console.warn('[FitnessDreams] Error suscripción gymLockers:', error);
+    }
+  );
+}
+
+export async function rentGymLockerInCloud(params: {
+  lockerNumber: number;
+  memberId?: string;
+  memberCode?: string;
+  memberName: string;
+  monthlyPriceEur: number;
+  billingMonthKey: string;
+  rentedSinceIso: string;
+  lastReceiptNumber?: string;
+  notes?: string;
+  updatedByUid: string;
+}): Promise<GymLocker> {
+  const num = Math.max(1, Math.min(TOTAL_GYM_LOCKERS, Math.floor(params.lockerNumber)));
+  const lockerId = formatLockerId(num);
+  const price = Math.max(0, Math.min(500, roundEur(params.monthlyPriceEur)));
+  const payload: Record<string, unknown> = {
+    lockerId,
+    lockerNumber: num,
+    status: 'alquilada',
+    memberName: clampText(params.memberName, 120, 'Socio'),
+    monthlyPriceEur: price,
+    billingMonthKey: clampText(params.billingMonthKey, 16),
+    rentedSinceIso: clampText(params.rentedSinceIso, 16),
+    updatedByUid: sanitizeId(params.updatedByUid),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.memberId?.trim()) payload.memberId = sanitizeId(params.memberId);
+  if (params.memberCode?.trim()) payload.memberCode = clampText(params.memberCode, 32);
+  if (params.lastReceiptNumber?.trim()) {
+    payload.lastReceiptNumber = clampText(params.lastReceiptNumber, 40);
+  }
+  if (params.notes?.trim()) payload.notes = clampText(params.notes, 300);
+
+  try {
+    await withCloudWriteTimeout(
+      setDoc(doc(db, 'gymLockers', lockerId), payload),
+      `alquilar la taquilla #${num}`
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `gymLockers/${lockerId}`);
+  }
+
+  return {
+    lockerId,
+    lockerNumber: num,
+    status: 'alquilada',
+    memberId: params.memberId?.trim() ? sanitizeId(params.memberId) : undefined,
+    memberCode: params.memberCode?.trim() || undefined,
+    memberName: clampText(params.memberName, 120, 'Socio'),
+    monthlyPriceEur: price,
+    billingMonthKey: params.billingMonthKey,
+    rentedSinceIso: params.rentedSinceIso,
+    lastReceiptNumber: params.lastReceiptNumber,
+    notes: params.notes,
+  };
+}
+
+export async function releaseGymLockerInCloud(params: {
+  lockerNumber: number;
+  monthlyPriceEur?: number;
+  updatedByUid: string;
+}): Promise<GymLocker> {
+  const num = Math.max(1, Math.min(TOTAL_GYM_LOCKERS, Math.floor(params.lockerNumber)));
+  const lockerId = formatLockerId(num);
+  const price = Math.max(
+    0,
+    Math.min(500, roundEur(params.monthlyPriceEur ?? DEFAULT_LOCKER_PRICE_EUR))
+  );
+  const payload: Record<string, unknown> = {
+    lockerId,
+    lockerNumber: num,
+    status: 'disponible',
+    monthlyPriceEur: price,
+    updatedByUid: sanitizeId(params.updatedByUid),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await withCloudWriteTimeout(
+      setDoc(doc(db, 'gymLockers', lockerId), payload),
+      `liberar la taquilla #${num}`
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `gymLockers/${lockerId}`);
+  }
+
+  return {
+    lockerId,
+    lockerNumber: num,
+    status: 'disponible',
+    monthlyPriceEur: price,
+  };
+}
+
 
 
 

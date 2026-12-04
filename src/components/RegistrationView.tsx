@@ -3,13 +3,14 @@ import {
   ArrowRight,
   Camera,
   Check,
+  Lock,
   ShieldCheck,
   Upload,
   UserCheck,
   X,
 } from 'lucide-react';
 import { BULL_AVATAR_URL, CHALLENGE_PEDESTAL_IMG, TELJU_LOGO_URL } from '../data/seedData';
-import type { MemberProfile } from '../types/gym';
+import type { MemberEmailLink, MemberProfile } from '../types/gym';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallPrompt';
 
@@ -18,6 +19,8 @@ import type { User } from 'firebase/auth';
 interface RegistrationViewProps {
   initialProfile: MemberProfile;
   authUser?: User | null;
+  receptionEmailLink?: MemberEmailLink | null;
+  checkingReceptionLink?: boolean;
   onSignInGoogle?: () => Promise<void>;
   onSignOutGoogle?: () => Promise<void>;
   onCompleteRegistration: (data: {
@@ -28,6 +31,7 @@ interface RegistrationViewProps {
     memberNumberInput?: string;
     goal: string;
     avatarUrl: string;
+    receptionEmailLink?: MemberEmailLink | null;
   }) => void | Promise<void>;
   onQuickDemoEnter: () => void;
 }
@@ -42,11 +46,14 @@ const GOALS = [
 export const RegistrationView: React.FC<RegistrationViewProps> = ({
   initialProfile,
   authUser,
+  receptionEmailLink = null,
+  checkingReceptionLink = false,
   onSignInGoogle,
   onSignOutGoogle,
   onCompleteRegistration,
   onQuickDemoEnter,
 }) => {
+  const isLockedByReception = Boolean(receptionEmailLink);
   const [name, setName] = useState(initialProfile.isRegistered ? initialProfile.name : '');
   const [alias, setAlias] = useState(initialProfile.isRegistered ? initialProfile.alias : '');
   const [email, setEmail] = useState(initialProfile.isRegistered ? initialProfile.email : '');
@@ -59,11 +66,35 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [heroVideoVoice, setHeroVideoVoice] = useState<'Enceladus' | 'Erinome'>('Enceladus');
 
+  // Auto-populate EVERY field from Dirección's Gmail pre-registration!
   useEffect(() => {
-    if (!authUser) return;
+    if (!receptionEmailLink) return;
+    setName(receptionEmailLink.name || '');
+    setAlias(
+      receptionEmailLink.alias ||
+        receptionEmailLink.name.split(' ')[0] ||
+        'Socio'
+    );
+    setEmail(receptionEmailLink.email || authUser?.email || '');
+    setPhone(receptionEmailLink.phone || '');
+    setMemberNumberInput(
+      receptionEmailLink.memberNumber
+        ? String(receptionEmailLink.memberNumber)
+        : receptionEmailLink.memberCode || ''
+    );
+    if (receptionEmailLink.goal && GOALS.includes(receptionEmailLink.goal)) {
+      setGoal(receptionEmailLink.goal);
+    }
+    if (receptionEmailLink.avatarUrl) {
+      setAvatarUrl(receptionEmailLink.avatarUrl);
+    }
+  }, [receptionEmailLink, authUser?.email]);
+
+  useEffect(() => {
+    if (!authUser || receptionEmailLink) return;
     if (!name && authUser.displayName) setName(authUser.displayName);
     if (!email && authUser.email) setEmail(authUser.email);
-  }, [authUser, name, email]);
+  }, [authUser, name, email, receptionEmailLink]);
 
   // Live phone/webcam selfie capture state
   const [cameraActive, setCameraActive] = useState(false);
@@ -177,13 +208,21 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
     setFormError(null);
     stopCamera();
     onCompleteRegistration({
-      name: name.trim(),
-      alias: alias.trim() || name.trim().split(' ')[0] || 'Socio',
-      email: email.trim(),
-      phone: phone.trim() || '600 000 000',
-      memberNumberInput: memberNumberInput.trim() || undefined,
-      goal,
+      name: (receptionEmailLink?.name || name).trim(),
+      alias:
+        (receptionEmailLink?.alias || alias).trim() ||
+        (receptionEmailLink?.name || name).trim().split(' ')[0] ||
+        'Socio',
+      email: (receptionEmailLink?.email || email).trim(),
+      phone: (receptionEmailLink?.phone || phone).trim() || '600 000 000',
+      memberNumberInput:
+        (receptionEmailLink?.memberNumber
+          ? String(receptionEmailLink.memberNumber)
+          : receptionEmailLink?.memberCode || memberNumberInput
+        ).trim() || undefined,
+      goal: receptionEmailLink?.goal || goal,
       avatarUrl,
+      receptionEmailLink,
     });
   };
 
@@ -349,8 +388,12 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                   </p>
                   <p className="text-[11px] text-slate-300 leading-relaxed">
                     {authUser
-                      ? 'Al pulsar «Registrarme» se guardará en la nube. Si estás dando de alta a OTRO socio distinto desde este dispositivo, cambia primero de cuenta Google para no sobrescribir tu ficha.'
-                      : 'Si rellenas el formulario sin entrar con Google, solo se guardará en este dispositivo y NO aparecerás en la página de Coach Javi.'}
+                      ? checkingReceptionLink
+                        ? 'Buscando tu ficha oficial en Recepción con tu Gmail...'
+                        : isLockedByReception
+                          ? '¡Ficha encontrada en Recepción! Tus datos oficiales se han rellenado solos. Solo añade tu foto y pulsa para entrar.'
+                          : 'Al pulsar «Registrarme» se guardará en la nube. Si te dieron de alta en Recepción con otro Gmail, cambia de cuenta Google.'
+                      : 'Si ya te dieron de alta en Recepción, entra con el mismo Gmail que diste en mostrador: tus datos se rellenarán solos y solo tendrás que añadir tu foto.'}
                   </p>
                 </div>
                 {authUser ? (
@@ -360,8 +403,10 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                       onClick={() => {
                         void onSignOutGoogle().then(() => {
                           setName('');
+                          setAlias('');
                           setEmail('');
                           setPhone('');
+                          setMemberNumberInput('');
                         });
                       }}
                       className="min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
@@ -377,9 +422,26 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                     }}
                     className="min-h-[40px] px-3.5 rounded-lg bg-white hover:bg-slate-100 text-[#04070D] text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
                   >
-                    Entrar con Google
+                    Entrar con Google (Gmail)
                   </button>
                 )}
+              </div>
+            )}
+
+            {isLockedByReception && receptionEmailLink && (
+              <div
+                role="status"
+                className="rounded-xl bg-emerald-950/50 border-2 border-emerald-400/60 p-4 space-y-1.5"
+              >
+                <p className="text-xs font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5" />
+                  Ficha oficial cargada desde Recepción · {receptionEmailLink.memberCode}
+                </p>
+                <p className="text-xs text-emerald-100 leading-relaxed">
+                  Hola <strong className="text-white">{receptionEmailLink.name}</strong>. Tus datos
+                  personales, número de socio y estado de cuota ya coinciden exactamente con
+                  Dirección. <strong className="text-white">Lo único que puedes añadir ahora es tu foto de perfil</strong>.
+                </p>
               </div>
             )}
 
@@ -480,22 +542,38 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label htmlFor="reg-name" className="block text-xs text-slate-400 mb-1.5">
-                  Nombre y apellidos
+                <label htmlFor="reg-name" className="block text-xs text-slate-400 mb-1.5 flex items-center justify-between gap-2">
+                  <span>Nombre y apellidos</span>
+                  {isLockedByReception && (
+                    <span className="text-[10px] font-bold text-emerald-300 inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3" /> Dirección
+                    </span>
+                  )}
                 </label>
                 <input
                   id="reg-name"
                   type="text"
                   placeholder="Ej. Laura García"
                   value={name}
+                  readOnly={isLockedByReception}
+                  disabled={isLockedByReception}
                   onChange={(e) => setName(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
+                  className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none ${
+                    isLockedByReception
+                      ? 'border-emerald-500/35 text-emerald-100 opacity-85 cursor-not-allowed'
+                      : 'border-white/12 focus:border-[#00A8FF]'
+                  }`}
                 />
               </div>
 
               <div>
-                <label htmlFor="reg-alias" className="block text-xs text-[#33C1FF] font-semibold mb-1.5">
-                  Alias público (Rankings y Gym Bro)
+                <label htmlFor="reg-alias" className="block text-xs text-[#33C1FF] font-semibold mb-1.5 flex items-center justify-between gap-2">
+                  <span>Alias público (Rankings y Gym Bro)</span>
+                  {isLockedByReception && (
+                    <span className="text-[10px] font-bold text-emerald-300 inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3" /> Dirección
+                    </span>
+                  )}
                 </label>
                 <input
                   id="reg-alias"
@@ -503,62 +581,115 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                   maxLength={24}
                   placeholder="Ej. LauraFit"
                   value={alias}
+                  readOnly={isLockedByReception}
+                  disabled={isLockedByReception}
                   onChange={(e) => setAlias(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-[#00A8FF]/45 px-3.5 text-sm font-semibold text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
+                  className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm font-semibold text-white placeholder:text-slate-600 focus:outline-none ${
+                    isLockedByReception
+                      ? 'border-emerald-500/35 text-emerald-100 opacity-85 cursor-not-allowed'
+                      : 'border-[#00A8FF]/45 focus:border-[#00A8FF]'
+                  }`}
                 />
               </div>
 
               <div>
-                <label htmlFor="reg-email" className="block text-xs text-slate-400 mb-1.5">
-                  Correo electrónico
+                <label htmlFor="reg-email" className="block text-xs text-slate-400 mb-1.5 flex items-center justify-between gap-2">
+                  <span>Correo electrónico (Gmail)</span>
+                  {isLockedByReception && (
+                    <span className="text-[10px] font-bold text-emerald-300 inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3" /> Vinculado
+                    </span>
+                  )}
                 </label>
                 <input
                   id="reg-email"
                   type="email"
-                  placeholder="tu@email.com"
+                  placeholder="tu@gmail.com"
                   value={email}
+                  readOnly={isLockedByReception}
+                  disabled={isLockedByReception}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
+                  className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none ${
+                    isLockedByReception
+                      ? 'border-emerald-500/35 text-emerald-100 opacity-85 cursor-not-allowed'
+                      : 'border-white/12 focus:border-[#00A8FF]'
+                  }`}
                 />
               </div>
 
               <div>
-                <label htmlFor="reg-phone" className="block text-xs text-slate-400 mb-1.5">
-                  Teléfono móvil
+                <label htmlFor="reg-phone" className="block text-xs text-slate-400 mb-1.5 flex items-center justify-between gap-2">
+                  <span>Teléfono móvil</span>
+                  {isLockedByReception && (
+                    <span className="text-[10px] font-bold text-emerald-300 inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3" /> Dirección
+                    </span>
+                  )}
                 </label>
                 <input
                   id="reg-phone"
                   type="tel"
                   placeholder="600 123 456"
                   value={phone}
+                  readOnly={isLockedByReception}
+                  disabled={isLockedByReception}
                   onChange={(e) => setPhone(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
+                  className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm font-mono text-white placeholder:text-slate-600 focus:outline-none ${
+                    isLockedByReception
+                      ? 'border-emerald-500/35 text-emerald-100 opacity-85 cursor-not-allowed'
+                      : 'border-white/12 focus:border-[#00A8FF]'
+                  }`}
                 />
               </div>
 
               <div>
-                <label htmlFor="reg-member-num" className="block text-xs text-amber-300 font-semibold mb-1.5">
-                  Nº de Socio (si ya te dieron de alta en Dirección)
+                <label htmlFor="reg-member-num" className="block text-xs text-amber-300 font-semibold mb-1.5 flex items-center justify-between gap-2">
+                  <span>Nº de Socio oficial</span>
+                  {isLockedByReception && (
+                    <span className="text-[10px] font-bold text-emerald-300 inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3" /> Dirección
+                    </span>
+                  )}
                 </label>
                 <input
                   id="reg-member-num"
                   type="text"
-                  placeholder="Ej. 1 (opcional · FD-0001)"
-                  value={memberNumberInput}
+                  placeholder="Ej. 1 (se rellena solo con Gmail)"
+                  value={
+                    isLockedByReception && receptionEmailLink
+                      ? receptionEmailLink.memberCode
+                      : memberNumberInput
+                  }
+                  readOnly={isLockedByReception}
+                  disabled={isLockedByReception}
                   onChange={(e) => setMemberNumberInput(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-amber-400/40 px-3.5 text-sm font-mono text-amber-200 placeholder:text-slate-600 focus:outline-none focus:border-amber-400"
+                  className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm font-mono text-amber-200 placeholder:text-slate-600 focus:outline-none ${
+                    isLockedByReception
+                      ? 'border-emerald-500/35 opacity-85 cursor-not-allowed'
+                      : 'border-amber-400/40 focus:border-amber-400'
+                  }`}
                 />
               </div>
 
               <div>
-                <label htmlFor="reg-goal" className="block text-xs text-slate-400 mb-1.5">
-                  Objetivo principal
+                <label htmlFor="reg-goal" className="block text-xs text-slate-400 mb-1.5 flex items-center justify-between gap-2">
+                  <span>Objetivo principal</span>
+                  {isLockedByReception && (
+                    <span className="text-[10px] font-bold text-emerald-300 inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3" /> Dirección
+                    </span>
+                  )}
                 </label>
                 <select
                   id="reg-goal"
                   value={goal}
+                  disabled={isLockedByReception}
                   onChange={(e) => setGoal(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm text-white focus:outline-none focus:border-[#00A8FF]"
+                  className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm text-white focus:outline-none ${
+                    isLockedByReception
+                      ? 'border-emerald-500/35 opacity-85 cursor-not-allowed'
+                      : 'border-white/12 focus:border-[#00A8FF]'
+                  }`}
                 >
                   {GOALS.map((g) => (
                     <option key={g} value={g}>
@@ -570,10 +701,19 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
             </div>
 
             <div className="rounded-xl bg-[#06080D] border border-white/10 px-4 py-3 text-xs text-slate-300">
-              Tu tipo de membresía (<strong className="text-white">Socio Fundador</strong> o{' '}
-              <strong className="text-white">Socio Club</strong>) y tu día de pago se asignan
-              directamente en <strong className="text-[#33C1FF]">Recepción</strong> y aparecerán
-              en tu perfil.
+              {isLockedByReception ? (
+                <>
+                  Tu ficha está vinculada con <strong className="text-emerald-300">Dirección</strong>{' '}
+                  por Gmail. Si necesitas corregir algún dato personal, pídelo en Recepción; aquí solo
+                  necesitas confirmar tu foto.
+                </>
+              ) : (
+                <>
+                  Tu tipo de membresía, cuota y día de pago se asignan en{' '}
+                  <strong className="text-[#33C1FF]">Recepción / MEMBRESIAS y TPV</strong> y
+                  aparecerán automáticamente en tu perfil.
+                </>
+              )}
             </div>
 
             <button
@@ -581,7 +721,9 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
               className="w-full min-h-[48px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <UserCheck className="w-4 h-4" />
-              Registrarme y entrar a mi perfil
+              {isLockedByReception
+                ? 'Confirmar mi foto y entrar a mi perfil'
+                : 'Registrarme y entrar a mi perfil'}
               <ArrowRight className="w-4 h-4" />
             </button>
 

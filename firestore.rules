@@ -128,6 +128,9 @@ service cloud.firestore {
           'lastOutreachNote',
           'assignedCoach',
           'isRealMember',
+          'registeredByReception',
+          'receptionSourceId',
+          'linkedEmailKey',
           'createdAt',
           'updatedAt'
         ])
@@ -169,6 +172,9 @@ service cloud.firestore {
         && (!('lastOutreachNote' in data) || (data.lastOutreachNote is string && data.lastOutreachNote.size() <= 500))
         && data.assignedCoach is string && data.assignedCoach.size() >= 1 && data.assignedCoach.size() <= 60
         && data.isRealMember is bool
+        && (!('registeredByReception' in data) || data.registeredByReception is bool)
+        && (!('receptionSourceId' in data) || (data.receptionSourceId is string && data.receptionSourceId.size() <= 128))
+        && (!('linkedEmailKey' in data) || (data.linkedEmailKey is string && data.linkedEmailKey.size() <= 128))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -812,7 +818,7 @@ service cloud.firestore {
         && (!('memberCode' in data) || (data.memberCode is string && data.memberCode.size() <= 32))
         && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120
         && data.concept is string && data.concept.size() >= 1 && data.concept.size() <= 160
-        && data.category in ['mensualidad', 'trimestral', 'pase-dia', 'pase-semana', 'bono-toro', 'fit-cafe-tienda', 'otro']
+        && data.category in ['mensualidad', 'trimestral', 'pase-dia', 'pase-semana', 'bono-toro', 'taquilla', 'fit-cafe-tienda', 'otro']
         && data.paymentMethod in ['efectivo', 'tarjeta']
         && data.baseAmountEur is number && data.baseAmountEur >= 0 && data.baseAmountEur <= 50000
         && data.discountPct is number && data.discountPct >= 0 && data.discountPct <= 100
@@ -936,6 +942,124 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMemberEmailLink(data) {
+      return data.keys().hasAll([
+          'emailKey',
+          'email',
+          'memberId',
+          'memberCode',
+          'name',
+          'phone',
+          'tier',
+          'goal',
+          'feeStatus',
+          'monthlyFee',
+          'assignedCoach',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'emailKey',
+          'email',
+          'memberId',
+          'memberCode',
+          'memberNumber',
+          'name',
+          'alias',
+          'phone',
+          'avatarUrl',
+          'tier',
+          'goal',
+          'feeStatus',
+          'monthlyFee',
+          'billingDay',
+          'loyaltyPoints',
+          'activityPacks',
+          'assignedCoach',
+          'claimedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.emailKey)
+        && data.emailKey.size() >= 3
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && isValidId(data.memberId)
+        && data.memberCode is string && data.memberCode.size() >= 3 && data.memberCode.size() <= 32
+        && data.memberCode.matches('^[A-Z0-9\\-]+$')
+        && (!('memberNumber' in data) || (data.memberNumber is number && data.memberNumber >= 1 && data.memberNumber <= 999999))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('alias' in data) || (data.alias is string && data.alias.size() <= 40))
+        && data.phone is string && data.phone.size() <= 32
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 120000))
+        && data.tier in ['Normal', 'Trimestral', 'Pase 1 Día', 'Pase 1 Semana', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club']
+        && data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 120
+        && data.feeStatus in ['al-dia', 'pendiente']
+        && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 2000
+        && (!('billingDay' in data) || (data.billingDay is number && data.billingDay >= 1 && data.billingDay <= 28))
+        && (!('loyaltyPoints' in data) || (data.loyaltyPoints is number && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000))
+        && (!('activityPacks' in data) || (
+          data.activityPacks is list
+          && data.activityPacks.size() <= 6
+          && (data.activityPacks.size() == 0 || (
+            data.activityPacks[0] is map
+            && data.activityPacks[0].discipline in ['Jiu-Jitsu', 'Boxeo', 'Jumping Fitness', 'Acceso Sala']
+            && data.activityPacks[0].packName is string
+            && data.activityPacks[0].packName.size() <= 80
+            && data.activityPacks[0].totalClasses is number
+            && data.activityPacks[0].totalClasses >= 1
+            && data.activityPacks[0].totalClasses <= 50
+            && data.activityPacks[0].usedClasses is number
+            && data.activityPacks[0].usedClasses >= 0
+            && data.activityPacks[0].usedClasses <= 50
+          ))
+        ))
+        && data.assignedCoach is string && data.assignedCoach.size() >= 1 && data.assignedCoach.size() <= 60
+        && (!('claimedByUid' in data) || isValidId(data.claimedByUid))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGymLocker(data) {
+      return data.keys().hasAll([
+          'lockerId',
+          'lockerNumber',
+          'status',
+          'monthlyPriceEur',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'lockerId',
+          'lockerNumber',
+          'status',
+          'memberId',
+          'memberCode',
+          'memberName',
+          'monthlyPriceEur',
+          'billingMonthKey',
+          'rentedSinceIso',
+          'lastReceiptNumber',
+          'notes',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && data.lockerId is string
+        && data.lockerId.matches('^taquilla_(0[1-9]|[1-4][0-9]|50)$')
+        && data.lockerNumber is number && data.lockerNumber >= 1 && data.lockerNumber <= 50
+        && data.status in ['disponible', 'alquilada']
+        && (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 128))
+        && (!('memberCode' in data) || (data.memberCode is string && data.memberCode.size() <= 32))
+        && (!('memberName' in data) || (data.memberName is string && data.memberName.size() <= 120))
+        && data.monthlyPriceEur is number && data.monthlyPriceEur >= 0 && data.monthlyPriceEur <= 500
+        && (!('billingMonthKey' in data) || (data.billingMonthKey is string && data.billingMonthKey.size() <= 16))
+        && (!('rentedSinceIso' in data) || (data.rentedSinceIso is string && data.rentedSinceIso.size() <= 16))
+        && (!('lastReceiptNumber' in data) || (data.lastReceiptNumber is string && data.lastReceiptNumber.size() <= 40))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // 1. Authorized Staff & Scanner Operators (/admins/{adminUid})
     // ---------------------------------------------------------
@@ -999,12 +1123,28 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isAdmin() || (
+          isAdmin()
+          || (
             memberId == request.auth.uid
             && incoming().uid == request.auth.uid
-            && incoming().feeStatus == 'al-dia'
-            && incoming().outreachStatus == 'pendiente'
             && incoming().isRealMember == true
+            && incoming().outreachStatus == 'pendiente'
+            && (!('registeredByReception' in incoming()) || incoming().registeredByReception == false)
+            && incoming().feeStatus == 'al-dia'
+          )
+          || (
+            memberId == request.auth.uid
+            && incoming().uid == request.auth.uid
+            && incoming().isRealMember == true
+            && incoming().registeredByReception == true
+            && request.auth.token.email is string
+            && 'linkedEmailKey' in incoming()
+            && incoming().linkedEmailKey == callerEmailStaffId()
+            && exists(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId()))
+            && get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.memberCode == incoming().memberCode
+            && get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.feeStatus == incoming().feeStatus
+            && get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.tier == incoming().tier
+            && get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.monthlyFee == incoming().monthlyFee
           )
         );
 
@@ -1015,7 +1155,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Reception PC / Coaches / Scanner can manage fee status, tier, billing day, loyalty points, packs, check-ins, retention
+          // Tier 1: Reception PC / Coaches / Scanner can manage all operational fields
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'name',
             'alias',
@@ -1037,20 +1177,33 @@ service cloud.firestore {
             'outreachStatus',
             'lastOutreachNote',
             'assignedCoach',
+            'registeredByReception',
+            'receptionSourceId',
+            'linkedEmailKey',
             'updatedAt'
           ]))
           ||
-          // Tier 2: Member can edit their own personal identity data (name, alias, goal, avatarUrl, memberCode, memberNumber)
-          // Reception/Admin exclusively controls tier, feeStatus, monthlyFee, billingDay, loyaltyPoints & activityPacks
-          (isOwner(memberId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name',
-            'alias',
-            'goal',
-            'avatarUrl',
-            'memberCode',
-            'memberNumber',
-            'updatedAt'
-          ]))
+          // Tier 2A: Member registered by Reception via Gmail can ONLY update their profile photo
+          (isOwner(memberId)
+            && 'registeredByReception' in existing()
+            && existing().registeredByReception == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'avatarUrl',
+              'updatedAt'
+            ]))
+          ||
+          // Tier 2B: Self-registered member can edit their own personal identity data
+          (isOwner(memberId)
+            && (!('registeredByReception' in existing()) || existing().registeredByReception == false)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'alias',
+              'goal',
+              'avatarUrl',
+              'memberCode',
+              'memberNumber',
+              'updatedAt'
+            ]))
         );
 
       allow delete: if isValidId(memberId) && isAdmin();
@@ -1516,6 +1669,105 @@ service cloud.firestore {
         ])
         && isAdmin();
       allow delete: if isValidId(invoiceId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // 16. Reception Gmail Pre-Registration Links (/memberEmailLinks/{emailKey})
+    // ---------------------------------------------------------
+    match /memberEmailLinks/{emailKey} {
+      allow get: if isValidId(emailKey) && (
+        isAdmin()
+        || (isVerified() && request.auth.token.email is string && callerEmailStaffId() == emailKey)
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(emailKey)
+        && isVerified()
+        && isValidMemberEmailLink(incoming())
+        && incoming().emailKey == emailKey
+        && incoming().email.lower().replace('[^a-z0-9]', '_') == emailKey
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(emailKey)
+        && isVerified()
+        && isValidMemberEmailLink(incoming())
+        && incoming().emailKey == existing().emailKey
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'memberId',
+            'memberCode',
+            'memberNumber',
+            'name',
+            'alias',
+            'phone',
+            'avatarUrl',
+            'tier',
+            'goal',
+            'feeStatus',
+            'monthlyFee',
+            'billingDay',
+            'loyaltyPoints',
+            'activityPacks',
+            'assignedCoach',
+            'claimedByUid',
+            'updatedAt'
+          ]))
+          || (
+            request.auth.token.email is string
+            && callerEmailStaffId() == emailKey
+            && incoming().claimedByUid == request.auth.uid
+            && incoming().memberId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'claimedByUid',
+              'memberId',
+              'avatarUrl',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(emailKey) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // 17. Numbered Gym Lockers 1..50 (/gymLockers/{lockerId})
+    // ---------------------------------------------------------
+    match /gymLockers/{lockerId} {
+      allow get: if isValidId(lockerId)
+        && (isAdmin() || (isSignedIn() && 'memberId' in existing() && existing().memberId == request.auth.uid));
+      allow list: if isAdmin()
+        || (isSignedIn() && 'memberId' in existing() && existing().memberId == request.auth.uid);
+      allow create: if isValidId(lockerId)
+        && isVerified()
+        && isValidGymLocker(incoming())
+        && incoming().lockerId == lockerId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(lockerId)
+        && isVerified()
+        && isValidGymLocker(incoming())
+        && incoming().lockerId == existing().lockerId
+        && incoming().lockerNumber == existing().lockerNumber
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'memberId',
+          'memberCode',
+          'memberName',
+          'monthlyPriceEur',
+          'billingMonthKey',
+          'rentedSinceIso',
+          'lastReceiptNumber',
+          'notes',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isValidId(lockerId) && isAdmin();
     }
   }
 }

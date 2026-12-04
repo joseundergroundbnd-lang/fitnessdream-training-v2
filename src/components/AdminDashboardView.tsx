@@ -57,6 +57,7 @@ import type {
   MembershipTier,
   MonthlyChallengeCategory,
   MonthlyClubChallenge,
+  GymLocker,
   OnDutyCoachId,
   PaymentMethod,
   StaffEmployee,
@@ -283,6 +284,21 @@ interface AdminDashboardViewProps {
     dateIso: string;
     error?: string;
   }>;
+  gymLockers?: GymLocker[];
+  onRentGymLocker?: (params: {
+    lockerNumber: number;
+    memberId?: string;
+    memberCode?: string;
+    memberName: string;
+    monthlyPriceEur: number;
+    billingMonthKey: string;
+    rentedSinceIso: string;
+    lastReceiptNumber?: string;
+    notes?: string;
+  }) => Promise<{ savedToCloud: boolean; locker: GymLocker }>;
+  onReleaseGymLocker?: (
+    lockerNumber: number
+  ) => Promise<{ savedToCloud: boolean; locker: GymLocker }>;
   onOpenGestionVideoTutorial?: () => void;
 }
 
@@ -363,6 +379,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onSaveMemberInvoice,
   onMarkMemberInvoiceEmailSent,
   onOpenMorningCashRegister,
+  gymLockers = [],
+  onRentGymLocker,
+  onReleaseGymLocker,
   onOpenGestionVideoTutorial,
 }) => {
   const [subtab, setSubtab] = useState<DireccionSubtab>('recepcion');
@@ -1066,6 +1085,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           onSaveInvoice={onSaveMemberInvoice}
           onMarkInvoiceEmailSent={onMarkMemberInvoiceEmailSent}
           onOpenMorningCashRegister={onOpenMorningCashRegister}
+          gymLockers={gymLockers}
+          onRentGymLocker={onRentGymLocker}
+          onReleaseGymLocker={onReleaseGymLocker}
           onOpenGestionVideoTutorial={onOpenGestionVideoTutorial}
           onRefreshCloudSync={onRefreshLiveMembers}
           isRefreshingCloud={isRefreshingMembers}

@@ -370,6 +370,9 @@ export interface MemberProfile {
   memberId?: string;
   memberNumber?: number;
   isRegistered: boolean;
+  registeredByReception?: boolean;
+  receptionSourceId?: string;
+  linkedEmailKey?: string;
   name: string;
   alias: string;
   email: string;
@@ -603,6 +606,7 @@ export type AccountingSaleCategory =
   | 'pase-dia'
   | 'pase-semana'
   | 'bono-toro'
+  | 'taquilla'
   | 'fit-cafe-tienda'
   | 'otro';
 
@@ -693,6 +697,45 @@ export interface MemberInvoice {
   createdByName: string;
   createdAtMs: number;
 }
+
+export type GymLockerStatus = 'disponible' | 'alquilada';
+
+export interface GymLocker {
+  lockerId: string; // taquilla_01 .. taquilla_50
+  lockerNumber: number; // 1 .. 50
+  status: GymLockerStatus;
+  memberId?: string;
+  memberCode?: string;
+  memberName?: string;
+  monthlyPriceEur: number;
+  billingMonthKey?: string; // YYYY-MM
+  rentedSinceIso?: string; // YYYY-MM-DD
+  lastReceiptNumber?: string;
+  notes?: string;
+  updatedAtLabel?: string;
+}
+
+export interface MemberEmailLink {
+  emailKey: string;
+  email: string;
+  memberId: string;
+  memberCode: string;
+  memberNumber?: number;
+  name: string;
+  alias?: string;
+  phone: string;
+  avatarUrl?: string;
+  tier: MembershipTier;
+  goal: string;
+  feeStatus: FeeStatus;
+  monthlyFee: number;
+  billingDay?: number;
+  loyaltyPoints?: number;
+  activityPacks?: ActivityPack[];
+  assignedCoach: string;
+  claimedByUid?: string;
+}
+
 
 
 

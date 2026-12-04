@@ -10,6 +10,8 @@ import {
   FileText,
   Gift,
   Hash,
+  KeyRound,
+  Lock,
   Printer,
   QrCode,
   Receipt,
@@ -22,10 +24,12 @@ import {
 import { BULL_AVATAR_URL, LOYALTY_REWARDS } from '../data/seedData';
 import type {
   AccountingTransaction,
+  GymLocker,
   LoyaltyReward,
   MemberInvoice,
   MemberProfile,
 } from '../types/gym';
+import { formatLockerLabel } from '../utils/lockerLogic';
 import { getDisplayAlias } from '../utils/memberExperience';
 import {
   extractNumberFromMemberCode,
@@ -55,6 +59,7 @@ interface MemberProfileModalProps {
   onSignOutGoogle?: () => Promise<void>;
   paymentHistory?: AccountingTransaction[];
   invoices?: MemberInvoice[];
+  rentedLockers?: GymLocker[];
   onSaveProfile: (updates: {
     name: string;
     alias: string;
@@ -108,10 +113,12 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
   onSignOutGoogle,
   paymentHistory = [],
   invoices = [],
+  rentedLockers = [],
   onSaveProfile,
   onRedeemReward,
   onOpenQrPass,
 }) => {
+  const isLockedByReception = Boolean(profile.registeredByReception);
   const [section, setSection] = useState<'datos' | 'pagos' | 'bonos' | 'puntos'>('datos');
   const [name, setName] = useState(profile.name);
   const [alias, setAlias] = useState(profile.alias || getDisplayAlias(profile.alias, profile.name));
@@ -495,6 +502,19 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                     <p className="text-[11px] text-slate-500 truncate">{profile.email}</p>
                   </div>
                 </div>
+
+                {rentedLockers.length > 0 && (
+                  <div className="pt-2.5 border-t border-white/8 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-300 inline-flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5" />
+                      Taquilla alquilada:{' '}
+                      {rentedLockers.map((l) => formatLockerLabel(l.lockerNumber)).join(', ')}
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-400">
+                      {rentedLockers[0]?.billingMonthKey || 'Activa este mes'}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Quick summary link to dedicated Pagos y Facturas tab */}
@@ -662,12 +682,25 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                   </div>
                 )}
 
-                <div className="rounded-xl bg-[#06080D] border border-[#00A8FF]/30 p-3.5 space-y-1">
-                  <p className="text-xs font-bold text-white">
-                    Edita tus datos para que coincidan con Dirección
+                <div
+                  className={`rounded-xl bg-[#06080D] border p-3.5 space-y-1 ${
+                    isLockedByReception ? 'border-emerald-500/40' : 'border-[#00A8FF]/30'
+                  }`}
+                >
+                  <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                    {isLockedByReception ? (
+                      <>
+                        <Lock className="w-3.5 h-3.5 text-emerald-400" />
+                        Ficha vinculada con Dirección por Gmail · Solo puedes actualizar tu foto
+                      </>
+                    ) : (
+                      'Edita tus datos para que coincidan con Dirección'
+                    )}
                   </p>
                   <p className="text-[11px] text-slate-400">
-                    Si te equivocaste al registrarte, puedes corregir aquí tu nombre, correo, teléfono y el Nº de Socio que te dieron en recepción.
+                    {isLockedByReception
+                      ? 'Tus datos personales y tu Nº de Socio se rellenaron automáticamente desde Recepción para garantizar que coincidan al 100%. Para modificar algún dato, solicítalo en mostrador.'
+                      : 'Si te equivocaste al registrarte, puedes corregir aquí tu nombre, correo, teléfono y el Nº de Socio que te dieron en recepción.'}
                   </p>
                 </div>
 
@@ -680,9 +713,15 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                       id="profile-name"
                       type="text"
                       value={name}
+                      readOnly={isLockedByReception}
+                      disabled={isLockedByReception}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Ej. José Martínez Cervera"
-                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white focus:outline-none focus:border-[#00A8FF]"
+                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm text-white focus:outline-none ${
+                        isLockedByReception
+                          ? 'border-white/10 opacity-75 cursor-not-allowed'
+                          : 'border-white/15 focus:border-[#00A8FF]'
+                      }`}
                     />
                   </div>
 
@@ -695,9 +734,15 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                       type="text"
                       maxLength={24}
                       value={alias}
+                      readOnly={isLockedByReception}
+                      disabled={isLockedByReception}
                       onChange={(e) => setAlias(e.target.value)}
                       placeholder="Ej. ToroAlex"
-                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-[#00A8FF]/45 px-3.5 text-sm font-semibold text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
+                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm font-semibold text-white placeholder:text-slate-600 focus:outline-none ${
+                        isLockedByReception
+                          ? 'border-white/10 opacity-75 cursor-not-allowed'
+                          : 'border-[#00A8FF]/45 focus:border-[#00A8FF]'
+                      }`}
                     />
                   </div>
 
@@ -710,9 +755,15 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                       id="profile-member-number"
                       type="text"
                       value={memberNumberInput}
+                      readOnly={isLockedByReception}
+                      disabled={isLockedByReception}
                       onChange={(e) => setMemberNumberInput(e.target.value)}
                       placeholder="Ej. 1 (se guarda como FD-0001)"
-                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-amber-400/45 px-3.5 text-sm font-mono font-bold text-amber-200 placeholder:text-slate-600 focus:outline-none focus:border-amber-400"
+                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm font-mono font-bold text-amber-200 placeholder:text-slate-600 focus:outline-none ${
+                        isLockedByReception
+                          ? 'border-white/10 opacity-75 cursor-not-allowed'
+                          : 'border-amber-400/45 focus:border-amber-400'
+                      }`}
                     />
                     <p className="text-[11px] text-slate-400 mt-1">
                       Código resultante:{' '}
@@ -728,9 +779,15 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                       id="profile-email"
                       type="email"
                       value={email}
+                      readOnly={isLockedByReception}
+                      disabled={isLockedByReception}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="tuemail@gmail.com"
-                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
+                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none ${
+                        isLockedByReception
+                          ? 'border-white/10 opacity-75 cursor-not-allowed'
+                          : 'border-white/15 focus:border-[#00A8FF]'
+                      }`}
                     />
                   </div>
 
@@ -742,9 +799,15 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                       id="profile-phone"
                       type="tel"
                       value={phone}
+                      readOnly={isLockedByReception}
+                      disabled={isLockedByReception}
                       onChange={(e) => setPhone(e.target.value)}
                       placeholder="600 123 456"
-                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm font-mono text-white focus:outline-none focus:border-[#00A8FF]"
+                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm font-mono text-white focus:outline-none ${
+                        isLockedByReception
+                          ? 'border-white/10 opacity-75 cursor-not-allowed'
+                          : 'border-white/15 focus:border-[#00A8FF]'
+                      }`}
                     />
                   </div>
 
@@ -755,8 +818,13 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                     <select
                       id="profile-goal"
                       value={goal}
+                      disabled={isLockedByReception}
                       onChange={(e) => setGoal(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white focus:outline-none focus:border-[#00A8FF]"
+                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm text-white focus:outline-none ${
+                        isLockedByReception
+                          ? 'border-white/10 opacity-75 cursor-not-allowed'
+                          : 'border-white/15 focus:border-[#00A8FF]'
+                      }`}
                     >
                       {GOALS.map((g) => (
                         <option key={g} value={g}>
@@ -773,7 +841,11 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                   className="w-full min-h-[46px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-50 text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  {saving ? 'Guardando y sincronizando...' : 'Guardar cambios de mi perfil'}
+                  {saving
+                    ? 'Guardando y sincronizando...'
+                    : isLockedByReception
+                      ? 'Guardar mi foto de perfil'
+                      : 'Guardar cambios de mi perfil'}
                 </button>
               </form>
             </div>

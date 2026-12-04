@@ -117,6 +117,17 @@
         "isRealMember": {
           "type": "boolean"
         },
+        "registeredByReception": {
+          "type": "boolean"
+        },
+        "receptionSourceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "linkedEmailKey": {
+          "type": "string",
+          "maxLength": 128
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -1043,7 +1054,7 @@
         },
         "category": {
           "type": "string",
-          "enum": ["mensualidad", "trimestral", "pase-dia", "pase-semana", "bono-toro", "fit-cafe-tienda", "otro"]
+          "enum": ["mensualidad", "trimestral", "pase-dia", "pase-semana", "bono-toro", "taquilla", "fit-cafe-tienda", "otro"]
         },
         "paymentMethod": {
           "type": "string",
@@ -1451,6 +1462,182 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MemberEmailLink": {
+      "title": "MemberEmailLink",
+      "description": "Reception-created Gmail pre-registration link keyed by normalized email doc ID so members signing in with Google auto-populate their official gym data and can only add their photo.",
+      "type": "object",
+      "properties": {
+        "emailKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "memberNumber": {
+          "type": "number"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "alias": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 120000
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["Normal", "Trimestral", "Pase 1 Día", "Pase 1 Semana", "Premium", "Solo Bonos", "Socio Fundador", "Socio Club"]
+        },
+        "goal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "feeStatus": {
+          "type": "string",
+          "enum": ["al-dia", "pendiente"]
+        },
+        "monthlyFee": {
+          "type": "number"
+        },
+        "billingDay": {
+          "type": "number"
+        },
+        "loyaltyPoints": {
+          "type": "number"
+        },
+        "activityPacks": {
+          "type": "array"
+        },
+        "assignedCoach": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "claimedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "emailKey",
+        "email",
+        "memberId",
+        "memberCode",
+        "name",
+        "phone",
+        "tier",
+        "goal",
+        "feeStatus",
+        "monthlyFee",
+        "assignedCoach",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GymLocker": {
+      "title": "GymLocker",
+      "description": "Numbered gym locker rental record (1 to 50) tracking availability, assigned member, billing month, and release/re-sale status.",
+      "type": "object",
+      "properties": {
+        "lockerId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^taquilla_(0[1-9]|[1-4][0-9]|50)$"
+        },
+        "lockerNumber": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["disponible", "alquilada"]
+        },
+        "memberId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "memberCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "memberName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "monthlyPriceEur": {
+          "type": "number"
+        },
+        "billingMonthKey": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "rentedSinceIso": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "lastReceiptNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "lockerId",
+        "lockerNumber",
+        "status",
+        "monthlyPriceEur",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1529,6 +1716,14 @@
     "/memberInvoices/{invoiceId}": {
       "schema": { "$ref": "#/entities/MemberInvoice" },
       "description": "Official gym invoices emitted from TPV, saved to the member profile for download and accessible by Direccion."
+    },
+    "/memberEmailLinks/{emailKey}": {
+      "schema": { "$ref": "#/entities/MemberEmailLink" },
+      "description": "Gmail pre-registration links created by Reception so members logging in with Google auto-load their official gym data and can only add their photo."
+    },
+    "/gymLockers/{lockerId}": {
+      "schema": { "$ref": "#/entities/GymLocker" },
+      "description": "Numbered gym locker rentals (1-50) tracking availability, current tenant, monthly renewal, and release/re-sale."
     }
   }
 }

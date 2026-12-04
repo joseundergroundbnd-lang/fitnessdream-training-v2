@@ -20,6 +20,7 @@ import {
   FileSpreadsheet,
   FileText,
   History,
+  KeyRound,
   Lock,
   Mail,
   PlayCircle,
@@ -37,6 +38,7 @@ import {
   Sunrise,
   Ticket,
   Trash2,
+  Unlock,
   Users,
   X,
 } from 'lucide-react';
@@ -47,6 +49,7 @@ import type {
   ClassDiscipline,
   ClubOperationsConfig,
   DailyCashClosure,
+  GymLocker,
   MemberInvoice,
   MembershipTier,
   PaymentMethod,
@@ -85,6 +88,14 @@ import {
   type MemberSaleMembershipUpdate,
 } from '../utils/accountingLogic';
 import { TORO_PACK_CATALOG } from '../utils/direccionLogic';
+import {
+  DEFAULT_LOCKER_PRICE_EUR,
+  TOTAL_GYM_LOCKERS,
+  buildFullLockerBoard,
+  canRentLocker,
+  formatLockerLabel,
+  getLockerAvailabilityStats,
+} from '../utils/lockerLogic';
 import { buildTurnstileScannerUrl, resolveDirectPublicUrl } from '../utils/pwaUtils';
 import { buildMemberQrPayload } from '../utils/qrPass';
 import {
@@ -142,6 +153,21 @@ interface AccountingPosPanelProps {
     dateIso: string;
     error?: string;
   }>;
+  gymLockers?: GymLocker[];
+  onRentGymLocker?: (params: {
+    lockerNumber: number;
+    memberId?: string;
+    memberCode?: string;
+    memberName: string;
+    monthlyPriceEur: number;
+    billingMonthKey: string;
+    rentedSinceIso: string;
+    lastReceiptNumber?: string;
+    notes?: string;
+  }) => Promise<{ savedToCloud: boolean; locker: GymLocker }>;
+  onReleaseGymLocker?: (
+    lockerNumber: number
+  ) => Promise<{ savedToCloud: boolean; locker: GymLocker }>;
   onOpenGestionVideoTutorial?: () => void;
   onRefreshCloudSync?: () => Promise<{ count: number; error?: string }>;
   isRefreshingCloud?: boolean;
@@ -194,6 +220,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   onSaveInvoice,
   onMarkInvoiceEmailSent,
   onOpenMorningCashRegister,
+  gymLockers = [],
+  onRentGymLocker,
+  onReleaseGymLocker,
   onOpenGestionVideoTutorial,
   onRefreshCloudSync,
   isRefreshingCloud = false,
@@ -297,15 +326,136 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   }, [directoryMembers, initialSelectedMemberId, onConsumeInitialSelectedMember]);
 
   const isMembershipCategory = posCategory === 'mensualidad' || posCategory === 'trimestral';
+  const isLockerCategory = posCategory === 'taquilla';
   const activeBillingPeriod = useMemo(
     () =>
-      isMembershipCategory
+      isMembershipCategory || isLockerCategory
         ? billingPeriodOptions.find((opt) => opt.key === posBillingPeriodKey) ??
           billingPeriodOptions[0] ??
           null
         : null,
-    [billingPeriodOptions, isMembershipCategory, posBillingPeriodKey]
+    [billingPeriodOptions, isLockerCategory, isMembershipCategory, posBillingPeriodKey]
   );
+
+  // Numbered Gym Lockers (1..50) state & live board
+  const lockerBoard = useMemo(() => buildFullLockerBoard(gymLockers), [gymLockers]);
+  const lockerStats = useMemo(() => getLockerAvailabilityStats(lockerBoard), [lockerBoard]);
+  const [selectedLockerNumber, setSelectedLockerNumber] = useState<number>(
+    () => lockerStats.firstAvailableNumber ?? 1
+  );
+  const [lockerBoardFilter, setLockerBoardFilter] = useState<'todas' | 'libres' | 'alquiladas'>(
+    'todas'
+  );
+  const [lockerSearchQuery, setLockerSearchQuery] = useState<string>('');
+  const [inspectedLockerNumber, setInspectedLockerNumber] = useState<number | null>(null);
+  const [confirmReleaseLockerNum, setConfirmReleaseLockerNum] = useState<number | null>(null);
+  const [lockerActionBusy, setLockerActionBusy] = useState<boolean>(false);
+  const [lockerNotice, setLockerNotice] = useState<{
+    tone: 'ok' | 'warn' | 'err';
+    text: string;
+  } | null>(null);
+
+  const selectedLockerValidation = useMemo(
+    () =>
+      canRentLocker(lockerBoard, selectedLockerNumber, {
+        allowRenewalForMemberId: selectedMemberId || undefined,
+      }),
+    [lockerBoard, selectedLockerNumber, selectedMemberId]
+  );
+
+  const isLockerSaleBlocked = isLockerCategory && !selectedLockerValidation.ok;
+
+  // Keep selectedLockerNumber pointed at a valid available locker when current choice becomes occupied
+  useEffect(() => {
+    if (!isLockerCategory) return;
+    if (selectedLockerValidation.ok) return;
+    if (lockerStats.firstAvailableNumber !== null) {
+      setSelectedLockerNumber(lockerStats.firstAvailableNumber);
+    }
+  }, [isLockerCategory, lockerStats.firstAvailableNumber, selectedLockerValidation.ok]);
+
+  const filteredLockerBoard = useMemo(() => {
+    const q = lockerSearchQuery.trim().toLowerCase();
+    return lockerBoard.filter((locker) => {
+      if (lockerBoardFilter === 'libres' && locker.status !== 'disponible') return false;
+      if (lockerBoardFilter === 'alquiladas' && locker.status !== 'alquilada') return false;
+      if (!q) return true;
+      const numStr = String(locker.lockerNumber);
+      const padded = numStr.padStart(2, '0');
+      const nameStr = (locker.memberName || '').toLowerCase();
+      const codeStr = (locker.memberCode || '').toLowerCase();
+      return (
+        numStr.includes(q) ||
+        padded.includes(q) ||
+        `#${padded}`.includes(q) ||
+        `taquilla ${padded}`.includes(q) ||
+        nameStr.includes(q) ||
+        codeStr.includes(q)
+      );
+    });
+  }, [lockerBoard, lockerBoardFilter, lockerSearchQuery]);
+
+  const rentedLockersList = useMemo(
+    () => lockerBoard.filter((l) => l.status === 'alquilada'),
+    [lockerBoard]
+  );
+
+  const inspectedLocker = useMemo(
+    () =>
+      inspectedLockerNumber !== null
+        ? lockerBoard.find((l) => l.lockerNumber === inspectedLockerNumber) ?? null
+        : null,
+    [inspectedLockerNumber, lockerBoard]
+  );
+
+  const selectLockerForPosSale = (lockerNumber: number, renewMemberId?: string) => {
+    const num = Math.max(1, Math.min(TOTAL_GYM_LOCKERS, Math.floor(lockerNumber)));
+    setGroupSplitSlots([]);
+    setPosCategory('taquilla');
+    setSelectedLockerNumber(num);
+    setPosConcept(`Alquiler ${formatLockerLabel(num)}`);
+    const existing = lockerBoard.find((l) => l.lockerNumber === num);
+    setPosBaseEur(String(existing?.monthlyPriceEur || DEFAULT_LOCKER_PRICE_EUR));
+    setPosDiscountPct(0);
+    setPosDiscountLabel('');
+    if (renewMemberId) {
+      setSelectedMemberId(renewMemberId);
+    }
+    setLastChargedTxId(null);
+    setPosNotice(null);
+    if (typeof document !== 'undefined') {
+      document.getElementById('tpv-venta-rapida-panel')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }
+  };
+
+  const handleReleaseLockerConfirm = async (lockerNumber: number) => {
+    if (!onReleaseGymLocker || lockerActionBusy) return;
+    setLockerActionBusy(true);
+    setLockerNotice(null);
+    try {
+      const res = await onReleaseGymLocker(lockerNumber);
+      setConfirmReleaseLockerNum(null);
+      setLockerNotice({
+        tone: res.savedToCloud ? 'ok' : 'warn',
+        text: `${formatLockerLabel(lockerNumber)} liberada y disponible de nuevo para alquilar${
+          res.savedToCloud ? ' (sincronizado en la nube).' : ' (guardado local).'
+        }`,
+      });
+    } catch (err) {
+      setLockerNotice({
+        tone: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : `No se pudo liberar la ${formatLockerLabel(lockerNumber)}.`,
+      });
+    } finally {
+      setLockerActionBusy(false);
+    }
+  };
 
   // Membership & Discount Calculator state
   const [calcPlanId, setCalcPlanId] = useState<CalculatorPlanId>('mensual');
@@ -860,6 +1010,22 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       return;
     }
 
+    // Hard cap validation for numbered Gym Lockers (1..50): automatically blocks sale at 50/50
+    if (posCategory === 'taquilla') {
+      const lockerCheck = canRentLocker(lockerBoard, selectedLockerNumber, {
+        allowRenewalForMemberId: selectedMember?.id,
+      });
+      if (!lockerCheck.ok) {
+        setPosNotice({
+          tone: 'err',
+          text:
+            lockerCheck.reason ||
+            'Las 50 taquillas están alquiladas. Libera una taquilla en Control de Taquillas para poder vender otra.',
+        });
+        return;
+      }
+    }
+
     const memberDisplayName = selectedMember
       ? selectedMember.alias
         ? `${selectedMember.name} (@${selectedMember.alias})`
@@ -873,7 +1039,11 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             .map((b) => `Bono ${b.discipline} (${b.totalClasses} cl.)`)
             .join(' + ')}`
         : '';
-    const rawConcept = `${posConcept.trim() || 'Cobro TPV'}${bonosSuffix}`;
+    const baseConceptText =
+      posCategory === 'taquilla'
+        ? `Alquiler ${formatLockerLabel(selectedLockerNumber)}`
+        : posConcept.trim() || 'Cobro TPV';
+    const rawConcept = `${baseConceptText}${bonosSuffix}`;
     const finalConcept = activeBillingPeriod
       ? buildBillingPeriodConcept(rawConcept, activeBillingPeriod)
       : rawConcept;
@@ -890,7 +1060,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       memberName: memberDisplayName,
       concept: finalConcept,
       category:
-        posMembershipTier === 'Solo Bonos' && selectedToroBonosList.length > 0
+        posMembershipTier === 'Solo Bonos' &&
+        selectedToroBonosList.length > 0 &&
+        posCategory !== 'taquilla'
           ? 'bono-toro'
           : posCategory,
       paymentMethod: method,
@@ -913,6 +1085,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
     const shouldUpdateMembership =
       Boolean(selectedMember) &&
+      posCategory !== 'taquilla' &&
       (posCategory !== 'fit-cafe-tienda' || selectedToroBonosList.length > 0);
 
     const memberUpdate: MemberSaleMembershipUpdate | undefined =
@@ -944,23 +1117,51 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     setPosNotice(null);
     try {
       const res = await onRecordSale(tx, grantGymPass, memberUpdate);
+      let lockerSavedNote = '';
+      if (posCategory === 'taquilla' && onRentGymLocker) {
+        const lockerRentRes = await onRentGymLocker({
+          lockerNumber: selectedLockerNumber,
+          memberId: selectedMember?.id,
+          memberCode: selectedMember?.memberCode,
+          memberName: selectedMember?.name || memberDisplayName,
+          monthlyPriceEur: tx.finalAmountEur,
+          billingMonthKey: activeBillingPeriod?.key ?? selectedDateIso.slice(0, 7),
+          rentedSinceIso: selectedDateIso,
+          lastReceiptNumber: tx.receiptNumber,
+          notes: posNotes.trim() || undefined,
+        });
+        lockerSavedNote = ` · ${formatLockerLabel(selectedLockerNumber)} asignada a ${
+          selectedMember?.name || memberDisplayName
+        }${lockerRentRes.savedToCloud ? ' en la nube' : ' en modo local'}.`;
+        // Advance selector to next free locker automatically
+        const nextFree = lockerBoard.find(
+          (l) => l.status === 'disponible' && l.lockerNumber !== selectedLockerNumber
+        );
+        if (nextFree) {
+          setSelectedLockerNumber(nextFree.lockerNumber);
+          setPosConcept(`Alquiler ${formatLockerLabel(nextFree.lockerNumber)}`);
+        }
+      }
       setLastChargedTxId(tx.id);
       if (selectedMember) {
         setQrCardView('member');
       }
-      const tokenNote = grantGymPass
-        ? ` · Añadido Bono Toro con Mancuernas (${
-            grantGymPass.passType === 'pase-semana' ? '7 fichas' : '1 ficha'
-          }) y QR ACTIVADO.`
-        : selectedMember && shouldUpdateMembership
-          ? ` · QR APTO ACTIVADO${
-              selectedToroBonosList.length > 0
-                ? ` + ${selectedToroBonosList.length} bono(s) Toro`
-                : ''
-            } · Ya puedes comprobar su QR con el visor móvil.`
-          : selectedMember
-            ? ' · Ticket enviado a su App Socio y guardado en su Historial de Pagos.'
-            : '';
+      const tokenNote =
+        posCategory === 'taquilla'
+          ? lockerSavedNote
+          : grantGymPass
+            ? ` · Añadido Bono Toro con Mancuernas (${
+                grantGymPass.passType === 'pase-semana' ? '7 fichas' : '1 ficha'
+              }) y QR ACTIVADO.`
+            : selectedMember && shouldUpdateMembership
+              ? ` · QR APTO ACTIVADO${
+                  selectedToroBonosList.length > 0
+                    ? ` + ${selectedToroBonosList.length} bono(s) Toro`
+                    : ''
+                } · Ya puedes comprobar su QR con el visor móvil.`
+              : selectedMember
+                ? ' · Ticket enviado a su App Socio y guardado en su Historial de Pagos.'
+                : '';
       const cloudNote = res.savedToCloud
         ? ' Sincronizado en la nube.'
         : res.error
@@ -1462,6 +1663,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* TPV REGISTER CONSOLE */}
         <section
+          id="tpv-venta-rapida-panel"
           aria-label="MEMBRESIAS y TPV Caja Registradora"
           className="lg:col-span-7 rounded-2xl bg-[#0B1019] border-2 border-amber-400/45 shadow-[0_18px_48px_rgba(0,0,0,0.5)] p-5 sm:p-6 space-y-5"
         >
@@ -1972,7 +2174,40 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                 </button>
               </div>
 
-              <div className="flex justify-end">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetNum = lockerStats.firstAvailableNumber ?? selectedLockerNumber;
+                    setGroupSplitSlots([]);
+                    setPosCategory('taquilla');
+                    setSelectedLockerNumber(targetNum);
+                    setPosConcept(`Alquiler ${formatLockerLabel(targetNum)}`);
+                    setPosBaseEur(String(DEFAULT_LOCKER_PRICE_EUR));
+                    setPosDiscountPct(0);
+                    setPosDiscountLabel('');
+                    setLastChargedTxId(null);
+                    setPosNotice(null);
+                  }}
+                  className={`min-h-[38px] px-3.5 rounded-xl border-2 text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+                    posCategory === 'taquilla'
+                      ? lockerStats.isSoldOut
+                        ? 'bg-rose-500/20 border-rose-400 text-rose-100'
+                        : 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                      : lockerStats.isSoldOut
+                        ? 'bg-rose-950/40 border-rose-500/50 text-rose-200 hover:border-rose-400'
+                        : 'bg-[#060910] border-cyan-400/40 text-cyan-200 hover:border-cyan-400'
+                  }`}
+                >
+                  <KeyRound className="w-4 h-4 shrink-0" />
+                  <span>
+                    Alquiler Taquilla (1–{TOTAL_GYM_LOCKERS}) ·{' '}
+                    {lockerStats.isSoldOut
+                      ? 'AGOTADAS 50/50'
+                      : `${lockerStats.availableCount}/50 libres`}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() =>
@@ -1982,15 +2217,130 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       priceEur: 6,
                     })
                   }
-                  className={`min-h-[34px] px-3 rounded-lg border text-xs font-bold cursor-pointer transition-colors ${
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
                     posCategory === 'fit-cafe-tienda'
                       ? 'bg-amber-400/20 border-amber-400 text-amber-200'
                       : 'bg-[#060910] border-white/12 text-slate-300 hover:border-amber-400/50'
                   }`}
                 >
-                  + Venta rápida Fit Café / Suplementación / Tienda (6,00 €)
+                  + Fit Café / Suplementación / Tienda (6,00 €)
                 </button>
               </div>
+
+              {/* TAQUILLA NUMBERED SELECTOR (1..50) + AUTOMATIC 50/50 SELL-OUT BLOCK */}
+              {posCategory === 'taquilla' && (
+                <div
+                  className={`rounded-xl border-2 p-3.5 space-y-3 ${
+                    isLockerSaleBlocked
+                      ? 'bg-rose-950/45 border-rose-500/70'
+                      : 'bg-cyan-950/30 border-cyan-400/50'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      {isLockerSaleBlocked ? (
+                        <Lock className="w-4 h-4 text-rose-300 shrink-0" />
+                      ) : (
+                        <KeyRound className="w-4 h-4 text-cyan-300 shrink-0" />
+                      )}
+                      <p className="text-xs font-extrabold uppercase tracking-wider text-white">
+                        Venta de Taquilla Numerada (1–{TOTAL_GYM_LOCKERS})
+                      </p>
+                    </div>
+                    <span
+                      className={`text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-lg border ${
+                        lockerStats.isSoldOut
+                          ? 'bg-rose-500/20 border-rose-400/60 text-rose-200'
+                          : 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                      }`}
+                    >
+                      {lockerStats.availableCount} libres · {lockerStats.rentedCount}/50 alquiladas
+                    </span>
+                  </div>
+
+                  {isLockerSaleBlocked ? (
+                    <div className="rounded-lg bg-rose-950/70 border border-rose-400/50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-rose-100">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                        <p className="leading-relaxed">
+                          <strong className="text-white">
+                            Venta bloqueada automáticamente (50/50 ocupadas):
+                          </strong>{' '}
+                          {selectedLockerValidation.reason ||
+                            'No quedan taquillas libres. Si un socio no renueva este mes, libera su taquilla en Control de Taquillas para volver a venderla.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          document.getElementById('control-taquillas-panel')?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'start',
+                          })
+                        }
+                        className="min-h-[34px] px-3 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-black shrink-0 cursor-pointer"
+                      >
+                        Ir a Control de Taquillas
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                      <label className="block space-y-1">
+                        <span className="text-[11px] font-bold text-cyan-200">
+                          Número de Taquilla a asignar
+                        </span>
+                        <select
+                          value={selectedLockerNumber}
+                          onChange={(e) => {
+                            const n = Number(e.target.value);
+                            setSelectedLockerNumber(n);
+                            setPosConcept(`Alquiler ${formatLockerLabel(n)}`);
+                            setLastChargedTxId(null);
+                          }}
+                          aria-label="Seleccionar número de taquilla del 1 al 50"
+                          className="w-full min-h-[42px] rounded-xl bg-[#060910] border-2 border-cyan-400/50 px-3 text-sm font-mono font-bold text-white focus:outline-none focus:border-cyan-300"
+                        >
+                          {lockerBoard
+                            .filter(
+                              (l) =>
+                                l.status === 'disponible' ||
+                                (Boolean(selectedMemberId) && l.memberId === selectedMemberId)
+                            )
+                            .map((l) => (
+                              <option key={l.lockerNumber} value={l.lockerNumber}>
+                                {formatLockerLabel(l.lockerNumber)}{' '}
+                                {l.status === 'alquilada'
+                                  ? `· Renovación (${l.memberName})`
+                                  : '· Disponible'}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-[#060910] border border-white/10 px-3 py-2 text-[11px] text-slate-300">
+                        <span>
+                          Estado:{' '}
+                          <strong className="text-emerald-300">
+                            {formatLockerLabel(selectedLockerNumber)} lista
+                          </strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            document.getElementById('control-taquillas-panel')?.scrollIntoView({
+                              behavior: 'smooth',
+                              block: 'start',
+                            })
+                          }
+                          className="text-cyan-300 hover:text-cyan-200 font-bold underline cursor-pointer shrink-0"
+                        >
+                          Ver mapa 1–50
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* BONOS TORO DE CLASES (JIU-JITSU, BOXEO, JUMPING) — COMBINABLE CON CUOTA O SOLO BONOS */}
@@ -2109,13 +2459,15 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               </div>
             </div>
 
-            {isMembershipCategory && (
+            {(isMembershipCategory || isLockerCategory) && (
               <div className="rounded-xl bg-[#0B111C] border border-sky-400/35 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <CalendarDays className="w-4 h-4 text-sky-300 shrink-0" />
                     <span className="text-xs font-bold text-white">
-                      Mes / Periodo a cobrar (permite Pago Adelantado)
+                      {isLockerCategory
+                        ? 'Mes de alquiler de la taquilla'
+                        : 'Mes / Periodo a cobrar (permite Pago Adelantado)'}
                     </span>
                   </div>
                   {activeBillingPeriod?.isAdvance && (
@@ -2411,18 +2763,25 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
-                disabled={charging}
-                aria-disabled={Boolean(lockedPaidTx)}
+                disabled={charging || isLockerSaleBlocked}
+                aria-disabled={Boolean(lockedPaidTx) || isLockerSaleBlocked}
                 onClick={() => void handleChargePos('efectivo')}
-                className={`min-h-[60px] px-4 rounded-xl border-2 font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all ${
-                  lockedPaidTx
-                    ? lockedPaidTx.paymentMethod === 'efectivo'
-                      ? 'bg-[#0B1018] border-emerald-900/90 text-emerald-500/80 shadow-inner'
-                      : 'bg-[#090C12] border-slate-800 text-slate-600'
-                    : 'bg-emerald-500 hover:bg-emerald-400 border-emerald-300 text-[#04070D] shadow-[0_8px_22px_rgba(16,185,129,0.28)] active:scale-[0.98]'
+                className={`min-h-[60px] px-4 rounded-xl border-2 font-black text-sm flex items-center justify-center gap-2 transition-all ${
+                  isLockerSaleBlocked
+                    ? 'bg-rose-950/40 border-rose-500/40 text-rose-300 cursor-not-allowed opacity-75'
+                    : lockedPaidTx
+                      ? lockedPaidTx.paymentMethod === 'efectivo'
+                        ? 'bg-[#0B1018] border-emerald-900/90 text-emerald-500/80 shadow-inner cursor-pointer'
+                        : 'bg-[#090C12] border-slate-800 text-slate-600 cursor-pointer'
+                      : 'bg-emerald-500 hover:bg-emerald-400 border-emerald-300 text-[#04070D] shadow-[0_8px_22px_rgba(16,185,129,0.28)] active:scale-[0.98] cursor-pointer'
                 }`}
               >
-                {lockedPaidTx ? (
+                {isLockerSaleBlocked ? (
+                  <>
+                    <Lock className="w-4 h-4" />
+                    TAQUILLAS AGOTADAS (50/50)
+                  </>
+                ) : lockedPaidTx ? (
                   lockedPaidTx.paymentMethod === 'efectivo' ? (
                     <>
                       <CheckCircle2 className="w-5 h-5" />
@@ -2444,18 +2803,25 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
               <button
                 type="button"
-                disabled={charging}
-                aria-disabled={Boolean(lockedPaidTx)}
+                disabled={charging || isLockerSaleBlocked}
+                aria-disabled={Boolean(lockedPaidTx) || isLockerSaleBlocked}
                 onClick={() => void handleChargePos('tarjeta')}
-                className={`min-h-[60px] px-4 rounded-xl border-2 font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all ${
-                  lockedPaidTx
-                    ? lockedPaidTx.paymentMethod === 'tarjeta'
-                      ? 'bg-[#0B1018] border-sky-900/90 text-sky-400/80 shadow-inner'
-                      : 'bg-[#090C12] border-slate-800 text-slate-600'
-                    : 'bg-sky-400 hover:bg-sky-300 border-sky-200 text-[#04070D] shadow-[0_8px_22px_rgba(56,189,248,0.28)] active:scale-[0.98]'
+                className={`min-h-[60px] px-4 rounded-xl border-2 font-black text-sm flex items-center justify-center gap-2 transition-all ${
+                  isLockerSaleBlocked
+                    ? 'bg-rose-950/40 border-rose-500/40 text-rose-300 cursor-not-allowed opacity-75'
+                    : lockedPaidTx
+                      ? lockedPaidTx.paymentMethod === 'tarjeta'
+                        ? 'bg-[#0B1018] border-sky-900/90 text-sky-400/80 shadow-inner cursor-pointer'
+                        : 'bg-[#090C12] border-slate-800 text-slate-600 cursor-pointer'
+                      : 'bg-sky-400 hover:bg-sky-300 border-sky-200 text-[#04070D] shadow-[0_8px_22px_rgba(56,189,248,0.28)] active:scale-[0.98] cursor-pointer'
                 }`}
               >
-                {lockedPaidTx ? (
+                {isLockerSaleBlocked ? (
+                  <>
+                    <Lock className="w-4 h-4" />
+                    TAQUILLAS AGOTADAS (50/50)
+                  </>
+                ) : lockedPaidTx ? (
                   lockedPaidTx.paymentMethod === 'tarjeta' ? (
                     <>
                       <CheckCircle2 className="w-5 h-5" />
@@ -2965,6 +3331,353 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           </section>
         </div>
       </div>
+
+      {/* ROW 2B: CONTROL DE TAQUILLAS NUMERADAS (1–50) · DISPONIBILIDAD, RENOVACIÓN Y LIBERACIÓN */}
+      <section
+        id="control-taquillas-panel"
+        aria-label="Control de alquiler de taquillas numeradas del 1 al 50"
+        className="rounded-2xl bg-[#0D121B] border border-cyan-400/30 p-5 sm:p-6 space-y-5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+              <KeyRound className="w-4 h-4" />
+              Control de Taquillas · 50 Unidades Numeradas (#01 – #50)
+            </p>
+            <h3 className="text-lg sm:text-xl font-bold text-white mt-0.5">
+              Disponibilidad en tiempo real · Tope automático en 50/50
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Pulsa una taquilla libre para alquilarla en el TPV o una ocupada para renovarla o
+              liberarla si el cliente no la quiere este mes.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="px-3 py-2 rounded-xl bg-emerald-500/12 border border-emerald-400/40 text-xs">
+              <span className="text-emerald-300 font-semibold">Libres: </span>
+              <strong className="font-mono font-black text-white tabular-nums">
+                {lockerStats.availableCount} / {TOTAL_GYM_LOCKERS}
+              </strong>
+            </div>
+            <div className="px-3 py-2 rounded-xl bg-amber-400/12 border border-amber-400/40 text-xs">
+              <span className="text-amber-300 font-semibold">Alquiladas: </span>
+              <strong className="font-mono font-black text-white tabular-nums">
+                {lockerStats.rentedCount} / {TOTAL_GYM_LOCKERS}
+              </strong>
+            </div>
+            <div
+              className={`px-3 py-2 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 ${
+                lockerStats.isSoldOut
+                  ? 'bg-rose-500/20 border-rose-400 text-rose-100'
+                  : 'bg-cyan-500/15 border-cyan-400/50 text-cyan-200'
+              }`}
+            >
+              {lockerStats.isSoldOut ? (
+                <>
+                  <Lock className="w-3.5 h-3.5" />
+                  COMPLETO 50/50 · VENTA BLOQUEADA
+                </>
+              ) : (
+                <>
+                  <Unlock className="w-3.5 h-3.5" />
+                  Siguiente libre: #{String(lockerStats.firstAvailableNumber ?? 1).padStart(2, '0')}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {lockerNotice && (
+          <div
+            role="status"
+            className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold flex items-center justify-between gap-2 ${
+              lockerNotice.tone === 'ok'
+                ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-100'
+                : lockerNotice.tone === 'warn'
+                  ? 'bg-amber-950/60 border-amber-500/40 text-amber-100'
+                  : 'bg-rose-950/60 border-rose-500/40 text-rose-100'
+            }`}
+          >
+            <span>{lockerNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setLockerNotice(null)}
+              className="text-slate-300 hover:text-white cursor-pointer"
+              aria-label="Cerrar aviso de taquilla"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Filter Bar + Search */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 bg-[#06080D] p-1 rounded-xl border border-white/10">
+            {(
+              [
+                { id: 'todas', label: `Todas (${TOTAL_GYM_LOCKERS})` },
+                { id: 'libres', label: `Libres (${lockerStats.availableCount})` },
+                { id: 'alquiladas', label: `Alquiladas (${lockerStats.rentedCount})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setLockerBoardFilter(tab.id)}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
+                  lockerBoardFilter === tab.id
+                    ? 'bg-cyan-400 text-[#04070D]'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative flex-1 min-w-[200px] max-w-xs">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={lockerSearchQuery}
+              onChange={(e) => setLockerSearchQuery(e.target.value)}
+              aria-label="Buscar taquilla por número o nombre del socio"
+              placeholder="Buscar nº taquilla (#12) o socio..."
+              className="w-full min-h-[38px] pl-9 pr-3 rounded-xl bg-[#06080D] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+            />
+          </div>
+        </div>
+
+        {/* 1..50 Visual Numbered Grid */}
+        <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
+          {filteredLockerBoard.map((locker) => {
+            const isRented = locker.status === 'alquilada';
+            const isInspected = inspectedLockerNumber === locker.lockerNumber;
+            const padded = String(locker.lockerNumber).padStart(2, '0');
+            const shortOwner = locker.memberName
+              ? locker.memberName.split(' ')[0]
+              : 'Socio';
+            return (
+              <button
+                key={locker.lockerNumber}
+                type="button"
+                onClick={() => {
+                  setInspectedLockerNumber(locker.lockerNumber);
+                  setConfirmReleaseLockerNum(null);
+                }}
+                aria-label={`${formatLockerLabel(locker.lockerNumber)} ${
+                  isRented ? `alquilada por ${locker.memberName || 'socio'}` : 'disponible'
+                }`}
+                className={`min-h-[62px] p-1.5 rounded-xl border-2 text-left flex flex-col justify-between transition-all cursor-pointer active:scale-[0.97] ${
+                  isInspected
+                    ? isRented
+                      ? 'bg-amber-400/25 border-amber-300 ring-2 ring-amber-300/40'
+                      : 'bg-cyan-400/25 border-cyan-300 ring-2 ring-cyan-300/40'
+                    : isRented
+                      ? 'bg-amber-500/12 border-amber-400/55 hover:border-amber-300'
+                      : 'bg-[#060910] border-emerald-500/35 hover:border-emerald-400'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-mono font-black text-white">#{padded}</span>
+                  {isRented ? (
+                    <Lock className="w-3 h-3 text-amber-300 shrink-0" />
+                  ) : (
+                    <Unlock className="w-3 h-3 text-emerald-400 shrink-0" />
+                  )}
+                </div>
+                <span
+                  className={`text-[10px] font-bold truncate ${
+                    isRented ? 'text-amber-200' : 'text-emerald-300'
+                  }`}
+                >
+                  {isRented ? shortOwner : 'Libre'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Inspected Locker Detail & Quick Action Bar */}
+        {inspectedLocker && (
+          <div
+            className={`rounded-xl border-2 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+              inspectedLocker.status === 'alquilada'
+                ? 'bg-amber-950/35 border-amber-400/60'
+                : 'bg-emerald-950/30 border-emerald-400/50'
+            }`}
+          >
+            <div className="space-y-1 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-black font-mono text-white">
+                  {formatLockerLabel(inspectedLocker.lockerNumber)}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider border ${
+                    inspectedLocker.status === 'alquilada'
+                      ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                      : 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                  }`}
+                >
+                  {inspectedLocker.status === 'alquilada' ? 'Alquilada' : 'Disponible'}
+                </span>
+              </div>
+              {inspectedLocker.status === 'alquilada' ? (
+                <p className="text-slate-200">
+                  Titular:{' '}
+                  <strong className="text-white">{inspectedLocker.memberName || 'Socio'}</strong>
+                  {inspectedLocker.memberCode ? ` (${inspectedLocker.memberCode})` : ''}
+                  {inspectedLocker.billingMonthKey ? ` · Mes: ${inspectedLocker.billingMonthKey}` : ''}
+                  {' · '}
+                  <strong className="font-mono text-amber-300">
+                    {formatEur(inspectedLocker.monthlyPriceEur)}/mes
+                  </strong>
+                  {inspectedLocker.lastReceiptNumber
+                    ? ` · Ticket ${inspectedLocker.lastReceiptNumber}`
+                    : ''}
+                </p>
+              ) : (
+                <p className="text-emerald-100">
+                  Taquilla libre y lista para asignar a un socio en el TPV ({formatEur(DEFAULT_LOCKER_PRICE_EUR)}/mes editable).
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {inspectedLocker.status === 'disponible' ? (
+                <button
+                  type="button"
+                  onClick={() => selectLockerForPosSale(inspectedLocker.lockerNumber)}
+                  className="min-h-[40px] px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  Alquilar {formatLockerLabel(inspectedLocker.lockerNumber)} en TPV
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      selectLockerForPosSale(
+                        inspectedLocker.lockerNumber,
+                        inspectedLocker.memberId
+                      )
+                    }
+                    className="min-h-[38px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Renovar mes en TPV
+                  </button>
+
+                  {confirmReleaseLockerNum === inspectedLocker.lockerNumber ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={lockerActionBusy}
+                        onClick={() =>
+                          void handleReleaseLockerConfirm(inspectedLocker.lockerNumber)
+                        }
+                        className="min-h-[38px] px-3.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                      >
+                        {lockerActionBusy ? 'Liberando...' : 'Sí, liberar ahora'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReleaseLockerNum(null)}
+                        className="min-h-[38px] px-3 rounded-xl bg-white/10 text-xs text-slate-200 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReleaseLockerNum(inspectedLocker.lockerNumber)}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/60 text-rose-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                      Liberar (No renueva este mes)
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Active Rented Lockers Quick Table for Monthly Control */}
+        {rentedLockersList.length > 0 && (
+          <div className="rounded-xl bg-[#060910] border border-white/10 overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-200">
+                Listado de taquillas alquiladas actualmente ({rentedLockersList.length})
+              </span>
+              <span className="text-[11px] text-slate-400">
+                Si un cliente no la quiere este mes, pulsa Liberar para volver a venderla
+              </span>
+            </div>
+            <div className="divide-y divide-white/8 max-h-60 overflow-y-auto">
+              {rentedLockersList.map((locker) => (
+                <div
+                  key={locker.lockerNumber}
+                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-400/50 text-amber-200 font-mono font-black shrink-0">
+                      #{String(locker.lockerNumber).padStart(2, '0')}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-bold text-white truncate">
+                        {locker.memberName || 'Socio'}
+                        {locker.memberCode ? (
+                          <span className="text-slate-400 font-mono font-normal ml-1.5">
+                            ({locker.memberCode})
+                          </span>
+                        ) : null}
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Mes: {locker.billingMonthKey || '—'} ·{' '}
+                        {formatEur(locker.monthlyPriceEur)}/mes
+                        {locker.lastReceiptNumber ? ` · ${locker.lastReceiptNumber}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        selectLockerForPosSale(locker.lockerNumber, locker.memberId)
+                      }
+                      className="min-h-[30px] px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-amber-200 text-[11px] font-bold cursor-pointer"
+                    >
+                      Renovar
+                    </button>
+                    {confirmReleaseLockerNum === locker.lockerNumber ? (
+                      <button
+                        type="button"
+                        disabled={lockerActionBusy}
+                        onClick={() => void handleReleaseLockerConfirm(locker.lockerNumber)}
+                        className="min-h-[30px] px-2.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-black cursor-pointer"
+                      >
+                        Confirmar liberar
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReleaseLockerNum(locker.lockerNumber)}
+                        className="min-h-[30px] px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/50 text-rose-200 text-[11px] font-bold cursor-pointer"
+                      >
+                        Liberar
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* ROW 3: GRÁFICAS DE VENTAS POR SEPARADO (METÁLICO, TARJETA) Y TOTAL Z */}
       <section

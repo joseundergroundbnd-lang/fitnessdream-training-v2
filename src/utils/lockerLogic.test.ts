@@ -1,0 +1,97 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_LOCKER_PRICE_EUR,
+  TOTAL_GYM_LOCKERS,
+  buildFullLockerBoard,
+  canRentLocker,
+  formatLockerId,
+  formatLockerLabel,
+  getLockerAvailabilityStats,
+  normalizeMemberEmailKey,
+} from './lockerLogic';
+import type { GymLocker } from '../types/gym';
+
+test('buildFullLockerBoard always generates 50 numbered lockers and computes availability stats accurately', () => {
+  const stored: GymLocker[] = [
+    {
+      lockerId: 'taquilla_01',
+      lockerNumber: 1,
+      status: 'alquilada',
+      memberId: 'uid_jose',
+      memberCode: 'FD-0001',
+      memberName: 'José Martínez Cervera',
+      monthlyPriceEur: 10,
+      billingMonthKey: '2026-12',
+    },
+    {
+      lockerId: 'taquilla_05',
+      lockerNumber: 5,
+      status: 'alquilada',
+      memberId: 'uid_ana',
+      memberCode: 'FD-0002',
+      memberName: 'Ana Pérez',
+      monthlyPriceEur: 10,
+      billingMonthKey: '2026-12',
+    },
+  ];
+
+  const board = buildFullLockerBoard(stored);
+  assert.equal(board.length, TOTAL_GYM_LOCKERS);
+  assert.equal(board[0].lockerId, formatLockerId(1));
+  assert.equal(board[49].lockerId, 'taquilla_50');
+  assert.equal(formatLockerLabel(7), 'Taquilla #07');
+
+  const stats = getLockerAvailabilityStats(board);
+  assert.equal(stats.total, 50);
+  assert.equal(stats.rentedCount, 2);
+  assert.equal(stats.availableCount, 48);
+  assert.equal(stats.isSoldOut, false);
+  assert.equal(stats.firstAvailableNumber, 2);
+  assert.equal(board[1].monthlyPriceEur, DEFAULT_LOCKER_PRICE_EUR);
+});
+
+test('canRentLocker automatically blocks new sales at 50/50 and allows re-selling once a locker is released', () => {
+  const allFiftyRented: GymLocker[] = Array.from({ length: 50 }, (_, idx) => ({
+    lockerId: formatLockerId(idx + 1),
+    lockerNumber: idx + 1,
+    status: 'alquilada',
+    memberId: `member_${idx + 1}`,
+    memberName: `Socio ${idx + 1}`,
+    monthlyPriceEur: 10,
+  }));
+
+  const statsFull = getLockerAvailabilityStats(allFiftyRented);
+  assert.equal(statsFull.isSoldOut, true);
+  assert.equal(statsFull.availableCount, 0);
+  assert.equal(statsFull.firstAvailableNumber, null);
+
+  // Blocked for new client when 50/50 full
+  assert.equal(canRentLocker(allFiftyRented, 12).ok, false);
+  // Out of bounds blocked
+  assert.equal(canRentLocker(allFiftyRented, 51).ok, false);
+  // Same member can renew their own locker #12
+  assert.equal(
+    canRentLocker(allFiftyRented, 12, { allowRenewalForMemberId: 'member_12' }).ok,
+    true
+  );
+
+  // Release locker #12 (client does not renew this month) -> becomes available to sell again!
+  const afterRelease = allFiftyRented.map((l) =>
+    l.lockerNumber === 12
+      ? { ...l, status: 'disponible' as const, memberId: undefined, memberName: undefined }
+      : l
+  );
+  const statsAfter = getLockerAvailabilityStats(afterRelease);
+  assert.equal(statsAfter.isSoldOut, false);
+  assert.equal(statsAfter.availableCount, 1);
+  assert.equal(statsAfter.firstAvailableNumber, 12);
+  assert.equal(canRentLocker(afterRelease, 12).ok, true);
+});
+
+test('normalizeMemberEmailKey matches Firestore lower().replace([^a-z0-9], _) exactly', () => {
+  assert.equal(
+    normalizeMemberEmailKey('  Carlos.Fit+Benidorm@Gmail.COM '),
+    'carlos_fit_benidorm_gmail_com'
+  );
+});

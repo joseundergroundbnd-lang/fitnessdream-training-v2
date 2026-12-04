@@ -53,6 +53,7 @@ import {
   addAuthorizedStaffEmail,
   cancelLiveClassBooking,
   checkIsLiveAdmin,
+  claimReceptionMemberWithGoogle,
   createWalkInPilotMember,
   deleteLiveClubAnnouncement,
   deleteLiveMember,
@@ -64,13 +65,17 @@ import {
   fetchLiveMemberPrivateContact,
   fetchLiveMessagesFromServer,
   logLiveWorkoutSession,
+  lookupReceptionMemberByGoogleEmail,
   markLiveClosureEmailSent,
   markLiveMemberInvoiceEmailSent,
   publishClubAnnouncement,
   publishLiveRoutine,
+  reconcileClaimedReceptionMember,
   recordLiveAccountingTransaction,
   recordLiveStaffClockEvent,
+  releaseGymLockerInCloud,
   removeAuthorizedStaffEmail,
+  rentGymLockerInCloud,
   replyToLiveMemberSuggestion,
   saveClubOperationsConfig,
   saveLiveDailyCashClosure,
@@ -84,6 +89,7 @@ import {
   subscribeClubAnnouncements,
   subscribeClubOperationsConfig,
   subscribeDailyCashClosures,
+  subscribeGymLockers,
   subscribeLiveAccessLogs,
   subscribeLiveClassBookings,
   subscribeLiveMemberInvoices,
@@ -186,9 +192,11 @@ import type {
   GuestPass,
   GymBroMessage,
   GymClassSession,
+  GymLocker,
   HabitItem,
   LoyaltyReward,
   MainTab,
+  MemberEmailLink,
   MemberInvoice,
   MemberProfile,
   MembershipTier,
@@ -206,6 +214,7 @@ import type {
   StrengthLiftAttempt,
   TeljuMachine,
 } from './types/gym';
+import { formatLockerId } from './utils/lockerLogic';
 import {
   transitionFriendshipStatus,
   transitionPeerChallengeStatus,
@@ -577,6 +586,19 @@ export default function App() {
   const [liveMemberOwnPayments, setLiveMemberOwnPayments] = useState<AccountingTransaction[]>([]);
   const [liveDailyCashClosures, setLiveDailyCashClosures] = useState<DailyCashClosure[]>([]);
   const [liveMemberInvoices, setLiveMemberInvoices] = useState<MemberInvoice[]>([]);
+  const [liveGymLockers, setLiveGymLockers] = useState<GymLocker[]>([]);
+  const [localGymLockers, setLocalGymLockers] = useState<GymLocker[]>(() => {
+    try {
+      const raw = localStorage.getItem('fd_local_lockers_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as GymLocker[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [receptionEmailLink, setReceptionEmailLink] = useState<MemberEmailLink | null>(null);
+  const [checkingReceptionLink, setCheckingReceptionLink] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<{
     tone: 'success' | 'warning' | 'info';
@@ -604,6 +626,7 @@ export default function App() {
   const seenLiveMemberIdsRef = useRef<Set<string>>(new Set());
   const membersHydratedRef = useRef<boolean>(false);
   const autoCreatedSelfUidRef = useRef<string | null>(null);
+  const reconciledPilotIdsRef = useRef<Set<string>>(new Set());
   const syncingWalkInIdsRef = useRef<Set<string>>(new Set());
   const syncingTxIdsRef = useRef<Set<string>>(new Set());
   const syncingClosureIdsRef = useRef<Set<string>>(new Set());
@@ -702,6 +725,22 @@ export default function App() {
       if (!redirectUser) return;
       try {
         const currentProfile = profileRef.current;
+        // If not registered yet, check Reception Gmail pre-registration BEFORE creating a generic doc
+        if (!currentProfile.isRegistered && redirectUser.email) {
+          setCheckingReceptionLink(true);
+          const foundLink = await lookupReceptionMemberByGoogleEmail(redirectUser.email).catch(
+            () => null
+          );
+          setCheckingReceptionLink(false);
+          if (foundLink) {
+            setReceptionEmailLink(foundLink);
+            setAuthNotice({
+              tone: 'success',
+              message: `¡Ficha de recepción encontrada para ${foundLink.name} (${foundLink.memberCode})! Tus datos están rellenados: solo añade tu foto de perfil y entra.`,
+            });
+            return;
+          }
+        }
         const resolvedName = resolveGoogleSyncMemberName({
           profileName: currentProfile.name,
           isRegistered: currentProfile.isRegistered,
@@ -722,12 +761,20 @@ export default function App() {
             ...prev.profile,
             memberId: synced.id,
             name: synced.name,
+            alias: synced.alias || prev.profile.alias,
             email: redirectUser.email || prev.profile.email,
+            phone: synced.phone || prev.profile.phone,
             avatarUrl: synced.avatarUrl || prev.profile.avatarUrl,
             founderNumber: synced.memberCode,
+            memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
             feeStatus: synced.feeStatus,
             tier: synced.tier,
             monthlyFee: synced.monthlyFee,
+            billingDay: synced.billingDay ?? prev.profile.billingDay,
+            registeredByReception:
+              synced.registeredByReception ?? prev.profile.registeredByReception,
+            receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
+            linkedEmailKey: synced.linkedEmailKey ?? prev.profile.linkedEmailKey,
           },
         }));
       } catch (err) {
@@ -755,6 +802,9 @@ export default function App() {
         setLiveAccountingTransactions([]);
         setLiveMemberOwnPayments([]);
         setLiveDailyCashClosures([]);
+        setLiveGymLockers([]);
+        setReceptionEmailLink(null);
+        setCheckingReceptionLink(false);
         return;
       }
       setAuthError(null);
@@ -774,13 +824,53 @@ export default function App() {
 
     const unsubs: Array<() => void> = [];
 
-    // 1. Sync current member's live fee status & memberCode (and auto-heal if /members/{uid} does not exist yet)
+    // 1. Sync current member's live fee status & memberCode (and check Gmail Reception pre-registration first)
+    let emailLinkEffectActive = true;
+    if (authUser.email && !profileRef.current.isRegistered) {
+      setCheckingReceptionLink(true);
+      void lookupReceptionMemberByGoogleEmail(authUser.email)
+        .then((foundLink) => {
+          if (!emailLinkEffectActive) return;
+          setReceptionEmailLink(foundLink);
+        })
+        .catch(() => {
+          // Optional lookup
+        })
+        .finally(() => {
+          if (emailLinkEffectActive) setCheckingReceptionLink(false);
+        });
+    }
+    unsubs.push(() => {
+      emailLinkEffectActive = false;
+    });
+
     unsubs.push(
       subscribeLiveMemberSelf(authUser.uid, (selfDoc) => {
         if (!selfDoc) {
           if (autoCreatedSelfUidRef.current === authUser.uid) return;
-          autoCreatedSelfUidRef.current = authUser.uid;
           const currentProfile = profileRef.current;
+          // If the member is still on the registration screen, check for a Reception Gmail link first
+          // so they see all Reception fields locked and can add their profile photo cleanly!
+          if (!currentProfile.isRegistered && workspaceModeRef.current === 'socio') {
+            if (authUser.email) {
+              setCheckingReceptionLink(true);
+              void lookupReceptionMemberByGoogleEmail(authUser.email)
+                .then((foundLink) => {
+                  if (!emailLinkEffectActive) return;
+                  if (foundLink) {
+                    setReceptionEmailLink(foundLink);
+                  }
+                })
+                .catch(() => {
+                  // ignore
+                })
+                .finally(() => {
+                  if (emailLinkEffectActive) setCheckingReceptionLink(false);
+                });
+            }
+            return;
+          }
+          autoCreatedSelfUidRef.current = authUser.uid;
           const resolvedName = resolveGoogleSyncMemberName({
             profileName: currentProfile.name,
             isRegistered: currentProfile.isRegistered,
@@ -803,12 +893,21 @@ export default function App() {
                   ...prev.profile,
                   memberId: created.id,
                   name: created.name,
+                  alias: created.alias || prev.profile.alias,
                   email: authUser.email || prev.profile.email,
+                  phone: created.phone || prev.profile.phone,
                   avatarUrl: created.avatarUrl || prev.profile.avatarUrl,
                   founderNumber: created.memberCode,
+                  memberNumber: created.memberNumber ?? prev.profile.memberNumber,
                   feeStatus: created.feeStatus,
                   tier: created.tier,
                   monthlyFee: created.monthlyFee,
+                  billingDay: created.billingDay ?? prev.profile.billingDay,
+                  registeredByReception:
+                    created.registeredByReception ?? prev.profile.registeredByReception,
+                  receptionSourceId:
+                    created.receptionSourceId ?? prev.profile.receptionSourceId,
+                  linkedEmailKey: created.linkedEmailKey ?? prev.profile.linkedEmailKey,
                 },
               }));
             })
@@ -823,10 +922,13 @@ export default function App() {
           return;
         }
         setLiveMemberSelfReadyId(selfDoc.id);
+        setReceptionEmailLink(null);
         setState((prev) => ({
           ...prev,
           profile: {
             ...prev.profile,
+            isRegistered:
+              prev.profile.isRegistered || Boolean(selfDoc.registeredByReception),
             memberId: selfDoc.id,
             name: selfDoc.name || prev.profile.name,
             alias: selfDoc.alias || prev.profile.alias,
@@ -847,6 +949,10 @@ export default function App() {
                 : prev.profile.activityPacks,
             founderNumber: selfDoc.memberCode,
             streakDays: Math.max(prev.profile.streakDays, selfDoc.streakDays),
+            registeredByReception:
+              selfDoc.registeredByReception ?? prev.profile.registeredByReception,
+            receptionSourceId: selfDoc.receptionSourceId ?? prev.profile.receptionSourceId,
+            linkedEmailKey: selfDoc.linkedEmailKey ?? prev.profile.linkedEmailKey,
           },
         }));
         void fetchLiveMemberPrivateContact(authUser.uid)
@@ -869,6 +975,8 @@ export default function App() {
 
     // 1b. Live payment history for the signed-in member (own receipts only via Firestore rules)
     unsubs.push(subscribeMemberOwnPayments(authUser.uid, setLiveMemberOwnPayments));
+    // 1c. Live gym lockers (1-50): full board for admin, own rented lockers for signed-in member
+    unsubs.push(subscribeGymLockers(isLiveAdmin, authUser.uid, setLiveGymLockers));
 
     // Restore persisted seen IDs per user so messages & routines sent while the mobile app
     // was closed STILL notify immediately when the user reopens the app!
@@ -1017,6 +1125,18 @@ export default function App() {
         subscribeAllLiveMembers(
           (members) => {
             setLiveMembers(members);
+            // Automatically clean up superseded pilot_* placeholders once the member claimed via Google Gmail
+            members.forEach((m) => {
+              if (
+                m.receptionSourceId &&
+                m.receptionSourceId.startsWith('pilot_') &&
+                m.receptionSourceId !== m.id &&
+                !reconciledPilotIdsRef.current.has(m.receptionSourceId)
+              ) {
+                reconciledPilotIdsRef.current.add(m.receptionSourceId);
+                void reconcileClaimedReceptionMember(m.receptionSourceId, m.id);
+              }
+            });
             if (!membersHydratedRef.current) {
               members.forEach((m) => seenLiveMemberIdsRef.current.add(m.id));
               membersHydratedRef.current = true;
@@ -1655,34 +1775,62 @@ export default function App() {
       setAuthUser(user);
       const adminFlag = await checkIsLiveAdmin(user);
       setIsLiveAdmin(adminFlag);
-      const resolvedName = resolveGoogleSyncMemberName({
-        profileName: state.profile.name,
-        isRegistered: state.profile.isRegistered,
-        googleDisplayName: user.displayName,
-        googleEmail: user.email,
-      });
-      const synced = await upsertSignedInMemberProfile(user, {
-        name: resolvedName,
-        email: user.email || state.profile.email,
-        phone: state.profile.phone,
-        goal: state.profile.goal,
-        tier: state.profile.tier,
-        avatarUrl: state.profile.avatarUrl || user.photoURL || undefined,
-      });
-      setLiveMemberSelfReadyId(synced.id);
-      setState((prev) => ({
-        ...prev,
-        profile: {
-          ...prev.profile,
-          memberId: synced.id,
-          name: synced.name,
-          email: user.email || prev.profile.email,
-          founderNumber: synced.memberCode,
-          feeStatus: synced.feeStatus,
-          tier: synced.tier,
-          monthlyFee: synced.monthlyFee,
-        },
-      }));
+
+      // Check Gmail pre-registration from Reception BEFORE creating a generic self-profile
+      if (!adminFlag && !state.profile.isRegistered && user.email) {
+        setCheckingReceptionLink(true);
+        const foundLink = await lookupReceptionMemberByGoogleEmail(user.email).catch(
+          () => null
+        );
+        setCheckingReceptionLink(false);
+        if (foundLink) {
+          setReceptionEmailLink(foundLink);
+          setAuthNotice({
+            tone: 'success',
+            message: `¡Ficha de recepción encontrada para ${foundLink.name} (${foundLink.memberCode})! Todos tus datos se han rellenado solos: solo añade tu foto y pulsa entrar.`,
+          });
+          return;
+        }
+      }
+
+      if (adminFlag || state.profile.isRegistered) {
+        const resolvedName = resolveGoogleSyncMemberName({
+          profileName: state.profile.name,
+          isRegistered: state.profile.isRegistered,
+          googleDisplayName: user.displayName,
+          googleEmail: user.email,
+        });
+        const synced = await upsertSignedInMemberProfile(user, {
+          name: resolvedName,
+          email: user.email || state.profile.email,
+          phone: state.profile.phone,
+          goal: state.profile.goal,
+          tier: state.profile.tier,
+          avatarUrl: state.profile.avatarUrl || user.photoURL || undefined,
+        });
+        setLiveMemberSelfReadyId(synced.id);
+        setState((prev) => ({
+          ...prev,
+          profile: {
+            ...prev.profile,
+            memberId: synced.id,
+            name: synced.name,
+            alias: synced.alias || prev.profile.alias,
+            email: user.email || prev.profile.email,
+            phone: synced.phone || prev.profile.phone,
+            founderNumber: synced.memberCode,
+            memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
+            feeStatus: synced.feeStatus,
+            tier: synced.tier,
+            monthlyFee: synced.monthlyFee,
+            billingDay: synced.billingDay ?? prev.profile.billingDay,
+            registeredByReception:
+              synced.registeredByReception ?? prev.profile.registeredByReception,
+            receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
+            linkedEmailKey: synced.linkedEmailKey ?? prev.profile.linkedEmailKey,
+          },
+        }));
+      }
       if (adminFlag) {
         setAuthNotice({
           tone: 'success',
@@ -1690,8 +1838,8 @@ export default function App() {
         });
       } else {
         setAuthNotice({
-          tone: 'warning',
-          message: `Conectado con Google como ${user.email} (cuenta de socio). Para ver la base de datos completa de coaches/dirección, inicia sesión con ${OFFICIAL_GYM_EMAIL} o ${BOOTSTRAPPED_OWNER_EMAIL}.`,
+          tone: 'info',
+          message: `Conectado con Google como ${user.email}. Completa tu ficha para sincronizar tu perfil de socio.`,
         });
       }
     } catch (err) {
@@ -3088,29 +3236,59 @@ export default function App() {
     memberNumberInput?: string;
     goal: string;
     avatarUrl: string;
+    receptionEmailLink?: MemberEmailLink | null;
   }) => {
-    const cleanAlias = getDisplayAlias(data.alias, data.name);
-    const assignedTier = state.profile.tier || 'Socio Club';
+    const matchedLink = data.receptionEmailLink ?? receptionEmailLink;
+    const cleanAlias = matchedLink
+      ? getDisplayAlias(matchedLink.alias || data.alias, matchedLink.name)
+      : getDisplayAlias(data.alias, data.name);
+    const assignedTier = matchedLink?.tier || state.profile.tier || 'Socio Club';
     const rawNum = data.memberNumberInput?.trim() || '';
-    const explicitNum = rawNum ? extractNumberFromMemberCode(rawNum) ?? undefined : undefined;
-    const explicitCode = explicitNum
-      ? formatSequentialMemberCode(explicitNum)
+    const explicitNum = matchedLink?.memberNumber
+      ? matchedLink.memberNumber
       : rawNum
-        ? sanitizeMemberCode(rawNum)
+        ? extractNumberFromMemberCode(rawNum) ?? undefined
         : undefined;
+    const explicitCode = matchedLink?.memberCode
+      ? matchedLink.memberCode
+      : explicitNum
+        ? formatSequentialMemberCode(explicitNum)
+        : rawNum
+          ? sanitizeMemberCode(rawNum)
+          : undefined;
+    const finalName = matchedLink?.name || data.name;
+    const finalEmail = matchedLink?.email || data.email;
+    const finalPhone = matchedLink?.phone || data.phone;
+    const finalGoal = matchedLink?.goal || data.goal;
 
     setState((prev) => {
       const nextProfile: MemberProfile = {
         ...prev.profile,
         isRegistered: true,
-        name: data.name,
+        name: finalName,
         alias: cleanAlias,
-        email: data.email,
-        phone: data.phone,
-        goal: data.goal,
+        email: finalEmail,
+        phone: finalPhone,
+        goal: finalGoal,
         avatarUrl: data.avatarUrl,
         ...(explicitNum ? { memberNumber: explicitNum } : {}),
         ...(explicitCode ? { founderNumber: explicitCode } : {}),
+        ...(matchedLink
+          ? {
+              tier: matchedLink.tier,
+              feeStatus: matchedLink.feeStatus,
+              monthlyFee: matchedLink.monthlyFee,
+              billingDay: matchedLink.billingDay ?? prev.profile.billingDay,
+              activityPacks:
+                Array.isArray(matchedLink.activityPacks) &&
+                matchedLink.activityPacks.length > 0
+                  ? matchedLink.activityPacks
+                  : prev.profile.activityPacks,
+              registeredByReception: true,
+              receptionSourceId: matchedLink.memberId,
+              linkedEmailKey: matchedLink.emailKey,
+            }
+          : {}),
       };
       return {
         ...prev,
@@ -3119,7 +3297,7 @@ export default function App() {
           entry.isCurrentUser
             ? {
                 ...entry,
-                memberName: data.name,
+                memberName: finalName,
                 memberAlias: cleanAlias,
                 avatarUrl: data.avatarUrl,
               }
@@ -3129,7 +3307,7 @@ export default function App() {
           entry.isCurrentUser
             ? {
                 ...entry,
-                memberName: data.name,
+                memberName: finalName,
                 memberAlias: cleanAlias,
                 avatarUrl: data.avatarUrl,
               }
@@ -3153,29 +3331,46 @@ export default function App() {
 
     if (authUser) {
       try {
-        const synced = await upsertSignedInMemberProfile(authUser, {
-          name: data.name,
-          alias: cleanAlias,
-          email: data.email,
-          phone: data.phone,
-          goal: data.goal,
-          tier: assignedTier,
-          avatarUrl: data.avatarUrl || authUser.photoURL || undefined,
-          memberNumber: explicitNum,
-          memberCode: explicitCode,
-        });
+        const synced = matchedLink
+          ? await claimReceptionMemberWithGoogle(
+              authUser,
+              matchedLink,
+              data.avatarUrl || authUser.photoURL || undefined
+            )
+          : await upsertSignedInMemberProfile(authUser, {
+              name: finalName,
+              alias: cleanAlias,
+              email: finalEmail,
+              phone: finalPhone,
+              goal: finalGoal,
+              tier: assignedTier,
+              avatarUrl: data.avatarUrl || authUser.photoURL || undefined,
+              memberNumber: explicitNum,
+              memberCode: explicitCode,
+            });
+        setReceptionEmailLink(null);
         setLiveMemberSelfReadyId(synced.id);
         setState((prev) => ({
           ...prev,
           profile: {
             ...prev.profile,
             memberId: synced.id,
+            name: synced.name,
+            alias: synced.alias || cleanAlias,
+            email: synced.email || finalEmail,
+            phone: synced.phone || finalPhone,
+            goal: synced.goal,
+            avatarUrl: synced.avatarUrl || data.avatarUrl,
             memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
             founderNumber: synced.memberCode,
             feeStatus: synced.feeStatus,
             tier: synced.tier,
             monthlyFee: synced.monthlyFee,
             billingDay: synced.billingDay ?? prev.profile.billingDay,
+            registeredByReception:
+              synced.registeredByReception ?? prev.profile.registeredByReception,
+            receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
+            linkedEmailKey: synced.linkedEmailKey ?? prev.profile.linkedEmailKey,
           },
         }));
         if (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email))) {
@@ -3184,8 +3379,10 @@ export default function App() {
           void dispatchBackgroundPush({
             user: authUser,
             targetType: 'staff',
-            title: `Nuevo socio registrado · ${synced.name}`,
-            body: `${synced.name} (@${cleanAlias} · ${synced.memberCode}) se acaba de registrar en FitnessDreams.`,
+            title: matchedLink
+              ? `Socio de recepción activó su App · ${synced.name}`
+              : `Nuevo socio registrado · ${synced.name}`,
+            body: `${synced.name} (@${cleanAlias} · ${synced.memberCode}) ya está activo en la App de Socio.`,
             url: '/?mode=direccion',
             icon: '/icon-direccion-192.png',
             tag: `fd-member-${synced.id}`,
@@ -3210,15 +3407,26 @@ export default function App() {
     goal: string;
     avatarUrl: string;
   }): Promise<{ savedToCloud: boolean; memberCode?: string; error?: string }> => {
-    const cleanAlias = getDisplayAlias(updates.alias, updates.name);
-    const cleanEmail = updates.email.trim() || state.profile.email || authUser?.email || '';
+    const isReceptionLocked = Boolean(state.profile.registeredByReception);
+    const cleanAlias = isReceptionLocked
+      ? state.profile.alias
+      : getDisplayAlias(updates.alias, updates.name);
+    const cleanEmail = isReceptionLocked
+      ? state.profile.email
+      : updates.email.trim() || state.profile.email || authUser?.email || '';
     const rawNum = updates.memberNumberInput?.trim() || '';
-    const explicitNum = rawNum ? extractNumberFromMemberCode(rawNum) ?? undefined : undefined;
-    const explicitCode = explicitNum
-      ? formatSequentialMemberCode(explicitNum)
+    const explicitNum = isReceptionLocked
+      ? state.profile.memberNumber
       : rawNum
-        ? sanitizeMemberCode(rawNum)
+        ? extractNumberFromMemberCode(rawNum) ?? undefined
         : undefined;
+    const explicitCode = isReceptionLocked
+      ? state.profile.founderNumber
+      : explicitNum
+        ? formatSequentialMemberCode(explicitNum)
+        : rawNum
+          ? sanitizeMemberCode(rawNum)
+          : undefined;
     const nextFounderNumber = explicitCode || state.profile.founderNumber;
 
     setState((prev) => ({
@@ -3226,20 +3434,24 @@ export default function App() {
       profile: {
         ...prev.profile,
         isRegistered: true,
-        name: updates.name,
-        alias: cleanAlias,
-        email: cleanEmail,
-        phone: updates.phone,
-        goal: updates.goal,
-        avatarUrl: updates.avatarUrl,
-        ...(explicitNum ? { memberNumber: explicitNum } : {}),
-        founderNumber: nextFounderNumber,
+        ...(isReceptionLocked
+          ? { avatarUrl: updates.avatarUrl }
+          : {
+              name: updates.name,
+              alias: cleanAlias,
+              email: cleanEmail,
+              phone: updates.phone,
+              goal: updates.goal,
+              avatarUrl: updates.avatarUrl,
+              ...(explicitNum ? { memberNumber: explicitNum } : {}),
+              founderNumber: nextFounderNumber,
+            }),
       },
       leaderboard: prev.leaderboard.map((entry) =>
         entry.isCurrentUser
           ? {
               ...entry,
-              memberName: updates.name,
+              memberName: isReceptionLocked ? prev.profile.name : updates.name,
               memberAlias: cleanAlias,
               avatarUrl: updates.avatarUrl,
             }
@@ -3249,7 +3461,7 @@ export default function App() {
         entry.isCurrentUser
           ? {
               ...entry,
-              memberName: updates.name,
+              memberName: isReceptionLocked ? prev.profile.name : updates.name,
               memberAlias: cleanAlias,
               avatarUrl: updates.avatarUrl,
             }
@@ -3267,11 +3479,11 @@ export default function App() {
 
     try {
       const synced = await upsertSignedInMemberProfile(authUser, {
-        name: updates.name,
+        name: isReceptionLocked ? state.profile.name : updates.name,
         alias: cleanAlias,
         email: cleanEmail,
-        phone: updates.phone,
-        goal: updates.goal,
+        phone: isReceptionLocked ? state.profile.phone : updates.phone,
+        goal: isReceptionLocked ? state.profile.goal : updates.goal,
         tier: state.profile.tier,
         avatarUrl: updates.avatarUrl || authUser.photoURL || undefined,
         memberNumber: explicitNum,
@@ -3286,7 +3498,7 @@ export default function App() {
           name: synced.name,
           alias: synced.alias || cleanAlias,
           email: synced.email || cleanEmail,
-          phone: synced.phone || updates.phone,
+          phone: synced.phone || (isReceptionLocked ? prev.profile.phone : updates.phone),
           goal: synced.goal,
           avatarUrl: synced.avatarUrl || updates.avatarUrl,
           memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
@@ -3295,6 +3507,8 @@ export default function App() {
           tier: synced.tier,
           monthlyFee: synced.monthlyFee,
           billingDay: synced.billingDay ?? prev.profile.billingDay,
+          registeredByReception:
+            synced.registeredByReception ?? prev.profile.registeredByReception,
         },
       }));
       setLiveMembers((prev) =>
@@ -3313,6 +3527,106 @@ export default function App() {
             : 'No se pudo guardar en la nube. Revisa tu conexión e inténtalo de nuevo.',
       };
     }
+  };
+
+  // Persist offline gym locker fallback when cloud is not connected
+  useEffect(() => {
+    try {
+      localStorage.setItem('fd_local_lockers_v1', JSON.stringify(localGymLockers));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [localGymLockers]);
+
+  const effectiveGymLockers = useMemo<GymLocker[]>(() => {
+    const map = new Map<number, GymLocker>();
+    localGymLockers.forEach((l) => map.set(l.lockerNumber, l));
+    liveGymLockers.forEach((l) => map.set(l.lockerNumber, l));
+    return Array.from(map.values()).sort((a, b) => a.lockerNumber - b.lockerNumber);
+  }, [localGymLockers, liveGymLockers]);
+
+  const memberOwnRentedLockers = useMemo<GymLocker[]>(() => {
+    const uid = authUser?.uid || state.profile.memberId;
+    return effectiveGymLockers.filter(
+      (l) => l.status === 'alquilada' && Boolean(uid) && l.memberId === uid
+    );
+  }, [effectiveGymLockers, authUser?.uid, state.profile.memberId]);
+
+  const handleRentGymLocker = async (params: {
+    lockerNumber: number;
+    memberId?: string;
+    memberCode?: string;
+    memberName: string;
+    monthlyPriceEur: number;
+    billingMonthKey: string;
+    rentedSinceIso: string;
+    lastReceiptNumber?: string;
+    notes?: string;
+  }): Promise<{ savedToCloud: boolean; locker: GymLocker }> => {
+    const optimistic: GymLocker = {
+      lockerId: formatLockerId(params.lockerNumber),
+      lockerNumber: params.lockerNumber,
+      status: 'alquilada',
+      memberId: params.memberId,
+      memberCode: params.memberCode,
+      memberName: params.memberName,
+      monthlyPriceEur: params.monthlyPriceEur,
+      billingMonthKey: params.billingMonthKey,
+      rentedSinceIso: params.rentedSinceIso,
+      lastReceiptNumber: params.lastReceiptNumber,
+      notes: params.notes,
+      updatedAtLabel: new Date().toLocaleTimeString('es-ES', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    };
+    setLocalGymLockers((prev) => [
+      ...prev.filter((l) => l.lockerNumber !== params.lockerNumber),
+      optimistic,
+    ]);
+    if (authUser && isLiveAdmin) {
+      const saved = await rentGymLockerInCloud({
+        ...params,
+        updatedByUid: authUser.uid,
+      });
+      setLiveGymLockers((prev) => [
+        ...prev.filter((l) => l.lockerNumber !== saved.lockerNumber),
+        saved,
+      ]);
+      return { savedToCloud: true, locker: saved };
+    }
+    return { savedToCloud: false, locker: optimistic };
+  };
+
+  const handleReleaseGymLocker = async (
+    lockerNumber: number
+  ): Promise<{ savedToCloud: boolean; locker: GymLocker }> => {
+    const releasedLocal: GymLocker = {
+      lockerId: formatLockerId(lockerNumber),
+      lockerNumber,
+      status: 'disponible',
+      monthlyPriceEur: 10,
+      updatedAtLabel: new Date().toLocaleTimeString('es-ES', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    };
+    setLocalGymLockers((prev) => [
+      ...prev.filter((l) => l.lockerNumber !== lockerNumber),
+      releasedLocal,
+    ]);
+    if (authUser && isLiveAdmin) {
+      const saved = await releaseGymLockerInCloud({
+        lockerNumber,
+        updatedByUid: authUser.uid,
+      });
+      setLiveGymLockers((prev) => [
+        ...prev.filter((l) => l.lockerNumber !== saved.lockerNumber),
+        saved,
+      ]);
+      return { savedToCloud: true, locker: saved };
+    }
+    return { savedToCloud: false, locker: releasedLocal };
   };
 
   const handleRedeemLoyaltyReward = (
@@ -4583,6 +4897,8 @@ export default function App() {
         <RegistrationView
           initialProfile={state.profile}
           authUser={authUser}
+          receptionEmailLink={receptionEmailLink}
+          checkingReceptionLink={checkingReceptionLink}
           onSignInGoogle={handleSignInGoogle}
           onSignOutGoogle={handleSignOutGoogle}
           onCompleteRegistration={handleCompleteRegistration}
@@ -5201,6 +5517,9 @@ export default function App() {
             onSaveMemberInvoice={handleSaveMemberInvoice}
             onMarkMemberInvoiceEmailSent={handleMarkMemberInvoiceEmailSent}
             onOpenMorningCashRegister={handleOpenMorningCashRegister}
+            gymLockers={effectiveGymLockers}
+            onRentGymLocker={handleRentGymLocker}
+            onReleaseGymLocker={handleReleaseGymLocker}
             onOpenGestionVideoTutorial={() =>
               setAppTutorialModal({ appKey: 'gestion', tab: 'video' })
             }
@@ -5384,6 +5703,7 @@ export default function App() {
         onSignOutGoogle={handleSignOutGoogle}
         paymentHistory={memberPaymentHistory}
         invoices={memberOwnInvoices}
+        rentedLockers={memberOwnRentedLockers}
         onSaveProfile={handleSaveProfileFromModal}
         onRedeemReward={handleRedeemLoyaltyReward}
         onOpenQrPass={() => {
