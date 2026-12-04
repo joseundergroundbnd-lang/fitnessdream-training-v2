@@ -1512,3 +1512,53 @@ export function computeMemberAdvanceCoverage(
   };
 }
 
+export interface PosCartTotalsInput {
+  hasPlan: boolean;
+  planAmountEur: number;
+  includeLocker: boolean;
+  lockerAmountEur: number;
+  bonosSubtotalEur: number;
+  includeFitCafe: boolean;
+  fitCafeAmountEur: number;
+  discountPct: number;
+}
+
+export interface PosCartTotalsResult {
+  planEur: number;
+  lockerEur: number;
+  bonosEur: number;
+  fitCafeEur: number;
+  grossTotalEur: number;
+  discountPct: number;
+  discountAmountEur: number;
+  finalTotalEur: number;
+}
+
+/**
+ * Pure additive TPV cart sum: always adds Cuota/Plan + Taquilla + Bonos Toro + Fit Café/Tienda,
+ * then applies the optional percentage discount cleanly rounded to euro cents.
+ */
+export function calculatePosCartTotals(input: PosCartTotalsInput): PosCartTotalsResult {
+  const safePositive = (v: number) => (Number.isFinite(v) && v > 0 ? roundEur(v) : 0);
+  const planEur = input.hasPlan ? safePositive(input.planAmountEur) : 0;
+  const lockerEur = input.includeLocker ? safePositive(input.lockerAmountEur) : 0;
+  const bonosEur = safePositive(input.bonosSubtotalEur);
+  const fitCafeEur = input.includeFitCafe ? safePositive(input.fitCafeAmountEur) : 0;
+  const grossTotalEur = roundEur(planEur + lockerEur + bonosEur + fitCafeEur);
+  const discountPct = Number.isFinite(input.discountPct)
+    ? Math.max(0, Math.min(100, input.discountPct))
+    : 0;
+  const discountAmountEur = roundEur(grossTotalEur * (discountPct / 100));
+  const finalTotalEur = roundEur(Math.max(0, grossTotalEur - discountAmountEur));
+  return {
+    planEur,
+    lockerEur,
+    bonosEur,
+    fitCafeEur,
+    grossTotalEur,
+    discountPct,
+    discountAmountEur,
+    finalTotalEur,
+  };
+}
+

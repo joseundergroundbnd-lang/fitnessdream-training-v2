@@ -72,6 +72,7 @@ import {
   buildNextReceiptNumber,
   buildZClosureNumber,
   calculateMembershipQuote,
+  calculatePosCartTotals,
   computeDailyCashSummary,
   computeDrawerTotalFromDenominations,
   computeMemberAdvanceCoverage,
@@ -305,6 +306,13 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   );
   const [posConcept, setPosConcept] = useState<string>('Cuota Mensual');
   const [posCategory, setPosCategory] = useState<AccountingSaleCategory>('mensualidad');
+  const [posHasPlan, setPosHasPlan] = useState<boolean>(true);
+  const [posIncludeLocker, setPosIncludeLocker] = useState<boolean>(false);
+  const [posLockerPriceEur, setPosLockerPriceEur] = useState<string>(
+    String(DEFAULT_LOCKER_PRICE_EUR)
+  );
+  const [posIncludeFitCafe, setPosIncludeFitCafe] = useState<boolean>(false);
+  const [posFitCafePriceEur, setPosFitCafePriceEur] = useState<string>('6');
   const [posPaidUntilDateIso, setPosPaidUntilDateIso] = useState<string>(() =>
     computeDefaultPaidUntilDateIso('mensualidad')
   );
@@ -331,19 +339,21 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       setQrCardView('member');
       setPosNotice({
         tone: 'ok',
-        text: `Socio ${match.name} (${match.memberCode}) cargado desde Altas Nuevas. Elige su cuota, añade bonos Toro o descuento si tiene y cobra para activar su QR.`,
+        text: `Socio ${match.name} (${match.memberCode}) cargado desde Altas Nuevas. Elige su cuota, añade bonos Toro, taquilla o descuento y cobra para activar su QR.`,
       });
     }
     onConsumeInitialSelectedMember?.();
   }, [directoryMembers, initialSelectedMemberId, onConsumeInitialSelectedMember]);
 
-  const isMembershipCategory = posCategory === 'mensualidad' || posCategory === 'trimestral';
+  const isMembershipCategory =
+    posHasPlan && (posCategory === 'mensualidad' || posCategory === 'trimestral');
   const isDateBasedAccessCategory =
-    posCategory === 'mensualidad' ||
-    posCategory === 'trimestral' ||
-    posCategory === 'pase-semana' ||
-    posCategory === 'pase-dia';
-  const isLockerCategory = posCategory === 'taquilla';
+    posHasPlan &&
+    (posCategory === 'mensualidad' ||
+      posCategory === 'trimestral' ||
+      posCategory === 'pase-semana' ||
+      posCategory === 'pase-dia');
+  const isLockerCategory = posIncludeLocker;
   const activeBillingPeriod = useMemo(
     () =>
       isMembershipCategory || isLockerCategory
@@ -434,11 +444,12 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   const selectLockerForPosSale = (lockerNumber: number, renewMemberId?: string) => {
     const num = Math.max(1, Math.min(TOTAL_GYM_LOCKERS, Math.floor(lockerNumber)));
     setGroupSplitSlots([]);
-    setPosCategory('taquilla');
+    setPosHasPlan(false);
+    setPosIncludeLocker(true);
+    setPosIncludeFitCafe(false);
     setSelectedLockerNumber(num);
-    setPosConcept(`Alquiler ${formatLockerLabel(num)}`);
     const existing = lockerBoard.find((l) => l.lockerNumber === num);
-    setPosBaseEur(String(existing?.monthlyPriceEur || DEFAULT_LOCKER_PRICE_EUR));
+    setPosLockerPriceEur(String(existing?.monthlyPriceEur || DEFAULT_LOCKER_PRICE_EUR));
     setPosDiscountPct(0);
     setPosDiscountLabel('');
     if (renewMemberId) {
@@ -623,7 +634,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         }
       }
     }
-    if (selectedMember) {
+    if (selectedMember && posHasPlan && !posIncludeLocker && !posIncludeFitCafe) {
       const existingToday = dayTransactions.find((t) => {
         if (t.status !== 'cobrada' || t.category !== posCategory) return false;
         const matchesMember =
@@ -645,6 +656,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     isMembershipCategory,
     lastChargedTxId,
     posCategory,
+    posHasPlan,
+    posIncludeFitCafe,
+    posIncludeLocker,
     selectedMember,
     transactions,
   ]);
@@ -732,16 +746,81 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     return Number.isFinite(num) && num >= 0 ? roundEur(num) : 0;
   }, [posBaseEur]);
 
-  const posGrossTotalEur = useMemo(
-    () => roundEur(parsedPosBase + toroBonosSubtotalEur),
-    [parsedPosBase, toroBonosSubtotalEur]
+  const parsedLockerEur = useMemo(() => {
+    const num = Number.parseFloat(posLockerPriceEur.replace(',', '.'));
+    return Number.isFinite(num) && num >= 0 ? roundEur(num) : 0;
+  }, [posLockerPriceEur]);
+
+  const parsedFitCafeEur = useMemo(() => {
+    const num = Number.parseFloat(posFitCafePriceEur.replace(',', '.'));
+    return Number.isFinite(num) && num >= 0 ? roundEur(num) : 0;
+  }, [posFitCafePriceEur]);
+
+  const posCartTotals = useMemo(
+    () =>
+      calculatePosCartTotals({
+        hasPlan: posHasPlan,
+        planAmountEur: parsedPosBase,
+        includeLocker: posIncludeLocker,
+        lockerAmountEur: parsedLockerEur,
+        bonosSubtotalEur: toroBonosSubtotalEur,
+        includeFitCafe: posIncludeFitCafe,
+        fitCafeAmountEur: parsedFitCafeEur,
+        discountPct: posDiscountPct,
+      }),
+    [
+      parsedFitCafeEur,
+      parsedLockerEur,
+      parsedPosBase,
+      posDiscountPct,
+      posHasPlan,
+      posIncludeFitCafe,
+      posIncludeLocker,
+      toroBonosSubtotalEur,
+    ]
   );
 
-  const posFinalEur = useMemo(() => {
-    const safePct = Math.max(0, Math.min(100, posDiscountPct));
-    const discountAmt = roundEur(posGrossTotalEur * (safePct / 100));
-    return roundEur(Math.max(0, posGrossTotalEur - discountAmt));
-  }, [posGrossTotalEur, posDiscountPct]);
+  const posGrossTotalEur = posCartTotals.grossTotalEur;
+  const posFinalEur = posCartTotals.finalTotalEur;
+
+  const effectivePosCategory = useMemo<AccountingSaleCategory>(() => {
+    if (posHasPlan) return posCategory;
+    if (selectedToroBonosList.length > 0) return 'bono-toro';
+    if (posIncludeLocker) return 'taquilla';
+    if (posIncludeFitCafe) return 'fit-cafe-tienda';
+    return 'otro';
+  }, [
+    posCategory,
+    posHasPlan,
+    posIncludeFitCafe,
+    posIncludeLocker,
+    selectedToroBonosList.length,
+  ]);
+
+  const composedPosConcept = useMemo(() => {
+    const parts: string[] = [];
+    if (posHasPlan && posConcept.trim()) {
+      parts.push(posConcept.trim());
+    }
+    if (posIncludeLocker) {
+      const zoneLabel = getLockerZone(selectedLockerNumber) === 'chicos' ? 'Chicos' : 'Chicas';
+      parts.push(`Alquiler ${formatLockerLabel(selectedLockerNumber)} (${zoneLabel})`);
+    }
+    for (const b of selectedToroBonosList) {
+      parts.push(`Bono ${b.discipline} (${b.totalClasses} cl.)`);
+    }
+    if (posIncludeFitCafe) {
+      parts.push('Fit Café / Tienda');
+    }
+    return parts.join(' + ') || 'Cobro TPV';
+  }, [
+    posConcept,
+    posHasPlan,
+    posIncludeFitCafe,
+    posIncludeLocker,
+    selectedLockerNumber,
+    selectedToroBonosList,
+  ]);
 
   const applyPosPreset = (preset: {
     concept: string;
@@ -749,14 +828,26 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     priceEur: number;
     tier?: MembershipTier;
   }) => {
+    const isSamePlanActive =
+      posHasPlan &&
+      posCategory === preset.category &&
+      (!preset.tier || posMembershipTier === preset.tier);
+
+    if (isSamePlanActive) {
+      // Clicking the already-selected cuota toggles the base cuota OFF without erasing Taquilla/Bonos/Tienda
+      setPosHasPlan(false);
+      setLastChargedTxId(null);
+      setPosNotice(null);
+      return;
+    }
+
+    setPosHasPlan(true);
     setPosConcept(preset.concept);
     setPosCategory(preset.category);
     if (preset.tier) {
       setPosMembershipTier(preset.tier);
     }
     setPosBaseEur(String(preset.priceEur));
-    setPosDiscountPct(0);
-    setPosDiscountLabel('');
     setGroupSplitSlots([]);
     setLastChargedTxId(null);
     setPosNotice(null);
@@ -766,6 +857,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     const peopleText = quote.peopleCount > 1 ? ` ×${quote.peopleCount}` : '';
     const discountText =
       quote.appliedDiscountPct > 0 ? ` (${quote.discountLabel})` : '';
+    setPosHasPlan(true);
+    setPosIncludeLocker(false);
+    setPosIncludeFitCafe(false);
     setPosConcept(`${quote.plan.label}${peopleText}${discountText}`);
     setPosCategory(quote.plan.category);
     setPosMembershipTier(quote.plan.tier);
@@ -871,6 +965,8 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     setMemberSearchQuery('');
     setWalkInName('');
     setGroupSplitSlots([]);
+    setPosIncludeLocker(false);
+    setPosIncludeFitCafe(false);
     setPosToroBonos({
       'Jiu-Jitsu': { enabled: false, count: 8, priceEur: '45' },
       Boxeo: { enabled: false, count: 8, priceEur: '45' },
@@ -1064,7 +1160,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     }
 
     // Hard cap validation for numbered Gym Lockers (1..50): automatically blocks sale at 50/50
-    if (posCategory === 'taquilla') {
+    if (posIncludeLocker) {
       const lockerCheck = canRentLocker(lockerBoard, selectedLockerNumber, {
         allowRenewalForMemberId: selectedMember?.id,
       });
@@ -1086,19 +1182,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       : walkInName.trim() || 'Cliente mostrador';
 
     const now = new Date();
-    const bonosSuffix =
-      selectedToroBonosList.length > 0
-        ? ` + ${selectedToroBonosList
-            .map((b) => `Bono ${b.discipline} (${b.totalClasses} cl.)`)
-            .join(' + ')}`
-        : '';
-    const baseConceptText =
-      posCategory === 'taquilla'
-        ? `Alquiler ${formatLockerLabel(selectedLockerNumber)} (${
-            getLockerZone(selectedLockerNumber) === 'chicos' ? 'Chicos' : 'Chicas'
-          })`
-        : posConcept.trim() || 'Cobro TPV';
-    const rawConcept = `${baseConceptText}${bonosSuffix}`;
+    const rawConcept = composedPosConcept;
     const finalConcept = activeBillingPeriod
       ? buildBillingPeriodConcept(rawConcept, activeBillingPeriod)
       : rawConcept;
@@ -1121,12 +1205,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       memberCode: selectedMember?.memberCode,
       memberName: memberDisplayName,
       concept: finalConcept,
-      category:
-        posMembershipTier === 'Solo Bonos' &&
-        selectedToroBonosList.length > 0 &&
-        posCategory !== 'taquilla'
-          ? 'bono-toro'
-          : posCategory,
+      category: effectivePosCategory,
       paymentMethod: method,
       baseAmountEur: posGrossTotalEur,
       discountPct: posDiscountPct,
@@ -1141,26 +1220,31 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     };
 
     const grantGymPass =
-      selectedMember && (posCategory === 'pase-dia' || posCategory === 'pase-semana')
+      selectedMember &&
+      posHasPlan &&
+      (posCategory === 'pase-dia' || posCategory === 'pase-semana')
         ? { memberId: selectedMember.id, passType: posCategory as 'pase-dia' | 'pase-semana' }
         : undefined;
 
     const shouldUpdateMembership =
-      Boolean(selectedMember) &&
-      posCategory !== 'taquilla' &&
-      (posCategory !== 'fit-cafe-tienda' || selectedToroBonosList.length > 0);
+      Boolean(selectedMember) && (posHasPlan || selectedToroBonosList.length > 0);
 
     const memberUpdate: MemberSaleMembershipUpdate | undefined =
       selectedMember && shouldUpdateMembership
         ? {
             memberId: selectedMember.id,
-            tier: posCategory === 'fit-cafe-tienda' ? undefined : posMembershipTier,
-            monthlyFee:
-              posCategory === 'fit-cafe-tienda'
-                ? undefined
-                : posMembershipTier === 'Solo Bonos'
-                  ? 0
-                  : roundEur(parsedPosBase * (1 - Math.max(0, Math.min(100, posDiscountPct)) / 100)),
+            tier: posHasPlan
+              ? posMembershipTier
+              : posMembershipTier === 'Solo Bonos' &&
+                  selectedMember.feeStatus === 'pendiente'
+                ? 'Solo Bonos'
+                : undefined,
+            monthlyFee: posHasPlan
+              ? roundEur(
+                  posCartTotals.planEur *
+                    (1 - Math.max(0, Math.min(100, posDiscountPct)) / 100)
+                )
+              : undefined,
             billingDay: isMembershipCategory ? posBillingDay : undefined,
             paidUntilDateIso: effectivePaidUntilIso,
             addToroPacks:
@@ -1181,13 +1265,13 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     try {
       const res = await onRecordSale(tx, grantGymPass, memberUpdate);
       let lockerSavedNote = '';
-      if (posCategory === 'taquilla' && onRentGymLocker) {
+      if (posIncludeLocker && onRentGymLocker) {
         const lockerRentRes = await onRentGymLocker({
           lockerNumber: selectedLockerNumber,
           memberId: selectedMember?.id,
           memberCode: selectedMember?.memberCode,
           memberName: selectedMember?.name || memberDisplayName,
-          monthlyPriceEur: tx.finalAmountEur,
+          monthlyPriceEur: posCartTotals.lockerEur || DEFAULT_LOCKER_PRICE_EUR,
           billingMonthKey: activeBillingPeriod?.key ?? selectedDateIso.slice(0, 7),
           rentedSinceIso: selectedDateIso,
           lastReceiptNumber: tx.receiptNumber,
@@ -1204,11 +1288,6 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         );
         if (nextFree) {
           setSelectedLockerNumber(nextFree.lockerNumber);
-          setPosConcept(
-            `Alquiler ${formatLockerLabel(nextFree.lockerNumber)} (${
-              getLockerZone(nextFree.lockerNumber) === 'chicos' ? 'Chicos' : 'Chicas'
-            })`
-          );
         }
       }
       setLastChargedTxId(tx.id);
@@ -1218,22 +1297,20 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       const untilPhrase = effectivePaidUntilIso
         ? ` · Próximo pago: ${formatDateEsFromIso(effectivePaidUntilIso)}`
         : '';
-      const tokenNote =
-        posCategory === 'taquilla'
-          ? lockerSavedNote
-          : grantGymPass
-            ? ` · Añadido Bono Toro con Mancuernas (${
-                grantGymPass.passType === 'pase-semana' ? '7 fichas' : '1 ficha'
-              }) y QR EN VERDE${untilPhrase}.`
-            : selectedMember && shouldUpdateMembership
-              ? ` · QR EN VERDE ACTIVADO${untilPhrase}${
-                  selectedToroBonosList.length > 0
-                    ? ` + ${selectedToroBonosList.length} bono(s) Toro`
-                    : ''
-                } · Ya puedes comprobar su QR con el visor móvil.`
-              : selectedMember
-                ? ' · Ticket enviado a su App Socio y guardado en su Historial de Pagos.'
-                : '';
+      const membershipNote = grantGymPass
+        ? ` · Añadido Bono Toro con Mancuernas (${
+            grantGymPass.passType === 'pase-semana' ? '7 fichas' : '1 ficha'
+          }) y QR EN VERDE${untilPhrase}.`
+        : selectedMember && shouldUpdateMembership
+          ? ` · QR EN VERDE ACTIVADO${untilPhrase}${
+              selectedToroBonosList.length > 0
+                ? ` + ${selectedToroBonosList.length} bono(s) Toro`
+                : ''
+            } · Ya puedes comprobar su QR con el visor móvil.`
+          : selectedMember && !posIncludeLocker
+            ? ' · Ticket enviado a su App Socio y guardado en su Historial de Pagos.'
+            : '';
+      const tokenNote = `${membershipNote}${lockerSavedNote}`;
       const cloudNote = res.savedToCloud
         ? ' Sincronizado en la nube.'
         : res.error
@@ -1247,6 +1324,8 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       });
       setWalkInName('');
       setPosNotes('');
+      setPosIncludeLocker(false);
+      setPosIncludeFitCafe(false);
       setPosToroBonos({
         'Jiu-Jitsu': { enabled: false, count: 8, priceEur: '45' },
         Boxeo: { enabled: false, count: 8, priceEur: '45' },
@@ -2157,6 +2236,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <button
                   type="button"
+                  aria-pressed={posHasPlan && posCategory === 'mensualidad' && posMembershipTier === 'Normal'}
                   onClick={() =>
                     applyPosPreset({
                       concept: 'Cuota Mensual',
@@ -2166,12 +2246,17 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     })
                   }
                   className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                    posCategory === 'mensualidad' && posMembershipTier === 'Normal'
+                    posHasPlan && posCategory === 'mensualidad' && posMembershipTier === 'Normal'
                       ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
                       : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
                   }`}
                 >
-                  <p className="text-xs font-extrabold uppercase tracking-wide">Cuota Mensual</p>
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-xs font-extrabold uppercase tracking-wide">Cuota Mensual</p>
+                    {posHasPlan && posCategory === 'mensualidad' && posMembershipTier === 'Normal' && (
+                      <Check className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    )}
+                  </div>
                   <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
                     44,00 €
                   </p>
@@ -2180,6 +2265,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
                 <button
                   type="button"
+                  aria-pressed={posHasPlan && posCategory === 'trimestral'}
                   onClick={() =>
                     applyPosPreset({
                       concept: 'Cuota Trimestral (3 meses)',
@@ -2189,12 +2275,17 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     })
                   }
                   className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                    posCategory === 'trimestral'
+                    posHasPlan && posCategory === 'trimestral'
                       ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
                       : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
                   }`}
                 >
-                  <p className="text-xs font-extrabold uppercase tracking-wide">Trimestral</p>
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-xs font-extrabold uppercase tracking-wide">Trimestral</p>
+                    {posHasPlan && posCategory === 'trimestral' && (
+                      <Check className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    )}
+                  </div>
                   <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
                     115,00 €
                   </p>
@@ -2203,6 +2294,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
                 <button
                   type="button"
+                  aria-pressed={posHasPlan && posCategory === 'pase-dia'}
                   onClick={() =>
                     applyPosPreset({
                       concept: 'Pase 1 Día · 1 ficha Toro con Mancuernas',
@@ -2212,7 +2304,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     })
                   }
                   className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                    posCategory === 'pase-dia'
+                    posHasPlan && posCategory === 'pase-dia'
                       ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
                       : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
                   }`}
@@ -2233,6 +2325,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
                 <button
                   type="button"
+                  aria-pressed={posHasPlan && posCategory === 'pase-semana'}
                   onClick={() =>
                     applyPosPreset({
                       concept: 'Pase 1 Semana · 7 fichas Toro con Mancuernas',
@@ -2242,7 +2335,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     })
                   }
                   className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                    posCategory === 'pase-semana'
+                    posHasPlan && posCategory === 'pase-semana'
                       ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
                       : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
                   }`}
@@ -2263,6 +2356,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
                 <button
                   type="button"
+                  aria-pressed={posHasPlan && posCategory === 'mensualidad' && posMembershipTier === 'Premium'}
                   onClick={() =>
                     applyPosPreset({
                       concept: 'Membresía Premium (Gym + 3 clases)',
@@ -2272,12 +2366,17 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     })
                   }
                   className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                    posCategory === 'mensualidad' && posMembershipTier === 'Premium'
+                    posHasPlan && posCategory === 'mensualidad' && posMembershipTier === 'Premium'
                       ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
                       : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
                   }`}
                 >
-                  <p className="text-xs font-extrabold uppercase tracking-wide">Premium</p>
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-xs font-extrabold uppercase tracking-wide">Premium</p>
+                    {posHasPlan && posCategory === 'mensualidad' && posMembershipTier === 'Premium' && (
+                      <Check className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    )}
+                  </div>
                   <p className="text-xl font-black font-mono tabular-nums text-white mt-1">
                     Editable
                   </p>
@@ -2286,46 +2385,47 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
                 <button
                   type="button"
-                  onClick={() =>
-                    applyPosPreset({
-                      concept: 'Solo Bonos Toro',
-                      category: 'bono-toro',
-                      priceEur: 0,
-                      tier: 'Solo Bonos',
-                    })
-                  }
+                  aria-pressed={!posHasPlan && selectedToroBonosList.length > 0}
+                  onClick={() => {
+                    setPosHasPlan(false);
+                    setPosMembershipTier('Solo Bonos');
+                    setGroupSplitSlots([]);
+                    setLastChargedTxId(null);
+                    setPosNotice(null);
+                  }}
                   className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                    posCategory === 'bono-toro' && posMembershipTier === 'Solo Bonos'
+                    !posHasPlan && selectedToroBonosList.length > 0
                       ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
                       : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
                   }`}
                 >
                   <p className="text-xs font-extrabold uppercase tracking-wide">Solo Bonos</p>
                   <p className="text-xl font-black font-mono tabular-nums text-white mt-1">
-                    Por bono
+                    Quitar cuota
                   </p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Sin cuota · Elige abajo</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Suma solo bonos / extras</p>
                 </button>
 
-                {/* BOTÓN DIRECTO TAQUILLA 5 € -> ABRE VENTA DE DISPONIBLES (1-25 AZUL CHICOS / 26-50 ROSA CHICAS) */}
+                {/* BOTÓN ACUMULATIVO TAQUILLA 5 € -> SUMA +5 € AL TOTAL Y ABRE DISPONIBLES (1-25 AZUL CHICOS / 26-50 ROSA CHICAS) */}
                 <button
                   type="button"
+                  aria-pressed={posIncludeLocker}
                   onClick={() => {
-                    const targetNum = lockerStats.firstAvailableNumber ?? selectedLockerNumber;
-                    const zoneLabel =
-                      getLockerZone(targetNum) === 'chicos' ? 'Chicos' : 'Chicas';
+                    const nextInclude = !posIncludeLocker;
                     setGroupSplitSlots([]);
-                    setPosCategory('taquilla');
-                    setSelectedLockerNumber(targetNum);
-                    setPosConcept(`Alquiler ${formatLockerLabel(targetNum)} (${zoneLabel})`);
-                    setPosBaseEur(String(DEFAULT_LOCKER_PRICE_EUR));
-                    setPosDiscountPct(0);
-                    setPosDiscountLabel('');
+                    setPosIncludeLocker(nextInclude);
+                    if (nextInclude) {
+                      const targetNum = lockerStats.firstAvailableNumber ?? selectedLockerNumber;
+                      setSelectedLockerNumber(targetNum);
+                      if (!posLockerPriceEur || Number.parseFloat(posLockerPriceEur) <= 0) {
+                        setPosLockerPriceEur(String(DEFAULT_LOCKER_PRICE_EUR));
+                      }
+                    }
                     setLastChargedTxId(null);
                     setPosNotice(null);
                   }}
                   className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                    posCategory === 'taquilla'
+                    posIncludeLocker
                       ? lockerStats.isSoldOut
                         ? 'bg-rose-500/20 border-rose-400 text-white shadow-[0_0_22px_rgba(244,63,94,0.3)]'
                         : 'bg-[#071A26] border-[#00E5FF] text-white shadow-[0_0_22px_rgba(0,229,255,0.35)]'
@@ -2337,7 +2437,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   <div className="flex items-center justify-between gap-1">
                     <p className="text-xs font-extrabold uppercase tracking-wide flex items-center gap-1">
                       <KeyRound className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" />
-                      Taquilla
+                      {posIncludeLocker ? '+ Taquilla ✓' : '+ Taquilla'}
                     </p>
                     <span className="flex items-center gap-1" aria-hidden="true">
                       <span className="w-2.5 h-2.5 rounded-full bg-[#00E5FF] shadow-[0_0_6px_#00E5FF]" />
@@ -2345,7 +2445,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     </span>
                   </div>
                   <p className="text-xl font-black font-mono tabular-nums text-[#7CF5FF] mt-1">
-                    5,00 €
+                    +{formatEur(parsedLockerEur || DEFAULT_LOCKER_PRICE_EUR)}
                   </p>
                   <p className="text-[10px] font-bold mt-0.5 truncate">
                     {lockerStats.isSoldOut ? (
@@ -2361,31 +2461,43 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   </p>
                 </button>
 
+                {/* BOTÓN ACUMULATIVO FIT CAFÉ / TIENDA -> SUMA +6 € AL TOTAL SIN BORRAR CUOTA NI TAQUILLA */}
                 <button
                   type="button"
-                  onClick={() =>
-                    applyPosPreset({
-                      concept: 'Fit Café / Suplementación / Tienda',
-                      category: 'fit-cafe-tienda',
-                      priceEur: 6,
-                    })
-                  }
+                  aria-pressed={posIncludeFitCafe}
+                  onClick={() => {
+                    const nextCafe = !posIncludeFitCafe;
+                    setGroupSplitSlots([]);
+                    setPosIncludeFitCafe(nextCafe);
+                    if (nextCafe && (!posFitCafePriceEur || Number.parseFloat(posFitCafePriceEur) <= 0)) {
+                      setPosFitCafePriceEur('6');
+                    }
+                    setLastChargedTxId(null);
+                    setPosNotice(null);
+                  }}
                   className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
-                    posCategory === 'fit-cafe-tienda'
+                    posIncludeFitCafe
                       ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
                       : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
                   }`}
                 >
-                  <p className="text-xs font-extrabold uppercase tracking-wide">Fit Café / Tienda</p>
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-xs font-extrabold uppercase tracking-wide">
+                      {posIncludeFitCafe ? '+ Fit Café ✓' : '+ Fit Café'}
+                    </p>
+                    {posIncludeFitCafe && (
+                      <Check className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    )}
+                  </div>
                   <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
-                    6,00 €
+                    +{formatEur(parsedFitCafeEur || 6)}
                   </p>
                   <p className="text-[11px] text-slate-400 mt-0.5">Suplementos · Bebidas</p>
                 </button>
               </div>
 
               {/* TAQUILLAS DISPONIBLES (5 €) · CHICOS #01-#25 (AZUL FLUORESCENTE) / CHICAS #26-#50 (ROSA FLUORESCENTE) */}
-              {posCategory === 'taquilla' && (
+              {posIncludeLocker && (
                 <div
                   aria-label="Selector visual de taquillas disponibles por zona"
                   className={`rounded-xl border-2 p-4 space-y-3.5 ${
@@ -2403,23 +2515,37 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       )}
                       <div>
                         <p className="text-xs font-extrabold uppercase tracking-wider text-white">
-                          Taquillas Disponibles · 5,00 € / mes (#01–#50)
+                          Taquillas Disponibles · +{formatEur(parsedLockerEur)} / mes (#01–#50)
                         </p>
                         <p className="text-[11px] text-slate-300">
-                          Pulsa un número libre para venderla: azul fluorescente chicos (#01–#25) y
-                          rosa fluorescente chicas (#26–#50).
+                          Se suma al total junto a la cuota y bonos. Azul fluorescente chicos (#01–#25)
+                          y rosa fluorescente chicas (#26–#50).
                         </p>
                       </div>
                     </div>
-                    <span
-                      className={`text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg border ${
-                        lockerStats.isSoldOut
-                          ? 'bg-rose-500/20 border-rose-400/60 text-rose-200'
-                          : 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
-                      }`}
-                    >
-                      {lockerStats.availableCount} libres · {lockerStats.rentedCount}/50 alquiladas
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {posHasPlan && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPosHasPlan(false);
+                            setLastChargedTxId(null);
+                          }}
+                          className="min-h-[30px] px-2.5 rounded-lg bg-[#0D1A26] hover:bg-cyan-500/20 border border-[#00E5FF]/50 text-[11px] font-bold text-[#7CF5FF] cursor-pointer"
+                        >
+                          Cobrar solo taquilla (5,00 €)
+                        </button>
+                      )}
+                      <span
+                        className={`text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg border ${
+                          lockerStats.isSoldOut
+                            ? 'bg-rose-500/20 border-rose-400/60 text-rose-200'
+                            : 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                        }`}
+                      >
+                        {lockerStats.availableCount} libres · {lockerStats.rentedCount}/50 alquiladas
+                      </span>
+                    </div>
                   </div>
 
                   {isLockerSaleBlocked ? (
@@ -2487,9 +2613,6 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                                     aria-pressed={isChosen}
                                     onClick={() => {
                                       setSelectedLockerNumber(l.lockerNumber);
-                                      setPosConcept(
-                                        `Alquiler ${formatLockerLabel(l.lockerNumber)} (Chicos)`
-                                      );
                                       setLastChargedTxId(null);
                                     }}
                                     className={`min-h-[42px] px-1 py-1 rounded-lg border-2 font-mono font-black text-xs flex flex-col items-center justify-center transition-all cursor-pointer active:scale-95 ${
@@ -2550,9 +2673,6 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                                     aria-pressed={isChosen}
                                     onClick={() => {
                                       setSelectedLockerNumber(l.lockerNumber);
-                                      setPosConcept(
-                                        `Alquiler ${formatLockerLabel(l.lockerNumber)} (Chicas)`
-                                      );
                                       setLastChargedTxId(null);
                                     }}
                                     className={`min-h-[42px] px-1 py-1 rounded-lg border-2 font-mono font-black text-xs flex flex-col items-center justify-center transition-all cursor-pointer active:scale-95 ${
@@ -2575,7 +2695,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                         })()}
                       </div>
 
-                      {/* Selected summary bar */}
+                      {/* Selected summary bar + editable locker price */}
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#060910] border border-white/15 px-3 py-2 text-xs">
                         <div className="flex items-center gap-2">
                           <span
@@ -2595,22 +2715,38 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                                 ? 'Chicos'
                                 : 'Chicas'}
                               )
-                            </strong>{' '}
-                            · <strong className="text-emerald-300 font-mono">5,00 €</strong>
+                            </strong>
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            document.getElementById('control-taquillas-panel')?.scrollIntoView({
-                              behavior: 'smooth',
-                              block: 'start',
-                            })
-                          }
-                          className="text-[#7CF5FF] hover:text-white font-bold underline cursor-pointer shrink-0"
-                        >
-                          Ver control completo 1–50
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <label className="inline-flex items-center gap-1 text-[11px] text-slate-300">
+                            <span>Precio (€):</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.5"
+                              value={posLockerPriceEur}
+                              onChange={(e) => {
+                                setPosLockerPriceEur(e.target.value);
+                                setLastChargedTxId(null);
+                              }}
+                              aria-label="Precio de alquiler de taquilla en euros"
+                              className="w-16 min-h-[30px] rounded-lg bg-[#0D131F] border border-[#00E5FF]/50 px-2 text-xs font-mono font-bold text-[#7CF5FF] text-right focus:outline-none focus:border-[#00E5FF]"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              document.getElementById('control-taquillas-panel')?.scrollIntoView({
+                                behavior: 'smooth',
+                                block: 'start',
+                              })
+                            }
+                            className="text-[#7CF5FF] hover:text-white font-bold underline cursor-pointer shrink-0"
+                          >
+                            Ver mapa 1–50
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -2935,59 +3071,71 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             <div className="rounded-xl bg-[#060910] border border-slate-800 p-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block space-y-1 sm:col-span-2">
-                  <span className="text-xs font-semibold text-slate-300">Concepto del ticket</span>
-                  <input
-                    type="text"
-                    value={posConcept}
-                    onChange={(e) => {
-                      setPosConcept(e.target.value);
-                      setLastChargedTxId(null);
-                    }}
-                    className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-sm text-white focus:outline-none focus:border-amber-400"
-                  />
-                  {(activeBillingPeriod || selectedToroBonosList.length > 0) && (
-                    <p className="text-[11px] text-slate-400">
-                      Ticket final:{' '}
-                      <span className="text-sky-300 font-semibold">
-                        {activeBillingPeriod
-                          ? buildBillingPeriodConcept(
-                              `${posConcept}${
-                                selectedToroBonosList.length > 0
-                                  ? ` + ${selectedToroBonosList
-                                      .map((b) => `Bono ${b.discipline} (${b.totalClasses} cl.)`)
-                                      .join(' + ')}`
-                                  : ''
-                              }`,
-                              activeBillingPeriod
-                            )
-                          : `${posConcept}${
-                              selectedToroBonosList.length > 0
-                                ? ` + ${selectedToroBonosList
-                                    .map((b) => `Bono ${b.discipline} (${b.totalClasses} cl.)`)
-                                    .join(' + ')}`
-                                : ''
-                            }`}
-                      </span>
-                    </p>
+                  <span className="text-xs font-semibold text-slate-300">
+                    {posHasPlan ? 'Concepto de la cuota base' : 'Ticket combinado actual'}
+                  </span>
+                  {posHasPlan ? (
+                    <input
+                      type="text"
+                      value={posConcept}
+                      onChange={(e) => {
+                        setPosConcept(e.target.value);
+                        setLastChargedTxId(null);
+                      }}
+                      className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-sm text-white focus:outline-none focus:border-amber-400"
+                    />
+                  ) : (
+                    <div className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 py-2 text-sm text-sky-200 font-semibold flex items-center">
+                      {composedPosConcept}
+                    </div>
                   )}
+                  <p className="text-[11px] text-slate-400">
+                    Ticket final:{' '}
+                    <span className="text-sky-300 font-semibold">
+                      {activeBillingPeriod
+                        ? buildBillingPeriodConcept(composedPosConcept, activeBillingPeriod)
+                        : composedPosConcept}
+                    </span>
+                  </p>
                 </label>
 
-                <label className="block space-y-1">
-                  <span className="text-xs font-semibold text-slate-300">
-                    Importe cuota base (€)
-                  </span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={posBaseEur}
-                    onChange={(e) => {
-                      setPosBaseEur(e.target.value);
-                      setLastChargedTxId(null);
-                    }}
-                    className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-base font-mono font-bold tabular-nums text-white focus:outline-none focus:border-amber-400"
-                  />
-                </label>
+                {posHasPlan && (
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-slate-300">
+                      Importe cuota base (€)
+                    </span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={posBaseEur}
+                      onChange={(e) => {
+                        setPosBaseEur(e.target.value);
+                        setLastChargedTxId(null);
+                      }}
+                      className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-base font-mono font-bold tabular-nums text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </label>
+                )}
+
+                {posIncludeFitCafe && (
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-amber-200">
+                      Importe Fit Café / Tienda (€)
+                    </span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={posFitCafePriceEur}
+                      onChange={(e) => {
+                        setPosFitCafePriceEur(e.target.value);
+                        setLastChargedTxId(null);
+                      }}
+                      className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-amber-400/50 px-3 text-base font-mono font-bold tabular-nums text-amber-200 focus:outline-none focus:border-amber-400"
+                    />
+                  </label>
+                )}
 
                 <label className="block space-y-1">
                   <span className="text-xs font-semibold text-slate-300">Nota opcional</span>
@@ -3075,7 +3223,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             </div>
           </div>
 
-          {(posCategory === 'pase-dia' || posCategory === 'pase-semana') && (
+          {posHasPlan && (posCategory === 'pase-dia' || posCategory === 'pase-semana') && (
             <div className="rounded-xl bg-[#060910] border-2 border-amber-400/40 p-3 flex items-center gap-3">
               <img
                 src={TORO_MANCUERNAS_AVATAR_URL}
@@ -3095,7 +3243,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             </div>
           )}
 
-          {/* 3 · HIGH-CONTRAST PAYMENT DECK WITH DARKENED "COBRADO" LOCK + UNDO BUTTON */}
+          {/* 3 · HIGH-CONTRAST PAYMENT DECK WITH LIVE ADDITIVE BREAKDOWN + "COBRADO" LOCK */}
           <div
             className={`rounded-2xl p-4 sm:p-5 space-y-3.5 border-2 transition-colors ${
               lockedPaidTx
@@ -3103,6 +3251,163 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                 : 'bg-[#060910] border-amber-400/35'
             }`}
           >
+            {/* Live Additive Cart Breakdown */}
+            {!lockedPaidTx && (
+              <div className="rounded-xl bg-[#0C121D] border border-white/10 p-3 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/8">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Desglose suma del ticket
+                  </span>
+                  {(posHasPlan ||
+                    posIncludeLocker ||
+                    selectedToroBonosList.length > 0 ||
+                    posIncludeFitCafe) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPosHasPlan(false);
+                        setPosIncludeLocker(false);
+                        setPosIncludeFitCafe(false);
+                        setPosToroBonos({
+                          'Jiu-Jitsu': { enabled: false, count: 8, priceEur: '45' },
+                          Boxeo: { enabled: false, count: 8, priceEur: '45' },
+                          'Jumping Fitness': { enabled: false, count: 8, priceEur: '45' },
+                        });
+                        setPosDiscountPct(0);
+                        setPosDiscountLabel('');
+                        setLastChargedTxId(null);
+                      }}
+                      className="text-[11px] font-bold text-slate-400 hover:text-rose-300 cursor-pointer"
+                    >
+                      Limpiar todo
+                    </button>
+                  )}
+                </div>
+
+                {!posHasPlan &&
+                !posIncludeLocker &&
+                selectedToroBonosList.length === 0 &&
+                !posIncludeFitCafe ? (
+                  <p className="text-[11px] text-slate-400 py-1">
+                    Selecciona una cuota, taquilla, bono o Fit Café arriba para sumar al total.
+                  </p>
+                ) : (
+                  <div className="space-y-1">
+                    {posHasPlan && (
+                      <div className="flex items-center justify-between gap-2 text-slate-200">
+                        <span className="truncate">{posConcept.trim() || 'Cuota'}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono font-bold tabular-nums text-white">
+                            {formatEur(posCartTotals.planEur)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPosHasPlan(false);
+                              setLastChargedTxId(null);
+                            }}
+                            aria-label="Quitar cuota del ticket"
+                            className="p-0.5 rounded text-slate-400 hover:text-rose-300 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {posIncludeLocker && (
+                      <div className="flex items-center justify-between gap-2 text-[#7CF5FF]">
+                        <span className="truncate">
+                          + {formatLockerLabel(selectedLockerNumber)} (
+                          {getLockerZone(selectedLockerNumber) === 'chicos' ? 'Chicos' : 'Chicas'})
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono font-bold tabular-nums">
+                            {formatEur(posCartTotals.lockerEur)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPosIncludeLocker(false);
+                              setLastChargedTxId(null);
+                            }}
+                            aria-label="Quitar taquilla del ticket"
+                            className="p-0.5 rounded text-slate-400 hover:text-rose-300 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedToroBonosList.map((b) => (
+                      <div
+                        key={b.discipline}
+                        className="flex items-center justify-between gap-2 text-emerald-300"
+                      >
+                        <span className="truncate">
+                          + Bono {b.discipline} ({b.totalClasses} cl.)
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono font-bold tabular-nums">
+                            {formatEur(b.priceEur)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPosToroBonos((prev) => ({
+                                ...prev,
+                                [b.discipline]: {
+                                  ...prev[b.discipline],
+                                  enabled: false,
+                                },
+                              }));
+                              setLastChargedTxId(null);
+                            }}
+                            aria-label={`Quitar bono ${b.discipline} del ticket`}
+                            className="p-0.5 rounded text-slate-400 hover:text-rose-300 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
+                    {posIncludeFitCafe && (
+                      <div className="flex items-center justify-between gap-2 text-amber-200">
+                        <span className="truncate">+ Fit Café / Tienda</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono font-bold tabular-nums">
+                            {formatEur(posCartTotals.fitCafeEur)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPosIncludeFitCafe(false);
+                              setLastChargedTxId(null);
+                            }}
+                            aria-label="Quitar Fit Café del ticket"
+                            className="p-0.5 rounded text-slate-400 hover:text-rose-300 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {posDiscountPct > 0 && (
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/8 text-emerald-300 font-semibold">
+                        <span>Descuento (-{posDiscountPct}%)</span>
+                        <span className="font-mono tabular-nums">
+                          -{formatEur(posCartTotals.discountAmountEur)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div className="space-y-0.5">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-400">

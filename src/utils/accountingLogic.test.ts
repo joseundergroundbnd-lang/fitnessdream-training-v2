@@ -12,6 +12,7 @@ import {
   buildNextInvoiceNumber,
   buildPurchaseTicketMessageText,
   calculateMembershipQuote,
+  calculatePosCartTotals,
   calculateSpanishInvoiceBreakdown,
   computeDailyCashSummary,
   computeDrawerTotalFromDenominations,
@@ -630,6 +631,53 @@ test('mergeOrAddToroClassPacks adds new Toro discipline packs and tops up remain
   const jumping = toppedUp.find((p) => p.discipline === 'Jumping Fitness');
   assert.ok(jumping);
   assert.equal(jumping.totalClasses, 10);
+});
+
+test('calculatePosCartTotals sums cuota + taquilla 5€ + bonos Toro + Fit Cafe accurately with optional discount', () => {
+  const combo = calculatePosCartTotals({
+    hasPlan: true,
+    planAmountEur: 44,
+    includeLocker: true,
+    lockerAmountEur: 5,
+    bonosSubtotalEur: 45,
+    includeFitCafe: false,
+    fitCafeAmountEur: 6,
+    discountPct: 0,
+  });
+  assert.equal(combo.planEur, 44);
+  assert.equal(combo.lockerEur, 5);
+  assert.equal(combo.bonosEur, 45);
+  assert.equal(combo.fitCafeEur, 0);
+  assert.equal(combo.grossTotalEur, 94);
+  assert.equal(combo.finalTotalEur, 94);
+
+  const discounted = calculatePosCartTotals({
+    hasPlan: true,
+    planAmountEur: 44,
+    includeLocker: true,
+    lockerAmountEur: 5,
+    bonosSubtotalEur: 45,
+    includeFitCafe: true,
+    fitCafeAmountEur: 6,
+    discountPct: 10,
+  });
+  assert.equal(discounted.grossTotalEur, 100);
+  assert.equal(discounted.discountAmountEur, 10);
+  assert.equal(discounted.finalTotalEur, 90);
+
+  const noPlan = calculatePosCartTotals({
+    hasPlan: false,
+    planAmountEur: 44,
+    includeLocker: true,
+    lockerAmountEur: 5,
+    bonosSubtotalEur: 45,
+    includeFitCafe: false,
+    fitCafeAmountEur: 6,
+    discountPct: 0,
+  });
+  assert.equal(noPlan.planEur, 0);
+  assert.equal(noPlan.grossTotalEur, 50);
+  assert.equal(noPlan.finalTotalEur, 50);
 });
 
 
