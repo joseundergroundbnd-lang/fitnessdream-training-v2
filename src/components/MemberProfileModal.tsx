@@ -29,7 +29,7 @@ import type {
   MemberInvoice,
   MemberProfile,
 } from '../types/gym';
-import { formatLockerLabel } from '../utils/lockerLogic';
+import { formatLockerLabel, getLockerZone } from '../utils/lockerLogic';
 import {
   formatDateEsFromIso,
   isMembershipExpiredByDate,
@@ -534,18 +534,45 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                   </div>
                 </div>
 
-                {rentedLockers.length > 0 && (
-                  <div className="pt-2.5 border-t border-white/8 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-amber-300 inline-flex items-center gap-1.5">
-                      <KeyRound className="w-3.5 h-3.5" />
-                      Taquilla alquilada:{' '}
-                      {rentedLockers.map((l) => formatLockerLabel(l.lockerNumber)).join(', ')}
-                    </span>
-                    <span className="text-[11px] font-mono text-slate-400">
-                      {rentedLockers[0]?.billingMonthKey || 'Activa este mes'}
-                    </span>
-                  </div>
-                )}
+                <div className="pt-2.5 border-t border-white/8 flex flex-wrap items-center justify-between gap-2">
+                  {rentedLockers.length > 0 ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {rentedLockers.map((l) => {
+                          const isBoys = getLockerZone(l.lockerNumber) === 'chicos';
+                          return (
+                            <span
+                              key={l.lockerId}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border-2 text-xs font-mono font-black ${
+                                isBoys
+                                  ? 'bg-[#041824] border-[#00E5FF] text-[#7CF5FF] shadow-[0_0_10px_rgba(0,229,255,0.45)]'
+                                  : 'bg-[#240417] border-[#FF2E93] text-[#FF85C2] shadow-[0_0_10px_rgba(255,46,147,0.45)]'
+                              }`}
+                            >
+                              <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                              {formatLockerLabel(l.lockerNumber)} ({isBoys ? 'Chicos' : 'Chicas'})
+                            </span>
+                          );
+                        })}
+                      </div>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {rentedLockers[0]?.billingMonthKey
+                          ? `Alquilada · ${rentedLockers[0].billingMonthKey}`
+                          : 'Taquilla activa'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-xs font-medium text-slate-400 inline-flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-slate-500" />
+                        Taquilla: <strong className="text-slate-300">Sin taquilla alquilada</strong>
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        Alquiler 5,00 €/mes en Recepción
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
 
               {/* Quick summary link to dedicated Pagos y Facturas tab */}

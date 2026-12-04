@@ -20,7 +20,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, isOwnerEmail, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError, isOwnerEmail, OperationType } from '../firebase';
 import type {
   AccountingSaleCategory,
   AccountingTransaction,
@@ -137,6 +137,7 @@ export interface LiveGymMember {
   monthlyFee: number;
   billingDay?: number;
   paidUntilDateIso?: string;
+  lockerNumber?: number;
   loyaltyPoints?: number;
   activityPacks?: ActivityPack[];
   completedChallengesCount?: number;
@@ -365,6 +366,10 @@ function mapMemberDocToLiveGymMember(
     monthlyFee: Number(d.monthlyFee ?? 0),
     billingDay: typeof d.billingDay === 'number' ? d.billingDay : 5,
     paidUntilDateIso: isValidIsoDate(d.paidUntilDateIso) ? d.paidUntilDateIso.trim() : undefined,
+    lockerNumber:
+      typeof d.lockerNumber === 'number' && d.lockerNumber >= 1 && d.lockerNumber <= TOTAL_GYM_LOCKERS
+        ? Math.floor(d.lockerNumber)
+        : undefined,
     loyaltyPoints: typeof d.loyaltyPoints === 'number' ? d.loyaltyPoints : 0,
     activityPacks: parsedPacks,
     completedChallengesCount:
@@ -1227,6 +1232,12 @@ export async function verifyAndLogTurnstileScan(params: {
             paidUntilDateIso: isValidIsoDate(d.paidUntilDateIso)
               ? d.paidUntilDateIso.trim()
               : undefined,
+            lockerNumber:
+              typeof d.lockerNumber === 'number' &&
+              d.lockerNumber >= 1 &&
+              d.lockerNumber <= TOTAL_GYM_LOCKERS
+                ? Math.floor(d.lockerNumber)
+                : undefined,
             loyaltyPoints: typeof d.loyaltyPoints === 'number' ? d.loyaltyPoints : 0,
             activityPacks: parseActivityPacksList(d.activityPacks),
             streakDays: Number(d.streakDays ?? 0),
@@ -1605,6 +1616,12 @@ export function subscribeLiveMemberSelf(
         paidUntilDateIso: isValidIsoDate(d.paidUntilDateIso)
           ? d.paidUntilDateIso.trim()
           : undefined,
+        lockerNumber:
+          typeof d.lockerNumber === 'number' &&
+          d.lockerNumber >= 1 &&
+          d.lockerNumber <= TOTAL_GYM_LOCKERS
+            ? Math.floor(d.lockerNumber)
+            : undefined,
         loyaltyPoints: typeof d.loyaltyPoints === 'number' ? d.loyaltyPoints : 0,
         activityPacks: parseActivityPacksList(d.activityPacks),
         streakDays: Number(d.streakDays ?? 0),
@@ -3647,6 +3664,10 @@ function mapMemberEmailLinkDoc(emailKey: string, d: DocumentData): MemberEmailLi
     monthlyFee: Number(d.monthlyFee ?? 0),
     billingDay: typeof d.billingDay === 'number' ? d.billingDay : 5,
     paidUntilDateIso: isValidIsoDate(d.paidUntilDateIso) ? d.paidUntilDateIso.trim() : undefined,
+    lockerNumber:
+      typeof d.lockerNumber === 'number' && d.lockerNumber >= 1 && d.lockerNumber <= TOTAL_GYM_LOCKERS
+        ? Math.floor(d.lockerNumber)
+        : undefined,
     loyaltyPoints: typeof d.loyaltyPoints === 'number' ? d.loyaltyPoints : 0,
     activityPacks: parseActivityPacksList(d.activityPacks),
     assignedCoach: String(d.assignedCoach ?? 'Javi Busta'),
@@ -3832,6 +3853,13 @@ export async function claimReceptionMemberWithGoogle(
     if (isValidIsoDate(link.paidUntilDateIso)) {
       createPayload.paidUntilDateIso = link.paidUntilDateIso.trim();
     }
+    if (
+      typeof link.lockerNumber === 'number' &&
+      link.lockerNumber >= 1 &&
+      link.lockerNumber <= TOTAL_GYM_LOCKERS
+    ) {
+      createPayload.lockerNumber = Math.floor(link.lockerNumber);
+    }
     if (link.alias?.trim()) createPayload.alias = clampText(link.alias, 40);
     if (cleanAvatar) createPayload.avatarUrl = cleanAvatar;
     if (Array.isArray(link.activityPacks) && link.activityPacks.length > 0) {
@@ -3894,6 +3922,7 @@ export async function claimReceptionMemberWithGoogle(
     monthlyFee: link.monthlyFee,
     billingDay: link.billingDay ?? 5,
     paidUntilDateIso: link.paidUntilDateIso,
+    lockerNumber: link.lockerNumber,
     loyaltyPoints: link.loyaltyPoints ?? 0,
     activityPacks: link.activityPacks,
     streakDays: 1,
@@ -3926,6 +3955,24 @@ export async function reconcileClaimedReceptionMember(
     const pilotRef = doc(db, 'members', cleanPilotId);
     const pilotSnap = await getDoc(pilotRef);
     if (!pilotSnap.exists()) return;
+    // Migrate any rented gym lockers from the temporary pilot memberId to the claimed Google UID
+    try {
+      const lockersSnap = await getDocs(
+        query(collection(db, 'gymLockers'), where('memberId', '==', cleanPilotId), limit(10))
+      );
+      const adminUid = auth.currentUser?.uid ? sanitizeId(auth.currentUser.uid) : '';
+      if (adminUid) {
+        for (const lDoc of lockersSnap.docs) {
+          await updateDoc(lDoc.ref, {
+            memberId: cleanClaimedUid,
+            updatedByUid: adminUid,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // Non-critical locker migration
+    }
     // Delete only the superseded pilot doc & its private contact (keep /memberEmailLinks intact!)
     await deleteDoc(doc(db, 'members', cleanPilotId, 'private', 'contact')).catch(() => {});
     await deleteDoc(pilotRef);
@@ -3947,6 +3994,10 @@ function mapGymLockerDoc(lockerId: string, d: DocumentData): GymLocker {
     status: d.status === 'alquilada' ? 'alquilada' : 'disponible',
     memberId: typeof d.memberId === 'string' && d.memberId.trim() ? d.memberId.trim() : undefined,
     memberCode: typeof d.memberCode === 'string' && d.memberCode.trim() ? d.memberCode.trim() : undefined,
+    memberNumber:
+      typeof d.memberNumber === 'number' && Number.isFinite(d.memberNumber) && d.memberNumber >= 1
+        ? Math.floor(d.memberNumber)
+        : undefined,
     memberName: typeof d.memberName === 'string' && d.memberName.trim() ? d.memberName.trim() : undefined,
     monthlyPriceEur: roundEur(Number(d.monthlyPriceEur ?? DEFAULT_LOCKER_PRICE_EUR)),
     billingMonthKey:
@@ -3993,6 +4044,7 @@ export async function rentGymLockerInCloud(params: {
   lockerNumber: number;
   memberId?: string;
   memberCode?: string;
+  memberNumber?: number;
   memberName: string;
   monthlyPriceEur: number;
   billingMonthKey: string;
@@ -4004,6 +4056,12 @@ export async function rentGymLockerInCloud(params: {
   const num = Math.max(1, Math.min(TOTAL_GYM_LOCKERS, Math.floor(params.lockerNumber)));
   const lockerId = formatLockerId(num);
   const price = Math.max(0, Math.min(500, roundEur(params.monthlyPriceEur)));
+  const cleanMemberNumber =
+    typeof params.memberNumber === 'number' &&
+    Number.isFinite(params.memberNumber) &&
+    params.memberNumber >= 1
+      ? Math.min(999999, Math.floor(params.memberNumber))
+      : undefined;
   const payload: Record<string, unknown> = {
     lockerId,
     lockerNumber: num,
@@ -4017,6 +4075,7 @@ export async function rentGymLockerInCloud(params: {
   };
   if (params.memberId?.trim()) payload.memberId = sanitizeId(params.memberId);
   if (params.memberCode?.trim()) payload.memberCode = clampText(params.memberCode, 32);
+  if (cleanMemberNumber !== undefined) payload.memberNumber = cleanMemberNumber;
   if (params.lastReceiptNumber?.trim()) {
     payload.lastReceiptNumber = clampText(params.lastReceiptNumber, 40);
   }
@@ -4031,12 +4090,25 @@ export async function rentGymLockerInCloud(params: {
     handleFirestoreError(error, OperationType.WRITE, `gymLockers/${lockerId}`);
   }
 
+  // Also mirror lockerNumber onto the member profile & email link so Socio, Dirección & Coach always see it
+  if (params.memberId?.trim()) {
+    const cleanMemberId = sanitizeId(params.memberId);
+    void updateDoc(doc(db, 'members', cleanMemberId), {
+      lockerNumber: num,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    void syncExistingMemberEmailLinkFromMemberId(cleanMemberId, {
+      lockerNumber: num,
+    }).catch(() => {});
+  }
+
   return {
     lockerId,
     lockerNumber: num,
     status: 'alquilada',
     memberId: params.memberId?.trim() ? sanitizeId(params.memberId) : undefined,
     memberCode: params.memberCode?.trim() || undefined,
+    memberNumber: cleanMemberNumber,
     memberName: clampText(params.memberName, 120, 'Socio'),
     monthlyPriceEur: price,
     billingMonthKey: params.billingMonthKey,
@@ -4049,6 +4121,7 @@ export async function rentGymLockerInCloud(params: {
 export async function releaseGymLockerInCloud(params: {
   lockerNumber: number;
   monthlyPriceEur?: number;
+  previousMemberId?: string;
   updatedByUid: string;
 }): Promise<GymLocker> {
   const num = Math.max(1, Math.min(TOTAL_GYM_LOCKERS, Math.floor(params.lockerNumber)));
@@ -4073,6 +4146,17 @@ export async function releaseGymLockerInCloud(params: {
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `gymLockers/${lockerId}`);
+  }
+
+  if (params.previousMemberId?.trim()) {
+    const cleanPrevId = sanitizeId(params.previousMemberId);
+    void updateDoc(doc(db, 'members', cleanPrevId), {
+      lockerNumber: 0,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    void syncExistingMemberEmailLinkFromMemberId(cleanPrevId, {
+      lockerNumber: 0,
+    }).catch(() => {});
   }
 
   return {

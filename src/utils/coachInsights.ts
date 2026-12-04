@@ -8,8 +8,10 @@ import type {
   ClassDiscipline,
   CoachRoutine,
   GymClassSession,
+  GymLocker,
   MuscleGroup,
 } from '../types/gym';
+import { findMemberRentedLockers } from './lockerLogic';
 import type { DirectoryMemberWithSource } from './memberSync';
 import { STRENGTH_MUSCLE_GROUPS } from './routineBuilder';
 
@@ -61,6 +63,7 @@ export interface MemberDossierSummary {
   totalRemainingPackClasses: number;
   completedChallengesCount: number;
   monthlyAttendedCount: number;
+  rentedLockers: GymLocker[];
 }
 
 export interface ClassRosterAttendee {
@@ -234,6 +237,7 @@ export function buildMemberDossierSummary(params: {
   currentMemberAvatarUrl?: string | null;
   currentMemberPacks?: ActivityPack[];
   currentMemberCompletedChallenges?: number;
+  gymLockers?: GymLocker[];
 }): MemberDossierSummary {
   const { member, accessLogs, workoutLogs, classBookings, classes, coachRoutines } = params;
   const memberKeys = new Set(
@@ -479,6 +483,13 @@ export function buildMemberDossierSummary(params: {
               : 0;
 
   const monthlyAttendedCount = Math.max(attendedDays.length, Math.min(member.totalCheckIns, 26));
+  const rentedLockers = findMemberRentedLockers(params.gymLockers ?? [], {
+    id: member.id,
+    uid: member.uid,
+    memberCode: member.memberCode,
+    memberNumber: member.memberNumber,
+    lockerNumber: member.lockerNumber,
+  });
 
   return {
     member,
@@ -495,6 +506,7 @@ export function buildMemberDossierSummary(params: {
     totalRemainingPackClasses,
     completedChallengesCount,
     monthlyAttendedCount,
+    rentedLockers,
   };
 }
 

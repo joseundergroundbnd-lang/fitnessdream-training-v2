@@ -110,6 +110,11 @@ import {
   TORO_PACK_CATALOG,
 } from '../utils/direccionLogic';
 import { buildMemberDossierSummary } from '../utils/coachInsights';
+import {
+  findMemberRentedLockers,
+  formatLockerLabel,
+  getLockerZone,
+} from '../utils/lockerLogic';
 import { mergeCoachDirectoryMembers, type DirectoryMemberWithSource } from '../utils/memberSync';
 import {
   fetchLiveMemberPrivateContact,
@@ -292,6 +297,7 @@ interface AdminDashboardViewProps {
     lockerNumber: number;
     memberId?: string;
     memberCode?: string;
+    memberNumber?: number;
     memberName: string;
     monthlyPriceEur: number;
     billingMonthKey: string;
@@ -633,12 +639,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       currentMemberAvatarUrl: memberProfile.avatarUrl,
       currentMemberPacks: memberProfile.activityPacks,
       currentMemberCompletedChallenges: completedSelf,
+      gymLockers,
     });
   }, [
     activeDirectoryMember,
     authUser?.uid,
     classes,
     coachRoutines,
+    gymLockers,
     liveAccessLogs,
     liveClassBookings,
     liveWorkoutLogs,
@@ -1226,6 +1234,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     typeof m.memberNumber === 'number' && m.memberNumber >= 1
                       ? `#${m.memberNumber}`
                       : m.memberCode;
+                  const memberLockers = findMemberRentedLockers(gymLockers, {
+                    id: m.id,
+                    uid: m.uid,
+                    memberCode: m.memberCode,
+                    memberNumber: m.memberNumber,
+                    lockerNumber: m.lockerNumber,
+                  });
                   return (
                     <div
                       key={m.id}
@@ -1278,6 +1293,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                   ? `Al día · Hasta ${formatDateEsFromIso(m.paidUntilDateIso)}`
                                   : 'Al día'}
                             </span>
+                            {memberLockers.map((locker) => {
+                              const isGirls = getLockerZone(locker.lockerNumber) === 'chicas';
+                              return (
+                                <span
+                                  key={locker.lockerId}
+                                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                                    isGirls
+                                      ? 'bg-[#FF2E93]/15 border-[#FF2E93]/60 text-[#FF8EC4]'
+                                      : 'bg-[#00E5FF]/15 border-[#00E5FF]/60 text-[#7CEEFF]'
+                                  }`}
+                                >
+                                  {formatLockerLabel(locker.lockerNumber)}
+                                </span>
+                              );
+                            })}
                           </div>
                         </button>
                       </div>

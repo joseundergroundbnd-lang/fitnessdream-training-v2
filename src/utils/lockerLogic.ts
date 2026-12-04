@@ -139,3 +139,104 @@ export function canRentLocker(
 
   return { ok: true };
 }
+
+/**
+ * Resolves the sequential numeric member number (e.g. 3) from a rented locker,
+ * using `locker.memberNumber` first and falling back to digits inside `locker.memberCode` (e.g. FD-0003 -> 3).
+ */
+export function resolveLockerMemberNumber(
+  locker: Pick<GymLocker, 'memberNumber' | 'memberCode'>
+): number | null {
+  if (
+    typeof locker.memberNumber === 'number' &&
+    Number.isFinite(locker.memberNumber) &&
+    locker.memberNumber >= 1
+  ) {
+    return Math.floor(locker.memberNumber);
+  }
+  if (typeof locker.memberCode === 'string' && locker.memberCode.trim()) {
+    const match = locker.memberCode.match(/(\d+)/);
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed >= 1) {
+        return parsed;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Compact label for locker quadrant tiles, e.g. "Socio #3" or "FD-0003".
+ */
+export function formatLockerMemberNumberShort(
+  locker: Pick<GymLocker, 'memberNumber' | 'memberCode'>
+): string | null {
+  const num = resolveLockerMemberNumber(locker);
+  if (num !== null) return `Nº ${num}`;
+  if (locker.memberCode?.trim()) return locker.memberCode.trim();
+  return null;
+}
+
+/**
+ * Finds all active rented lockers belonging to a given member across all identifier forms
+ * (memberId, uid, memberCode, memberNumber, or fallback profile lockerNumber).
+ */
+export function findMemberRentedLockers(
+  lockers: GymLocker[],
+  member: {
+    id?: string;
+    uid?: string;
+    memberCode?: string;
+    memberNumber?: number;
+    lockerNumber?: number;
+  }
+): GymLocker[] {
+  const idKeys = new Set(
+    [member.id, member.uid]
+      .filter((v): v is string => Boolean(v && v.trim()))
+      .map((v) => v.trim().toLowerCase())
+  );
+  const codeKey = member.memberCode?.trim().toLowerCase() || '';
+  const targetNum =
+    typeof member.memberNumber === 'number' && member.memberNumber >= 1
+      ? Math.floor(member.memberNumber)
+      : null;
+
+  const matched = lockers.filter((l) => {
+    if (l.status !== 'alquilada') return false;
+    if (l.memberId && idKeys.has(l.memberId.trim().toLowerCase())) return true;
+    if (codeKey && l.memberCode && l.memberCode.trim().toLowerCase() === codeKey) return true;
+    if (targetNum !== null) {
+      const lockerMemNum = resolveLockerMemberNumber(l);
+      if (lockerMemNum !== null && lockerMemNum === targetNum) return true;
+    }
+    return false;
+  });
+
+  if (matched.length > 0) {
+    return matched.sort((a, b) => a.lockerNumber - b.lockerNumber);
+  }
+
+  if (
+    typeof member.lockerNumber === 'number' &&
+    member.lockerNumber >= 1 &&
+    member.lockerNumber <= TOTAL_GYM_LOCKERS
+  ) {
+    const num = Math.floor(member.lockerNumber);
+    return [
+      {
+        lockerId: formatLockerId(num),
+        lockerNumber: num,
+        status: 'alquilada',
+        memberId: member.id || member.uid,
+        memberCode: member.memberCode,
+        memberNumber: targetNum ?? undefined,
+        monthlyPriceEur: DEFAULT_LOCKER_PRICE_EUR,
+      },
+    ];
+  }
+
+  return [];
+}
+

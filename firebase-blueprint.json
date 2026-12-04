@@ -85,6 +85,9 @@
           "maxLength": 10,
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
         },
+        "lockerNumber": {
+          "type": "number"
+        },
         "loyaltyPoints": {
           "type": "number"
         },
@@ -1542,6 +1545,9 @@
           "maxLength": 10,
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
         },
+        "lockerNumber": {
+          "type": "number"
+        },
         "loyaltyPoints": {
           "type": "number"
         },
@@ -1607,6 +1613,9 @@
         "memberCode": {
           "type": "string",
           "maxLength": 32
+        },
+        "memberNumber": {
+          "type": "number"
         },
         "memberName": {
           "type": "string",

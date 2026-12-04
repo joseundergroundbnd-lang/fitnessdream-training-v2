@@ -88,7 +88,7 @@ import {
   type CalculatorPlanId,
   type MemberSaleMembershipUpdate,
 } from '../utils/accountingLogic';
-import { TORO_PACK_CATALOG } from '../utils/direccionLogic';
+import { TORO_PACK_CATALOG, extractNumberFromMemberCode } from '../utils/direccionLogic';
 import {
   BOYS_LOCKER_MAX,
   DEFAULT_LOCKER_PRICE_EUR,
@@ -96,8 +96,10 @@ import {
   buildFullLockerBoard,
   canRentLocker,
   formatLockerLabel,
+  formatLockerMemberNumberShort,
   getLockerAvailabilityStats,
   getLockerZone,
+  resolveLockerMemberNumber,
 } from '../utils/lockerLogic';
 import {
   computeDefaultPaidUntilDateIso,
@@ -168,6 +170,7 @@ interface AccountingPosPanelProps {
     lockerNumber: number;
     memberId?: string;
     memberCode?: string;
+    memberNumber?: number;
     memberName: string;
     monthlyPriceEur: number;
     billingMonthKey: string;
@@ -320,6 +323,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   const [posDiscountPct, setPosDiscountPct] = useState<number>(0);
   const [posDiscountLabel, setPosDiscountLabel] = useState<string>('');
   const [posNotes, setPosNotes] = useState<string>('');
+  const [showCustomConceptEditor, setShowCustomConceptEditor] = useState<boolean>(false);
   const [charging, setCharging] = useState(false);
   const [voidingLocked, setVoidingLocked] = useState(false);
   const [lastChargedTxId, setLastChargedTxId] = useState<string | null>(null);
@@ -415,6 +419,8 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       const padded = numStr.padStart(2, '0');
       const nameStr = (locker.memberName || '').toLowerCase();
       const codeStr = (locker.memberCode || '').toLowerCase();
+      const memNum = resolveLockerMemberNumber(locker);
+      const memNumStr = memNum !== null ? String(memNum) : '';
       const zoneStr = getLockerZone(locker.lockerNumber);
       return (
         numStr.includes(q) ||
@@ -423,7 +429,12 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         `taquilla ${padded}`.includes(q) ||
         zoneStr.includes(q) ||
         nameStr.includes(q) ||
-        codeStr.includes(q)
+        codeStr.includes(q) ||
+        (memNumStr !== '' &&
+          (memNumStr.includes(q) ||
+            `nº ${memNumStr}`.includes(q) ||
+            `socio ${memNumStr}`.includes(q) ||
+            `#${memNumStr}`.includes(q)))
       );
     });
   }, [lockerBoard, lockerBoardFilter, lockerSearchQuery]);
@@ -1266,10 +1277,16 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       const res = await onRecordSale(tx, grantGymPass, memberUpdate);
       let lockerSavedNote = '';
       if (posIncludeLocker && onRentGymLocker) {
+        const resolvedSelectedMemberNum = selectedMember
+          ? selectedMember.memberNumber ??
+            extractNumberFromMemberCode(selectedMember.memberCode) ??
+            undefined
+          : undefined;
         const lockerRentRes = await onRentGymLocker({
           lockerNumber: selectedLockerNumber,
           memberId: selectedMember?.id,
           memberCode: selectedMember?.memberCode,
+          memberNumber: resolvedSelectedMemberNum,
           memberName: selectedMember?.name || memberDisplayName,
           monthlyPriceEur: posCartTotals.lockerEur || DEFAULT_LOCKER_PRICE_EUR,
           billingMonthKey: activeBillingPeriod?.key ?? selectedDateIso.slice(0, 7),
@@ -1280,8 +1297,8 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         lockerSavedNote = ` · ${formatLockerLabel(selectedLockerNumber)} (${
           getLockerZone(selectedLockerNumber) === 'chicos' ? 'Chicos' : 'Chicas'
         }) asignada a ${selectedMember?.name || memberDisplayName}${
-          lockerRentRes.savedToCloud ? ' en la nube' : ' en modo local'
-        }.`;
+          resolvedSelectedMemberNum ? ` (Socio Nº ${resolvedSelectedMemberNum})` : ''
+        }${lockerRentRes.savedToCloud ? ' en la nube' : ' en modo local'}.`;
         // Advance selector to next free locker automatically
         const nextFree = lockerBoard.find(
           (l) => l.status === 'disponible' && l.lockerNumber !== selectedLockerNumber
@@ -2587,46 +2604,59 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                           </span>
                         </div>
                         {(() => {
-                          const boysSelectable = lockerBoard.filter(
-                            (l) =>
-                              l.lockerNumber <= BOYS_LOCKER_MAX &&
-                              (l.status === 'disponible' ||
-                                (Boolean(selectedMemberId) && l.memberId === selectedMemberId))
+                          const boysAll = lockerBoard.filter(
+                            (l) => l.lockerNumber <= BOYS_LOCKER_MAX
                           );
-                          if (boysSelectable.length === 0) {
-                            return (
-                              <p className="text-[11px] text-slate-400 py-1">
-                                Todas las taquillas de chicos (#01–#25) están alquiladas.
-                              </p>
-                            );
-                          }
+                          const selectedMemberShortNum = selectedMember
+                            ? selectedMember.memberNumber ??
+                              extractNumberFromMemberCode(selectedMember.memberCode)
+                            : null;
                           return (
                             <div className="grid grid-cols-5 sm:grid-cols-9 gap-1.5">
-                              {boysSelectable.map((l) => {
+                              {boysAll.map((l) => {
                                 const isChosen = selectedLockerNumber === l.lockerNumber;
-                                const isRenewal = l.status === 'alquilada';
+                                const isRented = l.status === 'alquilada';
+                                const isSameMember =
+                                  isRented &&
+                                  Boolean(selectedMemberId) &&
+                                  l.memberId === selectedMemberId;
+                                const isBlockedByOther = isRented && !isSameMember;
                                 const padded = String(l.lockerNumber).padStart(2, '0');
+                                const ownerNumLabel = formatLockerMemberNumberShort(l);
                                 return (
                                   <button
                                     key={l.lockerNumber}
                                     type="button"
+                                    disabled={isBlockedByOther}
                                     aria-pressed={isChosen}
+                                    title={
+                                      isRented
+                                        ? `Taquilla #${padded} alquilada por ${l.memberName || 'Socio'}${ownerNumLabel ? ` (${ownerNumLabel})` : ''}`
+                                        : `Seleccionar Taquilla #${padded} (Chicos)`
+                                    }
                                     onClick={() => {
+                                      if (isBlockedByOther) return;
                                       setSelectedLockerNumber(l.lockerNumber);
                                       setLastChargedTxId(null);
                                     }}
-                                    className={`min-h-[42px] px-1 py-1 rounded-lg border-2 font-mono font-black text-xs flex flex-col items-center justify-center transition-all cursor-pointer active:scale-95 ${
-                                      isChosen
-                                        ? 'bg-[#00E5FF]/25 border-[#00E5FF] text-white shadow-[0_0_16px_rgba(0,229,255,0.9)] ring-2 ring-[#00E5FF]/70'
-                                        : 'bg-[#041824] border-[#00E5FF]/85 text-[#7CF5FF] shadow-[0_0_10px_rgba(0,229,255,0.45)] hover:bg-[#00E5FF]/15 hover:shadow-[0_0_14px_rgba(0,229,255,0.75)]'
+                                    className={`min-h-[48px] px-1 py-1 rounded-lg border-2 font-mono font-black text-xs flex flex-col items-center justify-center transition-all ${
+                                      isBlockedByOther
+                                        ? 'bg-amber-950/40 border-amber-400/55 text-amber-200/90 opacity-85 cursor-not-allowed'
+                                        : isChosen
+                                          ? 'bg-[#00E5FF]/25 border-[#00E5FF] text-white shadow-[0_0_16px_rgba(0,229,255,0.9)] ring-2 ring-[#00E5FF]/70 cursor-pointer active:scale-95'
+                                          : 'bg-[#041824] border-[#00E5FF]/85 text-[#7CF5FF] shadow-[0_0_10px_rgba(0,229,255,0.45)] hover:bg-[#00E5FF]/15 hover:shadow-[0_0_14px_rgba(0,229,255,0.75)] cursor-pointer active:scale-95'
                                     }`}
                                   >
                                     <span>#{padded}</span>
-                                    {isRenewal && (
-                                      <span className="text-[8px] font-sans font-bold text-amber-200 leading-none mt-0.5">
-                                        Renov.
+                                    {isRented ? (
+                                      <span className="text-[9px] font-mono font-extrabold text-amber-300 leading-tight mt-0.5 truncate max-w-full">
+                                        {ownerNumLabel || 'Ocup.'}
                                       </span>
-                                    )}
+                                    ) : isChosen && selectedMemberShortNum ? (
+                                      <span className="text-[9px] font-mono font-extrabold text-emerald-300 leading-tight mt-0.5 truncate max-w-full">
+                                        Nº {selectedMemberShortNum}
+                                      </span>
+                                    ) : null}
                                   </button>
                                 );
                               })}
@@ -2647,46 +2677,59 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                           </span>
                         </div>
                         {(() => {
-                          const girlsSelectable = lockerBoard.filter(
-                            (l) =>
-                              l.lockerNumber > BOYS_LOCKER_MAX &&
-                              (l.status === 'disponible' ||
-                                (Boolean(selectedMemberId) && l.memberId === selectedMemberId))
+                          const girlsAll = lockerBoard.filter(
+                            (l) => l.lockerNumber > BOYS_LOCKER_MAX
                           );
-                          if (girlsSelectable.length === 0) {
-                            return (
-                              <p className="text-[11px] text-slate-400 py-1">
-                                Todas las taquillas de chicas (#26–#50) están alquiladas.
-                              </p>
-                            );
-                          }
+                          const selectedMemberShortNum = selectedMember
+                            ? selectedMember.memberNumber ??
+                              extractNumberFromMemberCode(selectedMember.memberCode)
+                            : null;
                           return (
                             <div className="grid grid-cols-5 sm:grid-cols-9 gap-1.5">
-                              {girlsSelectable.map((l) => {
+                              {girlsAll.map((l) => {
                                 const isChosen = selectedLockerNumber === l.lockerNumber;
-                                const isRenewal = l.status === 'alquilada';
+                                const isRented = l.status === 'alquilada';
+                                const isSameMember =
+                                  isRented &&
+                                  Boolean(selectedMemberId) &&
+                                  l.memberId === selectedMemberId;
+                                const isBlockedByOther = isRented && !isSameMember;
                                 const padded = String(l.lockerNumber).padStart(2, '0');
+                                const ownerNumLabel = formatLockerMemberNumberShort(l);
                                 return (
                                   <button
                                     key={l.lockerNumber}
                                     type="button"
+                                    disabled={isBlockedByOther}
                                     aria-pressed={isChosen}
+                                    title={
+                                      isRented
+                                        ? `Taquilla #${padded} alquilada por ${l.memberName || 'Socio'}${ownerNumLabel ? ` (${ownerNumLabel})` : ''}`
+                                        : `Seleccionar Taquilla #${padded} (Chicas)`
+                                    }
                                     onClick={() => {
+                                      if (isBlockedByOther) return;
                                       setSelectedLockerNumber(l.lockerNumber);
                                       setLastChargedTxId(null);
                                     }}
-                                    className={`min-h-[42px] px-1 py-1 rounded-lg border-2 font-mono font-black text-xs flex flex-col items-center justify-center transition-all cursor-pointer active:scale-95 ${
-                                      isChosen
-                                        ? 'bg-[#FF2E93]/25 border-[#FF2E93] text-white shadow-[0_0_16px_rgba(255,46,147,0.9)] ring-2 ring-[#FF2E93]/70'
-                                        : 'bg-[#240417] border-[#FF2E93]/85 text-[#FF85C2] shadow-[0_0_10px_rgba(255,46,147,0.45)] hover:bg-[#FF2E93]/15 hover:shadow-[0_0_14px_rgba(255,46,147,0.75)]'
+                                    className={`min-h-[48px] px-1 py-1 rounded-lg border-2 font-mono font-black text-xs flex flex-col items-center justify-center transition-all ${
+                                      isBlockedByOther
+                                        ? 'bg-amber-950/40 border-amber-400/55 text-amber-200/90 opacity-85 cursor-not-allowed'
+                                        : isChosen
+                                          ? 'bg-[#FF2E93]/25 border-[#FF2E93] text-white shadow-[0_0_16px_rgba(255,46,147,0.9)] ring-2 ring-[#FF2E93]/70 cursor-pointer active:scale-95'
+                                          : 'bg-[#240417] border-[#FF2E93]/85 text-[#FF85C2] shadow-[0_0_10px_rgba(255,46,147,0.45)] hover:bg-[#FF2E93]/15 hover:shadow-[0_0_14px_rgba(255,46,147,0.75)] cursor-pointer active:scale-95'
                                     }`}
                                   >
                                     <span>#{padded}</span>
-                                    {isRenewal && (
-                                      <span className="text-[8px] font-sans font-bold text-amber-200 leading-none mt-0.5">
-                                        Renov.
+                                    {isRented ? (
+                                      <span className="text-[9px] font-mono font-extrabold text-amber-300 leading-tight mt-0.5 truncate max-w-full">
+                                        {ownerNumLabel || 'Ocup.'}
                                       </span>
-                                    )}
+                                    ) : isChosen && selectedMemberShortNum ? (
+                                      <span className="text-[9px] font-mono font-extrabold text-emerald-300 leading-tight mt-0.5 truncate max-w-full">
+                                        Nº {selectedMemberShortNum}
+                                      </span>
+                                    ) : null}
                                   </button>
                                 );
                               })}
@@ -2697,7 +2740,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
                       {/* Selected summary bar + editable locker price */}
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#060910] border border-white/15 px-3 py-2 text-xs">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span
                             className={`px-2 py-0.5 rounded-md font-mono font-black border-2 ${
                               getLockerZone(selectedLockerNumber) === 'chicos'
@@ -2716,6 +2759,15 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                                 : 'Chicas'}
                               )
                             </strong>
+                            {selectedMember && (
+                              <span className="ml-1.5 text-amber-300 font-mono font-bold">
+                                → Socio Nº{' '}
+                                {selectedMember.memberNumber ??
+                                  extractNumberFromMemberCode(selectedMember.memberCode) ??
+                                  selectedMember.memberCode}{' '}
+                                ({selectedMember.name})
+                              </span>
+                            )}
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
@@ -3070,11 +3122,27 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             {/* DETALLE TICKET + DESCUENTO FLEXIBLE */}
             <div className="rounded-xl bg-[#060910] border border-slate-800 p-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block space-y-1 sm:col-span-2">
-                  <span className="text-xs font-semibold text-slate-300">
-                    {posHasPlan ? 'Concepto de la cuota base' : 'Ticket combinado actual'}
-                  </span>
-                  {posHasPlan ? (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-300">
+                      Texto que saldrá en el ticket (se rellena solo)
+                    </span>
+                    {posHasPlan && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomConceptEditor((prev) => !prev)}
+                        className="text-[11px] font-semibold text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                      >
+                        {showCustomConceptEditor ? 'Ocultar edición' : 'Cambiar nombre si quieres'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="w-full min-h-[40px] rounded-xl bg-[#0D131F] border border-slate-700/80 px-3 py-2 text-xs sm:text-sm text-sky-200 font-semibold flex items-center">
+                    {activeBillingPeriod
+                      ? buildBillingPeriodConcept(composedPosConcept, activeBillingPeriod)
+                      : composedPosConcept}
+                  </div>
+                  {posHasPlan && showCustomConceptEditor && (
                     <input
                       type="text"
                       value={posConcept}
@@ -3082,22 +3150,12 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                         setPosConcept(e.target.value);
                         setLastChargedTxId(null);
                       }}
-                      className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-sm text-white focus:outline-none focus:border-amber-400"
+                      placeholder="Ej. Cuota Mensual Especial"
+                      aria-label="Editar nombre personalizado de la cuota"
+                      className="w-full min-h-[40px] rounded-xl bg-[#0D131F] border-2 border-amber-400/60 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
                     />
-                  ) : (
-                    <div className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 py-2 text-sm text-sky-200 font-semibold flex items-center">
-                      {composedPosConcept}
-                    </div>
                   )}
-                  <p className="text-[11px] text-slate-400">
-                    Ticket final:{' '}
-                    <span className="text-sky-300 font-semibold">
-                      {activeBillingPeriod
-                        ? buildBillingPeriodConcept(composedPosConcept, activeBillingPeriod)
-                        : composedPosConcept}
-                    </span>
-                  </p>
-                </label>
+                </div>
 
                 {posHasPlan && (
                   <label className="block space-y-1">
@@ -4163,6 +4221,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             const shortOwner = locker.memberName
               ? locker.memberName.split(' ')[0]
               : 'Socio';
+            const ownerNumberBadge = formatLockerMemberNumberShort(locker);
             return (
               <button
                 key={locker.lockerNumber}
@@ -4173,14 +4232,18 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                 }}
                 aria-label={`${formatLockerLabel(locker.lockerNumber)} (${
                   isBoys ? 'Chicos' : 'Chicas'
-                }) ${isRented ? `alquilada por ${locker.memberName || 'socio'}` : 'disponible'}`}
-                className={`min-h-[68px] p-1.5 rounded-xl border-2 text-left flex flex-col justify-between transition-all cursor-pointer active:scale-[0.97] ${
+                }) ${
+                  isRented
+                    ? `alquilada por ${locker.memberName || 'socio'}${ownerNumberBadge ? ` (${ownerNumberBadge})` : ''}`
+                    : 'disponible'
+                }`}
+                className={`min-h-[78px] p-1.5 rounded-xl border-2 text-left flex flex-col justify-between transition-all cursor-pointer active:scale-[0.97] ${
                   isInspected
                     ? isBoys
                       ? 'bg-[#00E5FF]/20 border-[#00E5FF] ring-2 ring-[#00E5FF]/60 shadow-[0_0_16px_rgba(0,229,255,0.65)]'
                       : 'bg-[#FF2E93]/20 border-[#FF2E93] ring-2 ring-[#FF2E93]/60 shadow-[0_0_16px_rgba(255,46,147,0.65)]'
                     : isRented
-                      ? 'bg-amber-500/12 border-amber-400/55 hover:border-amber-300'
+                      ? 'bg-amber-500/12 border-amber-400/65 hover:border-amber-300'
                       : isBoys
                         ? 'bg-[#041420] border-[#00E5FF]/55 hover:border-[#00E5FF]'
                         : 'bg-[#1D0414] border-[#FF2E93]/55 hover:border-[#FF2E93]'
@@ -4206,17 +4269,26 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     />
                   )}
                 </div>
-                <span
-                  className={`text-[10px] font-bold truncate ${
-                    isRented
-                      ? 'text-amber-200'
-                      : isBoys
-                        ? 'text-[#7CF5FF]'
-                        : 'text-[#FF85C2]'
-                  }`}
-                >
-                  {isRented ? shortOwner : isBoys ? 'Libre · Chico' : 'Libre · Chica'}
-                </span>
+                {isRented ? (
+                  <div className="space-y-0.5 min-w-0">
+                    {ownerNumberBadge && (
+                      <span className="inline-block px-1.5 py-0.5 rounded bg-amber-400/25 border border-amber-300/60 text-[10px] font-mono font-black text-amber-200 leading-none">
+                        Socio {ownerNumberBadge}
+                      </span>
+                    )}
+                    <p className="text-[10px] font-bold text-white truncate leading-tight">
+                      {shortOwner}
+                    </p>
+                  </div>
+                ) : (
+                  <span
+                    className={`text-[10px] font-bold truncate ${
+                      isBoys ? 'text-[#7CF5FF]' : 'text-[#FF85C2]'
+                    }`}
+                  >
+                    {isBoys ? 'Libre · Chico' : 'Libre · Chica'}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -4249,6 +4321,11 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               {inspectedLocker.status === 'alquilada' ? (
                 <p className="text-slate-200">
                   Titular:{' '}
+                  {formatLockerMemberNumberShort(inspectedLocker) && (
+                    <strong className="px-1.5 py-0.5 mr-1.5 rounded bg-amber-400/20 border border-amber-300/60 font-mono text-amber-200">
+                      Socio {formatLockerMemberNumberShort(inspectedLocker)}
+                    </strong>
+                  )}
                   <strong className="text-white">{inspectedLocker.memberName || 'Socio'}</strong>
                   {inspectedLocker.memberCode ? ` (${inspectedLocker.memberCode})` : ''}
                   {inspectedLocker.billingMonthKey ? ` · Mes: ${inspectedLocker.billingMonthKey}` : ''}
@@ -4352,6 +4429,11 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     </span>
                     <div className="min-w-0">
                       <p className="font-bold text-white truncate">
+                        {formatLockerMemberNumberShort(locker) && (
+                          <span className="px-1.5 py-0.5 mr-1.5 rounded bg-amber-400/20 border border-amber-300/50 font-mono text-[11px] text-amber-200">
+                            Socio {formatLockerMemberNumberShort(locker)}
+                          </span>
+                        )}
                         {locker.memberName || 'Socio'}
                         {locker.memberCode ? (
                           <span className="text-slate-400 font-mono font-normal ml-1.5">

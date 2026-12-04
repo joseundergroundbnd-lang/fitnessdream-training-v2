@@ -5,11 +5,14 @@ import {
   TOTAL_GYM_LOCKERS,
   buildFullLockerBoard,
   canRentLocker,
+  findMemberRentedLockers,
   formatLockerId,
   formatLockerLabel,
+  formatLockerMemberNumberShort,
   getLockerAvailabilityStats,
   getLockerZone,
   normalizeMemberEmailKey,
+  resolveLockerMemberNumber,
 } from './lockerLogic';
 import type { GymLocker } from '../types/gym';
 
@@ -104,4 +107,65 @@ test('normalizeMemberEmailKey matches Firestore lower().replace([^a-z0-9], _) ex
     normalizeMemberEmailKey('  Carlos.Fit+Benidorm@Gmail.COM '),
     'carlos_fit_benidorm_gmail_com'
   );
+});
+
+test('resolveLockerMemberNumber & findMemberRentedLockers resolve member numbers and match across roles', () => {
+  const lockers: GymLocker[] = [
+    {
+      lockerId: 'taquilla_03',
+      lockerNumber: 3,
+      status: 'alquilada',
+      memberId: 'pilot_unai',
+      memberCode: 'FD-0003',
+      memberNumber: 3,
+      memberName: 'Unai',
+      monthlyPriceEur: 5,
+      billingMonthKey: '2026-12',
+    },
+    {
+      lockerId: 'taquilla_27',
+      lockerNumber: 27,
+      status: 'alquilada',
+      memberId: 'uid_laura',
+      memberCode: 'FD-0014',
+      memberName: 'Laura',
+      monthlyPriceEur: 5,
+    },
+    {
+      lockerId: 'taquilla_10',
+      lockerNumber: 10,
+      status: 'disponible',
+      monthlyPriceEur: 5,
+    },
+  ];
+
+  // Explicit memberNumber and fallback parsing from FD-0014
+  assert.equal(resolveLockerMemberNumber(lockers[0]), 3);
+  assert.equal(formatLockerMemberNumberShort(lockers[0]), 'Nº 3');
+  assert.equal(resolveLockerMemberNumber(lockers[1]), 14);
+  assert.equal(formatLockerMemberNumberShort(lockers[1]), 'Nº 14');
+  assert.equal(resolveLockerMemberNumber(lockers[2]), null);
+  assert.equal(formatLockerMemberNumberShort(lockers[2]), null);
+
+  // Match by memberCode / memberNumber even when claimed UID differs from reception pilot ID
+  const unaiMatches = findMemberRentedLockers(lockers, {
+    id: 'uid_unai_google',
+    uid: 'uid_unai_google',
+    memberCode: 'FD-0003',
+    memberNumber: 3,
+  });
+  assert.equal(unaiMatches.length, 1);
+  assert.equal(unaiMatches[0].lockerNumber, 3);
+
+  // Match by mirrored lockerNumber fallback when gymLockers list has not loaded yet
+  const mirroredFallback = findMemberRentedLockers([], {
+    id: 'uid_carlos',
+    memberCode: 'FD-0008',
+    memberNumber: 8,
+    lockerNumber: 19,
+  });
+  assert.equal(mirroredFallback.length, 1);
+  assert.equal(mirroredFallback[0].lockerNumber, 19);
+  assert.equal(mirroredFallback[0].lockerId, 'taquilla_19');
+  assert.equal(mirroredFallback[0].memberNumber, 8);
 });

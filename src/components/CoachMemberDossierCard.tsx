@@ -12,6 +12,7 @@ import {
   CreditCard,
   Dumbbell,
   Flame,
+  KeyRound,
   ShieldAlert,
   Sparkles,
   Ticket,
@@ -20,6 +21,7 @@ import {
 import type { ActivityPack, MuscleGroup } from '../types/gym';
 import type { MemberDossierSummary } from '../utils/coachInsights';
 import { formatMembershipDisplay } from '../utils/direccionLogic';
+import { formatLockerLabel, getLockerZone } from '../utils/lockerLogic';
 import { MemberAvatar, MemberPhotoLightbox } from './MemberPhotoTools';
 
 interface CoachMemberDossierCardProps {
@@ -58,6 +60,7 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
     totalRemainingPackClasses,
     completedChallengesCount,
     monthlyAttendedCount,
+    rentedLockers,
   } = dossier;
 
   const isGold = accentTheme === 'gold';
@@ -184,6 +187,33 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
                     {completedChallengesCount === 1 ? 'reto cumplido' : 'retos cumplidos'}
                   </span>
                 </span>
+
+                {/* Gym Locker Status & Assigned Number */}
+                {rentedLockers.length > 0 ? (
+                  rentedLockers.map((locker) => {
+                    const isBoys = getLockerZone(locker.lockerNumber) === 'chicos';
+                    return (
+                      <span
+                        key={locker.lockerId}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border-2 text-xs font-mono font-black ${
+                          isBoys
+                            ? 'bg-[#041824] border-[#00E5FF] text-[#7CF5FF] shadow-[0_0_10px_rgba(0,229,255,0.45)]'
+                            : 'bg-[#240417] border-[#FF2E93] text-[#FF85C2] shadow-[0_0_10px_rgba(255,46,147,0.45)]'
+                        }`}
+                      >
+                        <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {formatLockerLabel(locker.lockerNumber)} ({isBoys ? 'Chicos' : 'Chicas'})
+                        </span>
+                      </span>
+                    );
+                  })
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0D121B] border border-white/10 text-xs font-medium text-slate-400">
+                    <KeyRound className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span>Sin taquilla</span>
+                  </span>
+                )}
               </div>
             </div>
           </div>

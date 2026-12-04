@@ -384,6 +384,7 @@ export interface MemberProfile {
   feeStatus: FeeStatus;
   billingDay: number;
   paidUntilDateIso?: string; // YYYY-MM-DD: day paid period ends & QR auto-locks until renewed
+  lockerNumber?: number; // 1..50 assigned gym locker (0 or undefined = none)
   monthlyFee: number;
   standardFee: number;
   founderDiscountCafePct: number;
@@ -421,6 +422,7 @@ export interface ClubMemberRecord {
   monthlyFee: number;
   billingDay?: number;
   paidUntilDateIso?: string;
+  lockerNumber?: number;
   feeStatus?: FeeStatus;
   daysSinceLastVisit: number;
   lastVisitLabel: string;
@@ -709,6 +711,7 @@ export interface GymLocker {
   status: GymLockerStatus;
   memberId?: string;
   memberCode?: string;
+  memberNumber?: number;
   memberName?: string;
   monthlyPriceEur: number;
   billingMonthKey?: string; // YYYY-MM
@@ -734,6 +737,7 @@ export interface MemberEmailLink {
   monthlyFee: number;
   billingDay?: number;
   paidUntilDateIso?: string;
+  lockerNumber?: number;
   loyaltyPoints?: number;
   activityPacks?: ActivityPack[];
   assignedCoach: string;

@@ -214,7 +214,11 @@ import type {
   StrengthLiftAttempt,
   TeljuMachine,
 } from './types/gym';
-import { DEFAULT_LOCKER_PRICE_EUR, formatLockerId } from './utils/lockerLogic';
+import {
+  DEFAULT_LOCKER_PRICE_EUR,
+  findMemberRentedLockers,
+  formatLockerId,
+} from './utils/lockerLogic';
 import {
   computeDefaultPaidUntilDateIso,
   isMembershipExpiredByDate,
@@ -948,6 +952,7 @@ export default function App() {
                 ? selfDoc.loyaltyPoints
                 : prev.profile.loyaltyPoints,
             memberNumber: selfDoc.memberNumber ?? prev.profile.memberNumber,
+            lockerNumber: selfDoc.lockerNumber,
             activityPacks:
               Array.isArray(selfDoc.activityPacks) && selfDoc.activityPacks.length > 0
                 ? selfDoc.activityPacks
@@ -3331,6 +3336,7 @@ export default function App() {
               monthlyFee: matchedLink.monthlyFee,
               billingDay: matchedLink.billingDay ?? prev.profile.billingDay,
               paidUntilDateIso: matchedLink.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
+              lockerNumber: matchedLink.lockerNumber ?? prev.profile.lockerNumber,
               activityPacks:
                 Array.isArray(matchedLink.activityPacks) &&
                 matchedLink.activityPacks.length > 0
@@ -3598,16 +3604,27 @@ export default function App() {
   }, [localGymLockers, liveGymLockers]);
 
   const memberOwnRentedLockers = useMemo<GymLocker[]>(() => {
-    const uid = authUser?.uid || state.profile.memberId;
-    return effectiveGymLockers.filter(
-      (l) => l.status === 'alquilada' && Boolean(uid) && l.memberId === uid
-    );
-  }, [effectiveGymLockers, authUser?.uid, state.profile.memberId]);
+    return findMemberRentedLockers(effectiveGymLockers, {
+      id: authUser?.uid || state.profile.memberId,
+      uid: authUser?.uid,
+      memberCode: state.profile.founderNumber,
+      memberNumber: state.profile.memberNumber,
+      lockerNumber: state.profile.lockerNumber,
+    });
+  }, [
+    effectiveGymLockers,
+    authUser?.uid,
+    state.profile.memberId,
+    state.profile.founderNumber,
+    state.profile.memberNumber,
+    state.profile.lockerNumber,
+  ]);
 
   const handleRentGymLocker = async (params: {
     lockerNumber: number;
     memberId?: string;
     memberCode?: string;
+    memberNumber?: number;
     memberName: string;
     monthlyPriceEur: number;
     billingMonthKey: string;
@@ -3621,6 +3638,7 @@ export default function App() {
       status: 'alquilada',
       memberId: params.memberId,
       memberCode: params.memberCode,
+      memberNumber: params.memberNumber,
       memberName: params.memberName,
       monthlyPriceEur: params.monthlyPriceEur,
       billingMonthKey: params.billingMonthKey,
@@ -3636,6 +3654,18 @@ export default function App() {
       ...prev.filter((l) => l.lockerNumber !== params.lockerNumber),
       optimistic,
     ]);
+    if (
+      params.memberId &&
+      (params.memberId === authUser?.uid || params.memberId === state.profile.memberId)
+    ) {
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          lockerNumber: params.lockerNumber,
+        },
+      }));
+    }
     if (authUser && isLiveAdmin) {
       const saved = await rentGymLockerInCloud({
         ...params,
@@ -3653,6 +3683,7 @@ export default function App() {
   const handleReleaseGymLocker = async (
     lockerNumber: number
   ): Promise<{ savedToCloud: boolean; locker: GymLocker }> => {
+    const previousLocker = effectiveGymLockers.find((l) => l.lockerNumber === lockerNumber);
     const releasedLocal: GymLocker = {
       lockerId: formatLockerId(lockerNumber),
       lockerNumber,
@@ -3667,9 +3698,19 @@ export default function App() {
       ...prev.filter((l) => l.lockerNumber !== lockerNumber),
       releasedLocal,
     ]);
+    if (state.profile.lockerNumber === lockerNumber) {
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          lockerNumber: undefined,
+        },
+      }));
+    }
     if (authUser && isLiveAdmin) {
       const saved = await releaseGymLockerInCloud({
         lockerNumber,
+        previousMemberId: previousLocker?.memberId,
         updatedByUid: authUser.uid,
       });
       setLiveGymLockers((prev) => [
@@ -5484,6 +5525,7 @@ export default function App() {
             liveWorkoutLogs={liveWorkoutLogs}
             liveClassBookings={liveClassBookings}
             classes={state.classes}
+            gymLockers={effectiveGymLockers}
             currentMemberAvatarUrl={state.profile.avatarUrl}
             coachRoutines={mergedCoachRoutines}
             directMessages={mergedDirectMessages}
@@ -5612,6 +5654,7 @@ export default function App() {
                 onNavigate={setActiveTab}
                 onOpenAccessPass={() => setIsAccessModalOpen(true)}
                 onOpenProfileModal={() => setIsProfileModalOpen(true)}
+                rentedLockers={memberOwnRentedLockers}
               />
             )}
 

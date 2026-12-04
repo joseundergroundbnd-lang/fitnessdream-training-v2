@@ -8,6 +8,7 @@ import {
   Clock,
   Dumbbell,
   Flame,
+  KeyRound,
   QrCode,
   RotateCcw,
   ShieldAlert,
@@ -20,10 +21,12 @@ import type {
   CompletedWorkout,
   ConstancyPeriod,
   GymClassSession,
+  GymLocker,
   MainTab,
   MemberProfile,
   PeerWorkoutChallenge,
 } from '../types/gym';
+import { getLockerZone } from '../utils/lockerLogic';
 import {
   buildWeeklyRingSchedule,
   computeConstancyPeriodStats,
@@ -44,6 +47,7 @@ interface HomeViewProps {
   onNavigate: (tab: MainTab) => void;
   onOpenAccessPass: () => void;
   onOpenProfileModal: () => void;
+  rentedLockers?: GymLocker[];
 }
 
 const PERIOD_OPTIONS: { id: ConstancyPeriod; label: string }[] = [
@@ -66,6 +70,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onNavigate,
   onOpenAccessPass,
   onOpenProfileModal,
+  rentedLockers = [],
 }) => {
   const [period, setPeriod] = useState<ConstancyPeriod>('semanal');
   const [selectedDayIso, setSelectedDayIso] = useState<string | null>(null);
@@ -220,6 +225,29 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <p className="text-[10px] text-slate-400 uppercase tracking-wider">Código Socio</p>
               <p className="text-sm font-mono font-bold text-white">{profile.founderNumber}</p>
             </div>
+            {rentedLockers.length > 0 && (
+              <div
+                className={`px-3.5 py-2 rounded-xl border-2 text-center sm:text-left ${
+                  getLockerZone(rentedLockers[0].lockerNumber) === 'chicos'
+                    ? 'bg-[#041824] border-[#00E5FF] shadow-[0_0_10px_rgba(0,229,255,0.4)]'
+                    : 'bg-[#240417] border-[#FF2E93] shadow-[0_0_10px_rgba(255,46,147,0.4)]'
+                }`}
+              >
+                <p
+                  className={`text-[10px] uppercase tracking-wider font-bold flex items-center justify-center sm:justify-start gap-1 ${
+                    getLockerZone(rentedLockers[0].lockerNumber) === 'chicos'
+                      ? 'text-[#7CF5FF]'
+                      : 'text-[#FF85C2]'
+                  }`}
+                >
+                  <KeyRound className="w-3 h-3" />
+                  Mi Taquilla
+                </p>
+                <p className="text-sm font-mono font-black text-white">
+                  #{String(rentedLockers[0].lockerNumber).padStart(2, '0')}
+                </p>
+              </div>
+            )}
           </div>
         </div>
 

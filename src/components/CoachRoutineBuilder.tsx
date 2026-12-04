@@ -50,6 +50,7 @@ import type {
   DirectMessage,
   FeeStatus,
   GymClassSession,
+  GymLocker,
   MemberSuggestion,
   MuscleGroup,
   PyramidPreset,
@@ -82,6 +83,11 @@ import { mergeCoachDirectoryMembers } from '../utils/memberSync';
 import { matchesMemberSearchQuery } from '../utils/accountingLogic';
 import type { NotificationPermissionState } from '../utils/notifications';
 import { buildMemberDossierSummary } from '../utils/coachInsights';
+import {
+  findMemberRentedLockers,
+  formatLockerLabel,
+  getLockerZone,
+} from '../utils/lockerLogic';
 import { ClubBulletinBoardPanel } from './ClubBulletinBoardPanel';
 import { CoachClassDemandPanel } from './CoachClassDemandPanel';
 import { CoachMemberDossierCard } from './CoachMemberDossierCard';
@@ -104,6 +110,7 @@ interface CoachRoutineBuilderProps {
   liveWorkoutLogs?: LiveWorkoutLogDoc[];
   liveClassBookings?: LiveClassBookingDoc[];
   classes?: GymClassSession[];
+  gymLockers?: GymLocker[];
   currentMemberAvatarUrl?: string | null;
   coachRoutines: CoachRoutine[];
   directMessages?: DirectMessage[];
@@ -186,6 +193,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
   liveWorkoutLogs = [],
   liveClassBookings = [],
   classes = INITIAL_CLASSES,
+  gymLockers = [],
   currentMemberAvatarUrl = null,
   coachRoutines,
   directMessages = [],
@@ -465,6 +473,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
       coachRoutines,
       currentMemberUid: authUser?.uid ?? null,
       currentMemberAvatarUrl,
+      gymLockers,
     });
   }, [
     selectedRecipient,
@@ -475,6 +484,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
     coachRoutines,
     authUser?.uid,
     currentMemberAvatarUrl,
+    gymLockers,
   ]);
 
   const activeChatMemberRecord = useMemo(() => {
@@ -505,6 +515,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
       coachRoutines,
       currentMemberUid: authUser?.uid ?? null,
       currentMemberAvatarUrl,
+      gymLockers,
     });
   }, [
     activeChatMemberRecord,
@@ -515,6 +526,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
     coachRoutines,
     authUser?.uid,
     currentMemberAvatarUrl,
+    gymLockers,
   ]);
 
   const weeklyBookedClassesCount = useMemo(() => {
@@ -1450,6 +1462,13 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 const memberAvatar =
                   member.avatarUrl ||
                   (authUser && member.uid === authUser.uid ? currentMemberAvatarUrl : null);
+                const memberLockers = findMemberRentedLockers(gymLockers, {
+                  id: member.id,
+                  uid: member.uid,
+                  memberCode: member.memberCode,
+                  memberNumber: member.memberNumber,
+                  lockerNumber: member.lockerNumber,
+                });
                 return (
                   <button
                     key={member.id}
@@ -1507,9 +1526,26 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                             {member.feeStatus === 'al-dia' ? 'Al día' : 'Cuota pendiente'}
                           </span>
                         </p>
-                        <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                          {member.goal || 'Sala general'} · Coach {member.assignedCoach}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                          <p className="text-[11px] text-slate-400 truncate">
+                            {member.goal || 'Sala general'} · Coach {member.assignedCoach}
+                          </p>
+                          {memberLockers.map((locker) => {
+                            const isGirls = getLockerZone(locker.lockerNumber) === 'chicas';
+                            return (
+                              <span
+                                key={locker.lockerId}
+                                className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                                  isGirls
+                                    ? 'bg-[#FF2E93]/15 border-[#FF2E93]/60 text-[#FF8EC4]'
+                                    : 'bg-[#00E5FF]/15 border-[#00E5FF]/60 text-[#7CEEFF]'
+                                }`}
+                              >
+                                {formatLockerLabel(locker.lockerNumber)}
+                              </span>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                     {isSelected && <UserCheck className="w-5 h-5 text-[#00A8FF] shrink-0" />}
