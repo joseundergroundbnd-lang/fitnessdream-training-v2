@@ -67,7 +67,10 @@ import type {
 import {
   classifyHourlySaturation,
   computeClassOccupancyMetrics,
+  formatDateEsFromIso,
   getAtRiskMembers,
+  isMembershipExpiredByDate,
+  resolveEffectiveFeeStatus,
 } from '../utils/gymLogic';
 import {
   buildBillingPeriodConcept,
@@ -546,7 +549,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const filteredDirectoryMembers = useMemo(() => {
     const q = userSearch.trim();
     return directoryMembers.filter((m) => {
-      if (userFilter === 'pendiente' && m.feeStatus !== 'pendiente') return false;
+      if (
+        userFilter === 'pendiente' &&
+        resolveEffectiveFeeStatus(m.feeStatus, m.paidUntilDateIso) !== 'pendiente'
+      ) {
+        return false;
+      }
       if (userFilter === 'bonos' && (!m.activityPacks || m.activityPacks.length === 0)) {
         return false;
       }
@@ -676,11 +684,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     if (!activeDirectoryMember) return;
     setBusyUserAction(true);
     try {
-      const next: FeeStatus = activeDirectoryMember.feeStatus === 'al-dia' ? 'pendiente' : 'al-dia';
+      const currentEffective = resolveEffectiveFeeStatus(
+        activeDirectoryMember.feeStatus,
+        activeDirectoryMember.paidUntilDateIso
+      );
+      const next: FeeStatus = currentEffective === 'al-dia' ? 'pendiente' : 'al-dia';
       await onToggleLiveMemberFee(activeDirectoryMember.id, next);
       setUserActionNotice(
         `Cuota de ${activeDirectoryMember.name} actualizada a ${
-          next === 'al-dia' ? 'Al día' : 'Pendiente'
+          next === 'al-dia' ? 'Al día (QR Verde)' : 'Pendiente (QR Bloqueado)'
         }.`
       );
       window.setTimeout(() => setUserActionNotice(null), 3500);
@@ -1170,7 +1182,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   {
                     id: 'pendiente',
                     label: `Impagos (${
-                      directoryMembers.filter((m) => m.feeStatus === 'pendiente').length
+                      directoryMembers.filter(
+                        (m) =>
+                          resolveEffectiveFeeStatus(m.feeStatus, m.paidUntilDateIso) === 'pendiente'
+                      ).length
                     })`,
                   },
                   { id: 'bonos', label: 'Con Bonos' },
@@ -1199,7 +1214,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               ) : (
                 filteredDirectoryMembers.map((m) => {
                   const isSelected = activeDirectoryMember?.id === m.id;
-                  const isOverdue = m.feeStatus === 'pendiente';
+                  const effectiveStatus = resolveEffectiveFeeStatus(
+                    m.feeStatus,
+                    m.paidUntilDateIso
+                  );
+                  const isOverdue = effectiveStatus === 'pendiente';
+                  const isExpiredDate = isMembershipExpiredByDate(m.paidUntilDateIso);
                   const planText = formatMembershipDisplay(m.tier, m.monthlyFee).planLabel;
                   const isConfirmingRowDelete = confirmDeleteMemberId === m.id;
                   const displayNum =
@@ -1249,7 +1269,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 isOverdue ? 'text-rose-400' : 'text-emerald-400'
                               }`}
                             >
-                              · {isOverdue ? 'Pendiente' : 'Al día'}
+                              ·{' '}
+                              {isOverdue
+                                ? isExpiredDate && m.paidUntilDateIso
+                                  ? `Vencida ${formatDateEsFromIso(m.paidUntilDateIso)}`
+                                  : 'Pendiente'
+                                : m.paidUntilDateIso
+                                  ? `Al día · Hasta ${formatDateEsFromIso(m.paidUntilDateIso)}`
+                                  : 'Al día'}
                             </span>
                           </div>
                         </button>
@@ -1353,13 +1380,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           disabled={busyUserAction}
                           onClick={() => void handleToggleActiveMemberFee()}
                           className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold cursor-pointer ${
-                            activeDirectoryMember.feeStatus === 'pendiente'
+                            resolveEffectiveFeeStatus(
+                              activeDirectoryMember.feeStatus,
+                              activeDirectoryMember.paidUntilDateIso
+                            ) === 'pendiente'
                               ? 'bg-emerald-500 hover:bg-emerald-400 text-[#04070D]'
                               : 'bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/45 text-rose-200'
                           }`}
                         >
-                          {activeDirectoryMember.feeStatus === 'pendiente'
-                            ? 'Marcar cuota al día'
+                          {resolveEffectiveFeeStatus(
+                            activeDirectoryMember.feeStatus,
+                            activeDirectoryMember.paidUntilDateIso
+                          ) === 'pendiente'
+                            ? 'Marcar cuota al día (QR Verde)'
                             : 'Marcar cuota pendiente'}
                         </button>
 

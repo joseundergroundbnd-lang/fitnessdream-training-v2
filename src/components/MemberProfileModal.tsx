@@ -30,6 +30,11 @@ import type {
   MemberProfile,
 } from '../types/gym';
 import { formatLockerLabel } from '../utils/lockerLogic';
+import {
+  formatDateEsFromIso,
+  isMembershipExpiredByDate,
+  resolveEffectiveFeeStatus,
+} from '../utils/gymLogic';
 import { getDisplayAlias } from '../utils/memberExperience';
 import {
   extractNumberFromMemberCode,
@@ -203,7 +208,13 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
 
   if (!isOpen) return null;
 
-  const isOverdue = profile.feeStatus === 'pendiente';
+  const effectiveFeeStatus = resolveEffectiveFeeStatus(
+    profile.feeStatus,
+    profile.paidUntilDateIso
+  );
+  const isOverdue = effectiveFeeStatus === 'pendiente';
+  const isExpiredByDate = isMembershipExpiredByDate(profile.paidUntilDateIso);
+  const formattedPaidUntil = formatDateEsFromIso(profile.paidUntilDateIso);
   const totalRemainingPackClasses = profile.activityPacks.reduce(
     (acc, p) => acc + Math.max(0, p.totalClasses - p.usedClasses),
     0
@@ -463,12 +474,16 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                     {isOverdue ? (
                       <>
                         <ShieldAlert className="w-4 h-4" />
-                        Cuota pendiente
+                        {isExpiredByDate && formattedPaidUntil
+                          ? `Cuota vencida (${formattedPaidUntil}) · QR bloqueado`
+                          : 'Cuota pendiente'}
                       </>
                     ) : (
                       <>
                         <CheckCircle2 className="w-4 h-4" />
-                        Al corriente de pago
+                        {formattedPaidUntil
+                          ? `QR Verde · Pagado hasta ${formattedPaidUntil}`
+                          : 'Al corriente de pago'}
                       </>
                     )}
                   </span>
@@ -485,11 +500,27 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                     </p>
                   </div>
                   <div>
-                    <p className="text-[11px] text-slate-400">Día de cobro</p>
-                    <p className="text-sm font-bold font-mono tabular-nums text-white mt-0.5">
-                      Día {profile.billingDay} de cada mes
+                    <p className="text-[11px] text-slate-400">
+                      {formattedPaidUntil ? 'Fin mes pagado / Próximo pago' : 'Día de cobro'}
                     </p>
-                    <p className="text-[11px] text-slate-500">Gestionado por Recepción</p>
+                    <p
+                      className={`text-sm font-bold font-mono tabular-nums mt-0.5 ${
+                        formattedPaidUntil
+                          ? isOverdue
+                            ? 'text-rose-300'
+                            : 'text-emerald-300'
+                          : 'text-white'
+                      }`}
+                    >
+                      {formattedPaidUntil || `Día ${profile.billingDay} de cada mes`}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {formattedPaidUntil
+                        ? isOverdue
+                          ? 'QR bloqueado hasta renovar en Dirección'
+                          : `Día de cobro: día ${profile.billingDay}`
+                        : 'Gestionado por Recepción'}
+                    </p>
                   </div>
                   <div>
                     <p className="text-[11px] text-slate-400">Nº Socio oficial</p>

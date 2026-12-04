@@ -144,6 +144,7 @@ export interface MemberSaleMembershipUpdate {
   tier?: MembershipTier;
   monthlyFee?: number;
   billingDay?: number;
+  paidUntilDateIso?: string;
   addToroPacks?: Array<{
     discipline: 'Jiu-Jitsu' | 'Boxeo' | 'Jumping Fitness';
     totalClasses: number;

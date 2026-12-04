@@ -214,8 +214,11 @@ import type {
   StrengthLiftAttempt,
   TeljuMachine,
 } from './types/gym';
-import { formatLockerId } from './utils/lockerLogic';
+import { DEFAULT_LOCKER_PRICE_EUR, formatLockerId } from './utils/lockerLogic';
 import {
+  computeDefaultPaidUntilDateIso,
+  isMembershipExpiredByDate,
+  resolveEffectiveFeeStatus,
   transitionFriendshipStatus,
   transitionPeerChallengeStatus,
 } from './utils/gymLogic';
@@ -640,6 +643,7 @@ export default function App() {
         tier?: MembershipTier;
         monthlyFee?: number;
         billingDay?: number;
+        paidUntilDateIso?: string;
         loyaltyPoints?: number;
         activityPacks?: ActivityPack[];
       }
@@ -938,6 +942,7 @@ export default function App() {
             feeStatus: selfDoc.feeStatus,
             monthlyFee: selfDoc.monthlyFee,
             billingDay: selfDoc.billingDay ?? prev.profile.billingDay,
+            paidUntilDateIso: selfDoc.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
             loyaltyPoints:
               typeof selfDoc.loyaltyPoints === 'number'
                 ? selfDoc.loyaltyPoints
@@ -1408,6 +1413,7 @@ export default function App() {
         feeStatus: localDemoFeeOverrides[m.id] ?? m.feeStatus ?? 'pendiente',
         monthlyFee: ov?.monthlyFee ?? m.monthlyFee,
         billingDay: ov?.billingDay ?? m.billingDay ?? 1,
+        paidUntilDateIso: ov?.paidUntilDateIso ?? m.paidUntilDateIso,
         loyaltyPoints: ov?.loyaltyPoints ?? 0,
         activityPacks: ov?.activityPacks ?? [],
         streakDays: m.streakDays,
@@ -1932,12 +1938,29 @@ export default function App() {
     const effectiveAdmin = Boolean(
       authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
     );
+    const currentMemberSnapshot =
+      liveMembers.find((m) => m.id === memberId) ??
+      localDemoMembers.find((m) => m.id === memberId);
+    const renewedPaidUntilIso =
+      nextStatus === 'al-dia' &&
+      isMembershipExpiredByDate(currentMemberSnapshot?.paidUntilDateIso)
+        ? computeDefaultPaidUntilDateIso('mensualidad')
+        : undefined;
+
     if (effectiveAdmin) {
       const existingLive = liveMembers.find((m) => m.id === memberId);
       if (existingLive) {
-        await setLiveMemberFeeStatus(memberId, nextStatus);
+        await setLiveMemberFeeStatus(memberId, nextStatus, renewedPaidUntilIso);
         setLiveMembers((prev) =>
-          prev.map((m) => (m.id === memberId ? { ...m, feeStatus: nextStatus } : m))
+          prev.map((m) =>
+            m.id === memberId
+              ? {
+                  ...m,
+                  feeStatus: nextStatus,
+                  ...(renewedPaidUntilIso ? { paidUntilDateIso: renewedPaidUntilIso } : {}),
+                }
+              : m
+          )
         );
         return;
       }
@@ -1946,6 +1969,7 @@ export default function App() {
         const synced = await upsertLiveMemberRecord({
           ...seededOrLocal,
           feeStatus: nextStatus,
+          ...(renewedPaidUntilIso ? { paidUntilDateIso: renewedPaidUntilIso } : {}),
         });
         setLiveMembers((prev) => [synced, ...prev.filter((m) => m.id !== synced.id)]);
         return;
@@ -1958,10 +1982,25 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       walkInMembers: prev.walkInMembers.map((m) =>
-        m.id === memberId ? { ...m, feeStatus: nextStatus } : m
+        m.id === memberId
+          ? {
+              ...m,
+              feeStatus: nextStatus,
+              ...(renewedPaidUntilIso ? { paidUntilDateIso: renewedPaidUntilIso } : {}),
+            }
+          : m
       ),
     }));
     setLocalDemoFeeOverrides((prev) => ({ ...prev, [memberId]: nextStatus }));
+    if (renewedPaidUntilIso) {
+      setLocalDemoSettingsOverrides((prev) => ({
+        ...prev,
+        [memberId]: {
+          ...prev[memberId],
+          paidUntilDateIso: renewedPaidUntilIso,
+        },
+      }));
+    }
   };
 
   const handleUpdateMemberReceptionSettings = async (
@@ -1970,6 +2009,7 @@ export default function App() {
       tier?: MembershipTier;
       monthlyFee?: number;
       billingDay?: number;
+      paidUntilDateIso?: string;
       loyaltyPoints?: number;
       activityPacks?: ActivityPack[];
     }
@@ -1997,6 +2037,7 @@ export default function App() {
                   tier: updates.tier ?? m.tier,
                   monthlyFee: nextMonthlyFee ?? m.monthlyFee,
                   billingDay: updates.billingDay ?? m.billingDay,
+                  paidUntilDateIso: updates.paidUntilDateIso ?? m.paidUntilDateIso,
                   loyaltyPoints:
                     typeof updates.loyaltyPoints === 'number'
                       ? updates.loyaltyPoints
@@ -2015,6 +2056,7 @@ export default function App() {
           tier: updates.tier ?? seededOrLocal.tier,
           monthlyFee: nextMonthlyFee ?? seededOrLocal.monthlyFee,
           billingDay: updates.billingDay ?? seededOrLocal.billingDay,
+          paidUntilDateIso: updates.paidUntilDateIso ?? seededOrLocal.paidUntilDateIso,
           loyaltyPoints:
             typeof updates.loyaltyPoints === 'number'
               ? updates.loyaltyPoints
@@ -2051,6 +2093,7 @@ export default function App() {
             tier: updates.tier ?? prev.profile.tier,
             monthlyFee: nextMonthlyFee ?? prev.profile.monthlyFee,
             billingDay: updates.billingDay ?? prev.profile.billingDay,
+            paidUntilDateIso: updates.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
             loyaltyPoints:
               typeof updates.loyaltyPoints === 'number'
                 ? updates.loyaltyPoints
@@ -2073,6 +2116,7 @@ export default function App() {
                 tier: updates.tier ?? m.tier,
                 monthlyFee: nextMonthlyFee ?? m.monthlyFee,
                 billingDay: updates.billingDay ?? m.billingDay,
+                paidUntilDateIso: updates.paidUntilDateIso ?? m.paidUntilDateIso,
                 loyaltyPoints:
                   typeof updates.loyaltyPoints === 'number'
                     ? updates.loyaltyPoints
@@ -2090,6 +2134,9 @@ export default function App() {
         ...(prev[memberId] ?? {}),
         ...(updates.tier !== undefined ? { tier: updates.tier, monthlyFee: nextMonthlyFee } : {}),
         ...(updates.billingDay !== undefined ? { billingDay: updates.billingDay } : {}),
+        ...(updates.paidUntilDateIso !== undefined
+          ? { paidUntilDateIso: updates.paidUntilDateIso }
+          : {}),
         ...(updates.loyaltyPoints !== undefined ? { loyaltyPoints: updates.loyaltyPoints } : {}),
         ...(updates.activityPacks !== undefined ? { activityPacks: updates.activityPacks } : {}),
       },
@@ -2708,6 +2755,7 @@ export default function App() {
         tier?: MembershipTier;
         monthlyFee?: number;
         billingDay?: number;
+        paidUntilDateIso?: string;
         activityPacks?: ActivityPack[];
       } = {};
       if (resolvedTier !== undefined) settingsPayload.tier = resolvedTier;
@@ -2716,6 +2764,9 @@ export default function App() {
       }
       if (typeof memberUpdate?.billingDay === 'number') {
         settingsPayload.billingDay = memberUpdate.billingDay;
+      }
+      if (memberUpdate?.paidUntilDateIso) {
+        settingsPayload.paidUntilDateIso = memberUpdate.paidUntilDateIso;
       }
       if (packsChanged) {
         settingsPayload.activityPacks = nextPacks;
@@ -3279,6 +3330,7 @@ export default function App() {
               feeStatus: matchedLink.feeStatus,
               monthlyFee: matchedLink.monthlyFee,
               billingDay: matchedLink.billingDay ?? prev.profile.billingDay,
+              paidUntilDateIso: matchedLink.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
               activityPacks:
                 Array.isArray(matchedLink.activityPacks) &&
                 matchedLink.activityPacks.length > 0
@@ -3605,7 +3657,7 @@ export default function App() {
       lockerId: formatLockerId(lockerNumber),
       lockerNumber,
       status: 'disponible',
-      monthlyPriceEur: 10,
+      monthlyPriceEur: DEFAULT_LOCKER_PRICE_EUR,
       updatedAtLabel: new Date().toLocaleTimeString('es-ES', {
         hour: '2-digit',
         minute: '2-digit',
@@ -3698,13 +3750,20 @@ export default function App() {
   };
 
   const handleSetFeeStatus = (status: FeeStatus) => {
-    setState((prev) => ({
-      ...prev,
-      profile: {
-        ...prev.profile,
-        feeStatus: status,
-      },
-    }));
+    setState((prev) => {
+      const renewedPaidUntil =
+        status === 'al-dia' && isMembershipExpiredByDate(prev.profile.paidUntilDateIso)
+          ? computeDefaultPaidUntilDateIso('mensualidad')
+          : prev.profile.paidUntilDateIso;
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          feeStatus: status,
+          paidUntilDateIso: renewedPaidUntil,
+        },
+      };
+    });
   };
 
   const handleToggleHabit = (habitId: string) => {
@@ -3717,7 +3776,12 @@ export default function App() {
   };
 
   const handleCheckIn = () => {
-    if (state.profile.feeStatus === 'pendiente') return;
+    if (
+      resolveEffectiveFeeStatus(state.profile.feeStatus, state.profile.paidUntilDateIso) ===
+      'pendiente'
+    ) {
+      return;
+    }
     const now = new Date();
     const formatted = `${String(now.getHours()).padStart(2, '0')}:${String(
       now.getMinutes()
@@ -5029,9 +5093,12 @@ export default function App() {
                   type="button"
                   onClick={() => setIsAccessModalOpen(true)}
                   className={`min-h-[38px] px-2.5 sm:px-4 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    state.profile.feeStatus === 'pendiente'
+                    resolveEffectiveFeeStatus(
+                      state.profile.feeStatus,
+                      state.profile.paidUntilDateIso
+                    ) === 'pendiente'
                       ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                      : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D]'
+                      : 'bg-emerald-500 hover:bg-emerald-400 text-[#04070D]'
                   }`}
                 >
                   <QrCode className="w-4 h-4 shrink-0" />

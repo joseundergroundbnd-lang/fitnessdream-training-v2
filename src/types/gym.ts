@@ -383,6 +383,7 @@ export interface MemberProfile {
   tier: MembershipTier;
   feeStatus: FeeStatus;
   billingDay: number;
+  paidUntilDateIso?: string; // YYYY-MM-DD: day paid period ends & QR auto-locks until renewed
   monthlyFee: number;
   standardFee: number;
   founderDiscountCafePct: number;
@@ -419,6 +420,7 @@ export interface ClubMemberRecord {
   plan: MembershipTier;
   monthlyFee: number;
   billingDay?: number;
+  paidUntilDateIso?: string;
   feeStatus?: FeeStatus;
   daysSinceLastVisit: number;
   lastVisitLabel: string;
@@ -699,6 +701,7 @@ export interface MemberInvoice {
 }
 
 export type GymLockerStatus = 'disponible' | 'alquilada';
+export type LockerZone = 'chicos' | 'chicas';
 
 export interface GymLocker {
   lockerId: string; // taquilla_01 .. taquilla_50
@@ -730,6 +733,7 @@ export interface MemberEmailLink {
   feeStatus: FeeStatus;
   monthlyFee: number;
   billingDay?: number;
+  paidUntilDateIso?: string;
   loyaltyPoints?: number;
   activityPacks?: ActivityPack[];
   assignedCoach: string;

@@ -117,6 +117,7 @@ service cloud.firestore {
           'feeStatus',
           'monthlyFee',
           'billingDay',
+          'paidUntilDateIso',
           'loyaltyPoints',
           'activityPacks',
           'completedChallengesCount',
@@ -146,6 +147,7 @@ service cloud.firestore {
         && data.feeStatus in ['al-dia', 'pendiente']
         && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 2000
         && (!('billingDay' in data) || (data.billingDay is number && data.billingDay >= 1 && data.billingDay <= 28))
+        && (!('paidUntilDateIso' in data) || (data.paidUntilDateIso is string && data.paidUntilDateIso.size() == 10 && data.paidUntilDateIso.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
         && (!('loyaltyPoints' in data) || (data.loyaltyPoints is number && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000))
         && (!('activityPacks' in data) || (
           data.activityPacks is list
@@ -973,6 +975,7 @@ service cloud.firestore {
           'feeStatus',
           'monthlyFee',
           'billingDay',
+          'paidUntilDateIso',
           'loyaltyPoints',
           'activityPacks',
           'assignedCoach',
@@ -997,6 +1000,7 @@ service cloud.firestore {
         && data.feeStatus in ['al-dia', 'pendiente']
         && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 2000
         && (!('billingDay' in data) || (data.billingDay is number && data.billingDay >= 1 && data.billingDay <= 28))
+        && (!('paidUntilDateIso' in data) || (data.paidUntilDateIso is string && data.paidUntilDateIso.size() == 10 && data.paidUntilDateIso.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
         && (!('loyaltyPoints' in data) || (data.loyaltyPoints is number && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000))
         && (!('activityPacks' in data) || (
           data.activityPacks is list

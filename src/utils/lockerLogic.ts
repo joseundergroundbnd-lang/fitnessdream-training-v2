@@ -1,7 +1,12 @@
-import type { GymLocker } from '../types/gym';
+import type { GymLocker, LockerZone } from '../types/gym';
 
 export const TOTAL_GYM_LOCKERS = 50;
-export const DEFAULT_LOCKER_PRICE_EUR = 10;
+export const BOYS_LOCKER_MAX = 25;
+export const DEFAULT_LOCKER_PRICE_EUR = 5;
+
+export function getLockerZone(lockerNumber: number): LockerZone {
+  return lockerNumber <= BOYS_LOCKER_MAX ? 'chicos' : 'chicas';
+}
 
 export function formatLockerId(lockerNumber: number): string {
   const clamped = Math.max(1, Math.min(TOTAL_GYM_LOCKERS, Math.floor(lockerNumber)));
@@ -57,6 +62,10 @@ export interface LockerAvailabilityStats {
   total: number;
   rentedCount: number;
   availableCount: number;
+  boysAvailableCount: number;
+  boysRentedCount: number;
+  girlsAvailableCount: number;
+  girlsRentedCount: number;
   isSoldOut: boolean;
   firstAvailableNumber: number | null;
   availableNumbers: number[];
@@ -69,11 +78,19 @@ export function getLockerAvailabilityStats(board: GymLocker[]): LockerAvailabili
   const availableNumbers = fullBoard
     .filter((l) => l.status === 'disponible')
     .map((l) => l.lockerNumber);
+  const boysAvailableCount = availableNumbers.filter((n) => n <= BOYS_LOCKER_MAX).length;
+  const girlsAvailableCount = availableNumbers.filter((n) => n > BOYS_LOCKER_MAX).length;
+  const boysRentedCount = BOYS_LOCKER_MAX - boysAvailableCount;
+  const girlsRentedCount = TOTAL_GYM_LOCKERS - BOYS_LOCKER_MAX - girlsAvailableCount;
 
   return {
     total: TOTAL_GYM_LOCKERS,
     rentedCount: rentedLockers.length,
     availableCount: availableNumbers.length,
+    boysAvailableCount,
+    boysRentedCount,
+    girlsAvailableCount,
+    girlsRentedCount,
     isSoldOut: availableNumbers.length === 0,
     firstAvailableNumber: availableNumbers.length > 0 ? availableNumbers[0] : null,
     availableNumbers,

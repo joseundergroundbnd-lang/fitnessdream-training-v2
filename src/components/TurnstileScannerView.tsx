@@ -37,6 +37,7 @@ import {
   formatMinutesAsHours,
   parseStaffQrPayload,
 } from '../utils/direccionLogic';
+import { resolveEffectiveFeeStatus } from '../utils/gymLogic';
 import { BOOTSTRAPPED_OWNER_EMAIL, OFFICIAL_GYM_EMAIL } from '../firebase';
 
 export interface StaffQrClockResult {
@@ -1238,7 +1239,9 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
               <span className="text-[11px] text-slate-400 mr-1">
                 {scannerMode === 'puntos' ? 'Probar suma de puntos:' : 'Probar socio:'}
               </span>
-              {quickTestMembers.map((m) => (
+              {quickTestMembers.map((m) => {
+                const effectiveStatus = resolveEffectiveFeeStatus(m.feeStatus, m.paidUntilDateIso);
+                return (
                 <button
                   key={m.id}
                   type="button"
@@ -1246,7 +1249,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                   className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
                     scannerMode === 'puntos'
                       ? 'bg-amber-500/15 border-amber-400/45 text-amber-200 hover:bg-amber-500/25'
-                      : m.feeStatus === 'pendiente'
+                      : effectiveStatus === 'pendiente'
                         ? 'bg-red-500/15 border-red-500/40 text-red-300 hover:bg-red-500/25'
                         : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
                   }`}
@@ -1254,12 +1257,13 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                   {m.name.split(' ')[0]} (
                   {scannerMode === 'puntos'
                     ? `+${computedPointsToAward} pts`
-                    : m.feeStatus === 'pendiente'
-                      ? 'Pendiente'
+                    : effectiveStatus === 'pendiente'
+                      ? 'Bloqueado'
                       : 'Al día'}
                   )
                 </button>
-              ))}
+                );
+              })}
 
               {scannerMode === 'acceso' && staffEmployees.length > 0 && onStaffQrClock && (
                 <>

@@ -10,7 +10,12 @@ import {
   X,
 } from 'lucide-react';
 import type { FeeStatus, MemberProfile } from '../types/gym';
-import { evaluateTurnstileAccess } from '../utils/gymLogic';
+import {
+  evaluateTurnstileAccess,
+  formatDateEsFromIso,
+  isMembershipExpiredByDate,
+  resolveEffectiveFeeStatus,
+} from '../utils/gymLogic';
 import {
   buildMemberQrPayload,
   generateMemberCodeFromUid,
@@ -48,11 +53,16 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
     }
   }, [isOpen]);
 
+  const effectiveFeeStatus = resolveEffectiveFeeStatus(
+    profile.feeStatus,
+    profile.paidUntilDateIso
+  );
+
   useEffect(() => {
-    if (profile.feeStatus === 'al-dia') {
+    if (effectiveFeeStatus === 'al-dia') {
       setAlarmTriggered(false);
     }
-  }, [profile.feeStatus]);
+  }, [effectiveFeeStatus]);
 
   if (!isOpen) return null;
 
@@ -63,8 +73,10 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
       ? generateMemberCodeFromUid(authUserUid)
       : sanitizeMemberCode(rawCode);
   const qrPayload = buildMemberQrPayload(memberUid, memberCode);
-  const isOverdue = profile.feeStatus === 'pendiente';
-  const accessEvaluation = evaluateTurnstileAccess(profile.feeStatus);
+  const accessEvaluation = evaluateTurnstileAccess(profile.feeStatus, profile.paidUntilDateIso);
+  const isOverdue = !accessEvaluation.allowed;
+  const isExpiredByDate = isMembershipExpiredByDate(profile.paidUntilDateIso);
+  const formattedPaidUntil = formatDateEsFromIso(profile.paidUntilDateIso);
 
   const handleScanTurnstile = () => {
     if (!canSimulateFee) return;
@@ -141,13 +153,21 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
               </div>
             </div>
             <div className="text-right shrink-0">
-              <p className="text-[11px] text-slate-400">Estado cuota</p>
+              <p className="text-[11px] text-slate-400">
+                {formattedPaidUntil ? 'Fin mes pagado' : 'Estado cuota'}
+              </p>
               <p
                 className={`text-xs font-bold ${
                   isOverdue ? 'text-red-400' : 'text-emerald-400'
                 }`}
               >
-                {isOverdue ? 'Pendiente de pago' : 'Al día'}
+                {isOverdue
+                  ? isExpiredByDate && formattedPaidUntil
+                    ? `Vencida (${formattedPaidUntil})`
+                    : 'Pendiente de pago'
+                  : formattedPaidUntil
+                    ? `Al día · Hasta ${formattedPaidUntil}`
+                    : 'Al día · Verde'}
               </p>
             </div>
           </div>
@@ -231,7 +251,9 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
           {/* Real ISO-Standard Scannable QR Container */}
           <div
             className={`rounded-2xl bg-white p-4 flex flex-col items-center border-4 transition-colors ${
-              alarmTriggered || isOverdue ? 'border-red-500' : 'border-emerald-400'
+              alarmTriggered || isOverdue
+                ? 'border-red-500 shadow-[0_0_24px_rgba(239,68,68,0.4)]'
+                : 'border-emerald-500 shadow-[0_0_24px_rgba(16,185,129,0.35)]'
             }`}
           >
             <RealQrCode
@@ -241,10 +263,22 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
               label={`Código QR de acceso ${memberCode}`}
             />
 
-            <div className="mt-2.5 flex items-center gap-2 text-xs text-slate-700 font-mono tabular-nums">
-              <span className="font-bold">{memberCode}</span>
-              <span aria-hidden="true">·</span>
-              <span>{isOverdue ? 'Cuota pendiente · Lector avisará en rojo' : 'Listo para el lector de recepción'}</span>
+            <div className="mt-2.5 flex items-center gap-2 text-xs font-mono tabular-nums">
+              <span className="font-bold text-slate-800">{memberCode}</span>
+              <span aria-hidden="true" className="text-slate-400">·</span>
+              <span
+                className={`font-bold ${
+                  isOverdue ? 'text-red-700' : 'text-emerald-700'
+                }`}
+              >
+                {isOverdue
+                  ? isExpiredByDate && formattedPaidUntil
+                    ? `BLOQUEADO · Venció ${formattedPaidUntil}`
+                    : 'BLOQUEADO · Pendiente de pago'
+                  : formattedPaidUntil
+                    ? `QR VERDE · Válido hasta ${formattedPaidUntil}`
+                    : 'QR VERDE · Listo para el lector'}
+              </span>
             </div>
           </div>
 

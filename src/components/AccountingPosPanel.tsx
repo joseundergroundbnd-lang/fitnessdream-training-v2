@@ -89,13 +89,22 @@ import {
 } from '../utils/accountingLogic';
 import { TORO_PACK_CATALOG } from '../utils/direccionLogic';
 import {
+  BOYS_LOCKER_MAX,
   DEFAULT_LOCKER_PRICE_EUR,
   TOTAL_GYM_LOCKERS,
   buildFullLockerBoard,
   canRentLocker,
   formatLockerLabel,
   getLockerAvailabilityStats,
+  getLockerZone,
 } from '../utils/lockerLogic';
+import {
+  computeDefaultPaidUntilDateIso,
+  formatDateEsFromIso,
+  isMembershipExpiredByDate,
+  isValidIsoDate,
+  resolveEffectiveFeeStatus,
+} from '../utils/gymLogic';
 import { buildTurnstileScannerUrl, resolveDirectPublicUrl } from '../utils/pwaUtils';
 import { buildMemberQrPayload } from '../utils/qrPass';
 import {
@@ -296,6 +305,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   );
   const [posConcept, setPosConcept] = useState<string>('Cuota Mensual');
   const [posCategory, setPosCategory] = useState<AccountingSaleCategory>('mensualidad');
+  const [posPaidUntilDateIso, setPosPaidUntilDateIso] = useState<string>(() =>
+    computeDefaultPaidUntilDateIso('mensualidad')
+  );
   const [posBaseEur, setPosBaseEur] = useState<string>(String(MEMBERSHIP_PRICE_MONTHLY_EUR));
   const [posDiscountPct, setPosDiscountPct] = useState<number>(0);
   const [posDiscountLabel, setPosDiscountLabel] = useState<string>('');
@@ -326,6 +338,11 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   }, [directoryMembers, initialSelectedMemberId, onConsumeInitialSelectedMember]);
 
   const isMembershipCategory = posCategory === 'mensualidad' || posCategory === 'trimestral';
+  const isDateBasedAccessCategory =
+    posCategory === 'mensualidad' ||
+    posCategory === 'trimestral' ||
+    posCategory === 'pase-semana' ||
+    posCategory === 'pase-dia';
   const isLockerCategory = posCategory === 'taquilla';
   const activeBillingPeriod = useMemo(
     () =>
@@ -343,9 +360,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   const [selectedLockerNumber, setSelectedLockerNumber] = useState<number>(
     () => lockerStats.firstAvailableNumber ?? 1
   );
-  const [lockerBoardFilter, setLockerBoardFilter] = useState<'todas' | 'libres' | 'alquiladas'>(
-    'todas'
-  );
+  const [lockerBoardFilter, setLockerBoardFilter] = useState<
+    'todas' | 'libres' | 'alquiladas' | 'chicos' | 'chicas'
+  >('todas');
   const [lockerSearchQuery, setLockerSearchQuery] = useState<string>('');
   const [inspectedLockerNumber, setInspectedLockerNumber] = useState<number | null>(null);
   const [confirmReleaseLockerNum, setConfirmReleaseLockerNum] = useState<number | null>(null);
@@ -379,16 +396,22 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     return lockerBoard.filter((locker) => {
       if (lockerBoardFilter === 'libres' && locker.status !== 'disponible') return false;
       if (lockerBoardFilter === 'alquiladas' && locker.status !== 'alquilada') return false;
+      if (lockerBoardFilter === 'chicos' && getLockerZone(locker.lockerNumber) !== 'chicos')
+        return false;
+      if (lockerBoardFilter === 'chicas' && getLockerZone(locker.lockerNumber) !== 'chicas')
+        return false;
       if (!q) return true;
       const numStr = String(locker.lockerNumber);
       const padded = numStr.padStart(2, '0');
       const nameStr = (locker.memberName || '').toLowerCase();
       const codeStr = (locker.memberCode || '').toLowerCase();
+      const zoneStr = getLockerZone(locker.lockerNumber);
       return (
         numStr.includes(q) ||
         padded.includes(q) ||
         `#${padded}`.includes(q) ||
         `taquilla ${padded}`.includes(q) ||
+        zoneStr.includes(q) ||
         nameStr.includes(q) ||
         codeStr.includes(q)
       );
@@ -561,6 +584,24 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         : null,
     [selectedMember, transactions]
   );
+
+  // Auto-calculate default paid-until / next-payment date whenever tariff or member changes
+  useEffect(() => {
+    if (
+      posCategory !== 'mensualidad' &&
+      posCategory !== 'trimestral' &&
+      posCategory !== 'pase-semana' &&
+      posCategory !== 'pase-dia'
+    ) {
+      return;
+    }
+    setPosPaidUntilDateIso(
+      computeDefaultPaidUntilDateIso(posCategory, {
+        fromDateIso: selectedDateIso,
+        existingPaidUntilDateIso: selectedMember?.paidUntilDateIso,
+      })
+    );
+  }, [posCategory, selectedDateIso, selectedMember?.id, selectedMember?.paidUntilDateIso]);
 
   // Double-charge protection: lock payment buttons when just charged OR when this member already paid this exact category + period today.
   // Switching to an advance month (Pago adelantado) intentionally unlocks so members can pay early before their billing date.
@@ -917,9 +958,16 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         const finalGroupConcept = activeBillingPeriod
           ? buildBillingPeriodConcept(baseGroupConcept, activeBillingPeriod)
           : baseGroupConcept;
+        const effectiveGroupPaidUntilIso =
+          isDateBasedAccessCategory && isValidIsoDate(posPaidUntilDateIso)
+            ? posPaidUntilDateIso
+            : undefined;
+        const paidUntilSuffix = effectiveGroupPaidUntilIso
+          ? ` · Fin mes pagado / próximo pago: ${formatDateEsFromIso(effectiveGroupPaidUntilIso)}`
+          : '';
         const rawGroupNotes = posNotes.trim()
-          ? `${posNotes.trim()} · Pago dividido entre ${groupSplitSlots.length} socios (total ${formatEur(posFinalEur)})`
-          : `Pago familiar/grupal dividido entre ${groupSplitSlots.length} socios (total ${formatEur(posFinalEur)})`;
+          ? `${posNotes.trim()} · Pago dividido entre ${groupSplitSlots.length} socios (total ${formatEur(posFinalEur)})${paidUntilSuffix}`
+          : `Pago familiar/grupal dividido entre ${groupSplitSlots.length} socios (total ${formatEur(posFinalEur)})${paidUntilSuffix}`;
         const tx: AccountingTransaction = {
           id: `tx_${baseTimeMs}_${i}_${Math.random().toString(36).slice(2, 5)}`,
           receiptNumber,
@@ -965,6 +1013,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                 posCategory === 'mensualidad' || posCategory === 'trimestral'
                   ? Math.min(28, Math.max(1, Math.round(posBillingDay || 1)))
                   : undefined,
+              paidUntilDateIso: effectiveGroupPaidUntilIso,
               activateFeeStatus: true,
             }
           : undefined;
@@ -991,11 +1040,15 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         const namesList = batchItems.map((b) => b.tx.memberName).join(', ');
         setGroupSplitSlots([]);
         setPosNotes('');
+        const groupUntilNotice =
+          isDateBasedAccessCategory && isValidIsoDate(posPaidUntilDateIso)
+            ? ` QR en VERDE hasta ${formatDateEsFromIso(posPaidUntilDateIso)}.`
+            : '';
         setPosNotice({
           tone: cloudSyncedCount === batchItems.length ? 'ok' : 'warn',
           text: `COBRO FAMILIA / GRUPO COMPLETADO (${formatEur(posFinalEur)} en ${
             method === 'efectivo' ? 'Metálico' : 'Tarjeta'
-          }) · Dividido en ${batchItems.length} tickets individuales y activados por separado: ${namesList}. Cada socio recibió su ticket en su App.${
+          }) · Dividido en ${batchItems.length} tickets individuales y activados por separado: ${namesList}.${groupUntilNotice} Cada socio recibió su ticket en su App.${
             errText ? ` Aviso nube: ${errText}` : ''
           }`,
         });
@@ -1041,15 +1094,24 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         : '';
     const baseConceptText =
       posCategory === 'taquilla'
-        ? `Alquiler ${formatLockerLabel(selectedLockerNumber)}`
+        ? `Alquiler ${formatLockerLabel(selectedLockerNumber)} (${
+            getLockerZone(selectedLockerNumber) === 'chicos' ? 'Chicos' : 'Chicas'
+          })`
         : posConcept.trim() || 'Cobro TPV';
     const rawConcept = `${baseConceptText}${bonosSuffix}`;
     const finalConcept = activeBillingPeriod
       ? buildBillingPeriodConcept(rawConcept, activeBillingPeriod)
       : rawConcept;
+    const effectivePaidUntilIso =
+      isDateBasedAccessCategory && isValidIsoDate(posPaidUntilDateIso)
+        ? posPaidUntilDateIso
+        : undefined;
+    const notesWithExpiry = effectivePaidUntilIso
+      ? `${posNotes.trim() ? `${posNotes.trim()} · ` : ''}Próximo pago / Fin mes pagado: ${formatDateEsFromIso(effectivePaidUntilIso)}`
+      : posNotes.trim();
     const finalNotes = activeBillingPeriod
-      ? buildBillingPeriodNote(posNotes, activeBillingPeriod)
-      : posNotes.trim() || undefined;
+      ? buildBillingPeriodNote(notesWithExpiry, activeBillingPeriod)
+      : notesWithExpiry || undefined;
     const tx: AccountingTransaction = {
       id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       receiptNumber: buildNextReceiptNumber(selectedDateIso, transactions),
@@ -1100,6 +1162,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   ? 0
                   : roundEur(parsedPosBase * (1 - Math.max(0, Math.min(100, posDiscountPct)) / 100)),
             billingDay: isMembershipCategory ? posBillingDay : undefined,
+            paidUntilDateIso: effectivePaidUntilIso,
             addToroPacks:
               selectedToroBonosList.length > 0
                 ? selectedToroBonosList.map((b) => ({
@@ -1130,31 +1193,40 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           lastReceiptNumber: tx.receiptNumber,
           notes: posNotes.trim() || undefined,
         });
-        lockerSavedNote = ` · ${formatLockerLabel(selectedLockerNumber)} asignada a ${
-          selectedMember?.name || memberDisplayName
-        }${lockerRentRes.savedToCloud ? ' en la nube' : ' en modo local'}.`;
+        lockerSavedNote = ` · ${formatLockerLabel(selectedLockerNumber)} (${
+          getLockerZone(selectedLockerNumber) === 'chicos' ? 'Chicos' : 'Chicas'
+        }) asignada a ${selectedMember?.name || memberDisplayName}${
+          lockerRentRes.savedToCloud ? ' en la nube' : ' en modo local'
+        }.`;
         // Advance selector to next free locker automatically
         const nextFree = lockerBoard.find(
           (l) => l.status === 'disponible' && l.lockerNumber !== selectedLockerNumber
         );
         if (nextFree) {
           setSelectedLockerNumber(nextFree.lockerNumber);
-          setPosConcept(`Alquiler ${formatLockerLabel(nextFree.lockerNumber)}`);
+          setPosConcept(
+            `Alquiler ${formatLockerLabel(nextFree.lockerNumber)} (${
+              getLockerZone(nextFree.lockerNumber) === 'chicos' ? 'Chicos' : 'Chicas'
+            })`
+          );
         }
       }
       setLastChargedTxId(tx.id);
       if (selectedMember) {
         setQrCardView('member');
       }
+      const untilPhrase = effectivePaidUntilIso
+        ? ` · Próximo pago: ${formatDateEsFromIso(effectivePaidUntilIso)}`
+        : '';
       const tokenNote =
         posCategory === 'taquilla'
           ? lockerSavedNote
           : grantGymPass
             ? ` · Añadido Bono Toro con Mancuernas (${
                 grantGymPass.passType === 'pase-semana' ? '7 fichas' : '1 ficha'
-              }) y QR ACTIVADO.`
+              }) y QR EN VERDE${untilPhrase}.`
             : selectedMember && shouldUpdateMembership
-              ? ` · QR APTO ACTIVADO${
+              ? ` · QR EN VERDE ACTIVADO${untilPhrase}${
                   selectedToroBonosList.length > 0
                     ? ` + ${selectedToroBonosList.length} bono(s) Toro`
                     : ''
@@ -1742,6 +1814,12 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   ) : (
                     filteredPosMembers.slice(0, 6).map((m) => {
                       const active = selectedMemberId === m.id;
+                      const effectiveStatus = resolveEffectiveFeeStatus(
+                        m.feeStatus,
+                        m.paidUntilDateIso
+                      );
+                      const isApto = effectiveStatus === 'al-dia';
+                      const isExpiredDate = isMembershipExpiredByDate(m.paidUntilDateIso);
                       return (
                         <button
                           key={m.id}
@@ -1763,12 +1841,23 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                             name={m.name}
                             avatarUrl={m.avatarUrl}
                             size="xs"
-                            accent={m.feeStatus === 'al-dia' ? 'emerald' : 'gold'}
+                            accent={isApto ? 'emerald' : 'gold'}
                           />
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-bold text-white truncate">{m.name}</p>
-                            <p className="text-[10px] font-mono text-amber-300 truncate">
-                              {m.memberCode} · {m.feeStatus === 'al-dia' ? 'QR Apto' : 'Pendiente pago'}
+                            <p
+                              className={`text-[10px] font-mono truncate ${
+                                isApto ? 'text-emerald-300' : 'text-rose-300'
+                              }`}
+                            >
+                              {m.memberCode} ·{' '}
+                              {isApto
+                                ? m.paidUntilDateIso
+                                  ? `QR Verde hasta ${formatDateEsFromIso(m.paidUntilDateIso)}`
+                                  : 'QR Verde · Al día'
+                                : isExpiredDate && m.paidUntilDateIso
+                                  ? `Vencida ${formatDateEsFromIso(m.paidUntilDateIso)}`
+                                  : 'Pendiente pago'}
                             </p>
                           </div>
                         </button>
@@ -1911,21 +2000,43 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     className="w-full min-h-[42px] rounded-xl bg-[#0D131F] border-2 border-slate-700/80 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
                   >
                     <option value="">Cliente nuevo / Visitante sin ficha</option>
-                    {directoryMembers.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.memberCode} · {m.name}{' '}
-                        {m.feeStatus === 'pendiente' ? '(Pendiente)' : '(Al día)'}
-                      </option>
-                    ))}
+                    {directoryMembers.map((m) => {
+                      const effectiveStatus = resolveEffectiveFeeStatus(
+                        m.feeStatus,
+                        m.paidUntilDateIso
+                      );
+                      const isExpiredDate = isMembershipExpiredByDate(m.paidUntilDateIso);
+                      const statusTag =
+                        effectiveStatus === 'al-dia'
+                          ? m.paidUntilDateIso
+                            ? `(Al día hasta ${formatDateEsFromIso(m.paidUntilDateIso)})`
+                            : '(Al día)'
+                          : isExpiredDate && m.paidUntilDateIso
+                            ? `(Vencida ${formatDateEsFromIso(m.paidUntilDateIso)})`
+                            : '(Pendiente)';
+                      return (
+                        <option key={m.id} value={m.id}>
+                          {m.memberCode} · {m.name} {statusTag}
+                        </option>
+                      );
+                    })}
                   </select>
                 </label>
 
                 {selectedMember ? (
+                  (() => {
+                    const effectiveStatus = resolveEffectiveFeeStatus(
+                      selectedMember.feeStatus,
+                      selectedMember.paidUntilDateIso
+                    );
+                    const isApto = effectiveStatus === 'al-dia';
+                    const isExpiredDate = isMembershipExpiredByDate(
+                      selectedMember.paidUntilDateIso
+                    );
+                    return (
                   <div
                     className={`rounded-xl bg-[#0D131F] border-2 px-3 py-2 flex items-center justify-between gap-2 ${
-                      selectedMember.feeStatus === 'al-dia'
-                        ? 'border-emerald-400/50'
-                        : 'border-amber-400/50'
+                      isApto ? 'border-emerald-400/60' : 'border-rose-500/60'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -1933,12 +2044,20 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                         name={selectedMember.name}
                         avatarUrl={selectedMember.avatarUrl}
                         size="md"
-                        accent={selectedMember.feeStatus === 'al-dia' ? 'emerald' : 'gold'}
+                        accent={isApto ? 'emerald' : 'gold'}
                         onClick={() =>
                           setLightboxMember({
                             name: selectedMember.name,
                             memberCode: selectedMember.memberCode,
-                            subtitle: `${selectedMember.tier} · ${selectedMember.feeStatus === 'al-dia' ? 'QR Apto' : 'Pendiente de pago'}`,
+                            subtitle: `${selectedMember.tier} · ${
+                              isApto
+                                ? selectedMember.paidUntilDateIso
+                                  ? `QR Verde hasta ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                                  : 'QR Verde · Al día'
+                                : isExpiredDate && selectedMember.paidUntilDateIso
+                                  ? `QR Bloqueado · Vencida ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                                  : 'Pendiente de pago'
+                            }`,
                             avatarUrl: selectedMember.avatarUrl,
                           })
                         }
@@ -1949,6 +2068,19 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                         </p>
                         <p className="text-[11px] font-mono text-amber-300 truncate">
                           {selectedMember.memberCode} · {selectedMember.tier}
+                        </p>
+                        <p
+                          className={`text-[10px] font-bold truncate ${
+                            isApto ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          {isApto
+                            ? selectedMember.paidUntilDateIso
+                              ? `QR Verde hasta ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                              : 'QR Verde · Al día'
+                            : isExpiredDate && selectedMember.paidUntilDateIso
+                              ? `Bloqueado · Venció ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                              : 'Bloqueado · Pendiente de pago'}
                         </p>
                       </div>
                     </div>
@@ -1976,6 +2108,8 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       </button>
                     </div>
                   </div>
+                    );
+                  })()
                 ) : (
                   <label className="block space-y-1">
                     <span className="text-xs font-semibold text-slate-300">
@@ -2020,7 +2154,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <button
                   type="button"
                   onClick={() =>
@@ -2170,42 +2304,61 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   <p className="text-xl font-black font-mono tabular-nums text-white mt-1">
                     Por bono
                   </p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Sin cuota fija · Elige abajo</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Sin cuota · Elige abajo</p>
                 </button>
-              </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
+                {/* BOTÓN DIRECTO TAQUILLA 5 € -> ABRE VENTA DE DISPONIBLES (1-25 AZUL CHICOS / 26-50 ROSA CHICAS) */}
                 <button
                   type="button"
                   onClick={() => {
                     const targetNum = lockerStats.firstAvailableNumber ?? selectedLockerNumber;
+                    const zoneLabel =
+                      getLockerZone(targetNum) === 'chicos' ? 'Chicos' : 'Chicas';
                     setGroupSplitSlots([]);
                     setPosCategory('taquilla');
                     setSelectedLockerNumber(targetNum);
-                    setPosConcept(`Alquiler ${formatLockerLabel(targetNum)}`);
+                    setPosConcept(`Alquiler ${formatLockerLabel(targetNum)} (${zoneLabel})`);
                     setPosBaseEur(String(DEFAULT_LOCKER_PRICE_EUR));
                     setPosDiscountPct(0);
                     setPosDiscountLabel('');
                     setLastChargedTxId(null);
                     setPosNotice(null);
                   }}
-                  className={`min-h-[38px] px-3.5 rounded-xl border-2 text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+                  className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
                     posCategory === 'taquilla'
                       ? lockerStats.isSoldOut
-                        ? 'bg-rose-500/20 border-rose-400 text-rose-100'
-                        : 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                        ? 'bg-rose-500/20 border-rose-400 text-white shadow-[0_0_22px_rgba(244,63,94,0.3)]'
+                        : 'bg-[#071A26] border-[#00E5FF] text-white shadow-[0_0_22px_rgba(0,229,255,0.35)]'
                       : lockerStats.isSoldOut
-                        ? 'bg-rose-950/40 border-rose-500/50 text-rose-200 hover:border-rose-400'
-                        : 'bg-[#060910] border-cyan-400/40 text-cyan-200 hover:border-cyan-400'
+                        ? 'bg-rose-950/35 border-rose-500/60 text-rose-100 hover:border-rose-400'
+                        : 'bg-[#121926] border-[#00E5FF]/55 text-slate-100 hover:border-[#00E5FF] hover:bg-[#0B2030]'
                   }`}
                 >
-                  <KeyRound className="w-4 h-4 shrink-0" />
-                  <span>
-                    Alquiler Taquilla (1–{TOTAL_GYM_LOCKERS}) ·{' '}
-                    {lockerStats.isSoldOut
-                      ? 'AGOTADAS 50/50'
-                      : `${lockerStats.availableCount}/50 libres`}
-                  </span>
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-xs font-extrabold uppercase tracking-wide flex items-center gap-1">
+                      <KeyRound className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" />
+                      Taquilla
+                    </p>
+                    <span className="flex items-center gap-1" aria-hidden="true">
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#00E5FF] shadow-[0_0_6px_#00E5FF]" />
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#FF2E93] shadow-[0_0_6px_#FF2E93]" />
+                    </span>
+                  </div>
+                  <p className="text-xl font-black font-mono tabular-nums text-[#7CF5FF] mt-1">
+                    5,00 €
+                  </p>
+                  <p className="text-[10px] font-bold mt-0.5 truncate">
+                    {lockerStats.isSoldOut ? (
+                      <span className="text-rose-300">AGOTADAS 50/50</span>
+                    ) : (
+                      <span>
+                        <span className="text-[#7CF5FF]">{lockerStats.boysAvailableCount}/25</span>
+                        <span className="text-slate-400"> · </span>
+                        <span className="text-[#FF85C2]">{lockerStats.girlsAvailableCount}/25</span>
+                        <span className="text-slate-400"> libres</span>
+                      </span>
+                    )}
+                  </p>
                 </button>
 
                 <button
@@ -2217,23 +2370,28 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       priceEur: 6,
                     })
                   }
-                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                  className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer active:scale-[0.98] ${
                     posCategory === 'fit-cafe-tienda'
-                      ? 'bg-amber-400/20 border-amber-400 text-amber-200'
-                      : 'bg-[#060910] border-white/12 text-slate-300 hover:border-amber-400/50'
+                      ? 'bg-amber-400/18 border-amber-400 text-white shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                      : 'bg-[#121926] border-slate-700/80 text-slate-200 hover:border-amber-400/60 hover:bg-[#162032]'
                   }`}
                 >
-                  + Fit Café / Suplementación / Tienda (6,00 €)
+                  <p className="text-xs font-extrabold uppercase tracking-wide">Fit Café / Tienda</p>
+                  <p className="text-xl font-black font-mono tabular-nums text-amber-300 mt-1">
+                    6,00 €
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Suplementos · Bebidas</p>
                 </button>
               </div>
 
-              {/* TAQUILLA NUMBERED SELECTOR (1..50) + AUTOMATIC 50/50 SELL-OUT BLOCK */}
+              {/* TAQUILLAS DISPONIBLES (5 €) · CHICOS #01-#25 (AZUL FLUORESCENTE) / CHICAS #26-#50 (ROSA FLUORESCENTE) */}
               {posCategory === 'taquilla' && (
                 <div
-                  className={`rounded-xl border-2 p-3.5 space-y-3 ${
+                  aria-label="Selector visual de taquillas disponibles por zona"
+                  className={`rounded-xl border-2 p-4 space-y-3.5 ${
                     isLockerSaleBlocked
                       ? 'bg-rose-950/45 border-rose-500/70'
-                      : 'bg-cyan-950/30 border-cyan-400/50'
+                      : 'bg-[#070C15] border-[#00E5FF]/45'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2241,14 +2399,20 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       {isLockerSaleBlocked ? (
                         <Lock className="w-4 h-4 text-rose-300 shrink-0" />
                       ) : (
-                        <KeyRound className="w-4 h-4 text-cyan-300 shrink-0" />
+                        <KeyRound className="w-4 h-4 text-[#00E5FF] shrink-0" />
                       )}
-                      <p className="text-xs font-extrabold uppercase tracking-wider text-white">
-                        Venta de Taquilla Numerada (1–{TOTAL_GYM_LOCKERS})
-                      </p>
+                      <div>
+                        <p className="text-xs font-extrabold uppercase tracking-wider text-white">
+                          Taquillas Disponibles · 5,00 € / mes (#01–#50)
+                        </p>
+                        <p className="text-[11px] text-slate-300">
+                          Pulsa un número libre para venderla: azul fluorescente chicos (#01–#25) y
+                          rosa fluorescente chicas (#26–#50).
+                        </p>
+                      </div>
                     </div>
                     <span
-                      className={`text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-lg border ${
+                      className={`text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg border ${
                         lockerStats.isSoldOut
                           ? 'bg-rose-500/20 border-rose-400/60 text-rose-200'
                           : 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
@@ -2284,46 +2448,157 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       </button>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                      <label className="block space-y-1">
-                        <span className="text-[11px] font-bold text-cyan-200">
-                          Número de Taquilla a asignar
-                        </span>
-                        <select
-                          value={selectedLockerNumber}
-                          onChange={(e) => {
-                            const n = Number(e.target.value);
-                            setSelectedLockerNumber(n);
-                            setPosConcept(`Alquiler ${formatLockerLabel(n)}`);
-                            setLastChargedTxId(null);
-                          }}
-                          aria-label="Seleccionar número de taquilla del 1 al 50"
-                          className="w-full min-h-[42px] rounded-xl bg-[#060910] border-2 border-cyan-400/50 px-3 text-sm font-mono font-bold text-white focus:outline-none focus:border-cyan-300"
-                        >
-                          {lockerBoard
-                            .filter(
-                              (l) =>
-                                l.status === 'disponible' ||
-                                (Boolean(selectedMemberId) && l.memberId === selectedMemberId)
-                            )
-                            .map((l) => (
-                              <option key={l.lockerNumber} value={l.lockerNumber}>
-                                {formatLockerLabel(l.lockerNumber)}{' '}
-                                {l.status === 'alquilada'
-                                  ? `· Renovación (${l.memberName})`
-                                  : '· Disponible'}
-                              </option>
-                            ))}
-                        </select>
-                      </label>
+                    <div className="space-y-3.5">
+                      {/* CHICOS #01 - #25 (AZUL FLUORESCENTE) */}
+                      <div className="rounded-xl bg-[#04101A] border border-[#00E5FF]/40 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black uppercase tracking-wider text-[#7CF5FF] flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-full bg-[#00E5FF] shadow-[0_0_8px_#00E5FF]" />
+                            Chicos · Taquillas #01 – #{BOYS_LOCKER_MAX}
+                          </span>
+                          <span className="text-[11px] font-mono font-bold text-[#7CF5FF]">
+                            {lockerStats.boysAvailableCount}/25 disponibles
+                          </span>
+                        </div>
+                        {(() => {
+                          const boysSelectable = lockerBoard.filter(
+                            (l) =>
+                              l.lockerNumber <= BOYS_LOCKER_MAX &&
+                              (l.status === 'disponible' ||
+                                (Boolean(selectedMemberId) && l.memberId === selectedMemberId))
+                          );
+                          if (boysSelectable.length === 0) {
+                            return (
+                              <p className="text-[11px] text-slate-400 py-1">
+                                Todas las taquillas de chicos (#01–#25) están alquiladas.
+                              </p>
+                            );
+                          }
+                          return (
+                            <div className="grid grid-cols-5 sm:grid-cols-9 gap-1.5">
+                              {boysSelectable.map((l) => {
+                                const isChosen = selectedLockerNumber === l.lockerNumber;
+                                const isRenewal = l.status === 'alquilada';
+                                const padded = String(l.lockerNumber).padStart(2, '0');
+                                return (
+                                  <button
+                                    key={l.lockerNumber}
+                                    type="button"
+                                    aria-pressed={isChosen}
+                                    onClick={() => {
+                                      setSelectedLockerNumber(l.lockerNumber);
+                                      setPosConcept(
+                                        `Alquiler ${formatLockerLabel(l.lockerNumber)} (Chicos)`
+                                      );
+                                      setLastChargedTxId(null);
+                                    }}
+                                    className={`min-h-[42px] px-1 py-1 rounded-lg border-2 font-mono font-black text-xs flex flex-col items-center justify-center transition-all cursor-pointer active:scale-95 ${
+                                      isChosen
+                                        ? 'bg-[#00E5FF]/25 border-[#00E5FF] text-white shadow-[0_0_16px_rgba(0,229,255,0.9)] ring-2 ring-[#00E5FF]/70'
+                                        : 'bg-[#041824] border-[#00E5FF]/85 text-[#7CF5FF] shadow-[0_0_10px_rgba(0,229,255,0.45)] hover:bg-[#00E5FF]/15 hover:shadow-[0_0_14px_rgba(0,229,255,0.75)]'
+                                    }`}
+                                  >
+                                    <span>#{padded}</span>
+                                    {isRenewal && (
+                                      <span className="text-[8px] font-sans font-bold text-amber-200 leading-none mt-0.5">
+                                        Renov.
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+                      </div>
 
-                      <div className="flex items-center justify-between gap-2 rounded-xl bg-[#060910] border border-white/10 px-3 py-2 text-[11px] text-slate-300">
-                        <span>
-                          Estado:{' '}
-                          <strong className="text-emerald-300">
-                            {formatLockerLabel(selectedLockerNumber)} lista
-                          </strong>
-                        </span>
+                      {/* CHICAS #26 - #50 (ROSA FLUORESCENTE) */}
+                      <div className="rounded-xl bg-[#1A0412] border border-[#FF2E93]/40 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black uppercase tracking-wider text-[#FF85C2] flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-full bg-[#FF2E93] shadow-[0_0_8px_#FF2E93]" />
+                            Chicas · Taquillas #26 – #{TOTAL_GYM_LOCKERS}
+                          </span>
+                          <span className="text-[11px] font-mono font-bold text-[#FF85C2]">
+                            {lockerStats.girlsAvailableCount}/25 disponibles
+                          </span>
+                        </div>
+                        {(() => {
+                          const girlsSelectable = lockerBoard.filter(
+                            (l) =>
+                              l.lockerNumber > BOYS_LOCKER_MAX &&
+                              (l.status === 'disponible' ||
+                                (Boolean(selectedMemberId) && l.memberId === selectedMemberId))
+                          );
+                          if (girlsSelectable.length === 0) {
+                            return (
+                              <p className="text-[11px] text-slate-400 py-1">
+                                Todas las taquillas de chicas (#26–#50) están alquiladas.
+                              </p>
+                            );
+                          }
+                          return (
+                            <div className="grid grid-cols-5 sm:grid-cols-9 gap-1.5">
+                              {girlsSelectable.map((l) => {
+                                const isChosen = selectedLockerNumber === l.lockerNumber;
+                                const isRenewal = l.status === 'alquilada';
+                                const padded = String(l.lockerNumber).padStart(2, '0');
+                                return (
+                                  <button
+                                    key={l.lockerNumber}
+                                    type="button"
+                                    aria-pressed={isChosen}
+                                    onClick={() => {
+                                      setSelectedLockerNumber(l.lockerNumber);
+                                      setPosConcept(
+                                        `Alquiler ${formatLockerLabel(l.lockerNumber)} (Chicas)`
+                                      );
+                                      setLastChargedTxId(null);
+                                    }}
+                                    className={`min-h-[42px] px-1 py-1 rounded-lg border-2 font-mono font-black text-xs flex flex-col items-center justify-center transition-all cursor-pointer active:scale-95 ${
+                                      isChosen
+                                        ? 'bg-[#FF2E93]/25 border-[#FF2E93] text-white shadow-[0_0_16px_rgba(255,46,147,0.9)] ring-2 ring-[#FF2E93]/70'
+                                        : 'bg-[#240417] border-[#FF2E93]/85 text-[#FF85C2] shadow-[0_0_10px_rgba(255,46,147,0.45)] hover:bg-[#FF2E93]/15 hover:shadow-[0_0_14px_rgba(255,46,147,0.75)]'
+                                    }`}
+                                  >
+                                    <span>#{padded}</span>
+                                    {isRenewal && (
+                                      <span className="text-[8px] font-sans font-bold text-amber-200 leading-none mt-0.5">
+                                        Renov.
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+                      </div>
+
+                      {/* Selected summary bar */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#060910] border border-white/15 px-3 py-2 text-xs">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-mono font-black border-2 ${
+                              getLockerZone(selectedLockerNumber) === 'chicos'
+                                ? 'border-[#00E5FF] text-[#7CF5FF] bg-[#041824] shadow-[0_0_10px_rgba(0,229,255,0.6)]'
+                                : 'border-[#FF2E93] text-[#FF85C2] bg-[#240417] shadow-[0_0_10px_rgba(255,46,147,0.6)]'
+                            }`}
+                          >
+                            #{String(selectedLockerNumber).padStart(2, '0')}
+                          </span>
+                          <span className="text-slate-200">
+                            Seleccionada:{' '}
+                            <strong className="text-white">
+                              {formatLockerLabel(selectedLockerNumber)} (
+                              {getLockerZone(selectedLockerNumber) === 'chicos'
+                                ? 'Chicos'
+                                : 'Chicas'}
+                              )
+                            </strong>{' '}
+                            · <strong className="text-emerald-300 font-mono">5,00 €</strong>
+                          </span>
+                        </div>
                         <button
                           type="button"
                           onClick={() =>
@@ -2332,13 +2607,106 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                               block: 'start',
                             })
                           }
-                          className="text-cyan-300 hover:text-cyan-200 font-bold underline cursor-pointer shrink-0"
+                          className="text-[#7CF5FF] hover:text-white font-bold underline cursor-pointer shrink-0"
                         >
-                          Ver mapa 1–50
+                          Ver control completo 1–50
                         </button>
                       </div>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* CASILLA FIN DEL MES PAGADO / PRÓXIMO DÍA DE PAGO -> BLOQUEO AUTOMÁTICO DEL QR */}
+              {isDateBasedAccessCategory && (
+                <div className="rounded-xl bg-[#08131D] border-2 border-emerald-400/45 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CalendarDays className="w-4 h-4 text-emerald-300 shrink-0" />
+                      <span className="text-xs font-black uppercase tracking-wider text-emerald-200">
+                        Fin del mes pagado · Próximo día de pago (Auto-bloqueo QR)
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPosPaidUntilDateIso(
+                            computeDefaultPaidUntilDateIso('mensualidad', {
+                              fromDateIso: selectedDateIso,
+                              existingPaidUntilDateIso: selectedMember?.paidUntilDateIso,
+                            })
+                          );
+                          setLastChargedTxId(null);
+                        }}
+                        className="min-h-[28px] px-2 rounded-lg bg-[#0D1A26] hover:bg-emerald-500/20 border border-emerald-400/40 text-[11px] font-bold text-emerald-200 cursor-pointer"
+                      >
+                        +1 mes
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPosPaidUntilDateIso(
+                            computeDefaultPaidUntilDateIso('trimestral', {
+                              fromDateIso: selectedDateIso,
+                              existingPaidUntilDateIso: selectedMember?.paidUntilDateIso,
+                            })
+                          );
+                          setLastChargedTxId(null);
+                        }}
+                        className="min-h-[28px] px-2 rounded-lg bg-[#0D1A26] hover:bg-emerald-500/20 border border-emerald-400/40 text-[11px] font-bold text-emerald-200 cursor-pointer"
+                      >
+                        +3 meses
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPosPaidUntilDateIso(
+                            computeDefaultPaidUntilDateIso('pase-semana', {
+                              fromDateIso: selectedDateIso,
+                              existingPaidUntilDateIso: selectedMember?.paidUntilDateIso,
+                            })
+                          );
+                          setLastChargedTxId(null);
+                        }}
+                        className="min-h-[28px] px-2 rounded-lg bg-[#0D1A26] hover:bg-emerald-500/20 border border-emerald-400/40 text-[11px] font-bold text-emerald-200 cursor-pointer"
+                      >
+                        +7 días
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-bold text-slate-200">
+                        Fecha de fin del mes pagado / cuando debe volver a pagar
+                      </span>
+                      <input
+                        type="date"
+                        value={posPaidUntilDateIso}
+                        onChange={(e) => {
+                          setPosPaidUntilDateIso(e.target.value);
+                          setLastChargedTxId(null);
+                        }}
+                        aria-label="Fecha fin del mes pagado y próximo día de pago"
+                        className="w-full min-h-[42px] rounded-xl bg-[#050A12] border-2 border-emerald-400/60 px-3 text-sm font-mono font-black text-white focus:outline-none focus:border-emerald-300"
+                      />
+                    </label>
+
+                    <div className="rounded-xl bg-[#050A12] border border-white/10 p-2.5 text-[11px] space-y-1">
+                      <p className="text-emerald-300 font-bold flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        Al cobrar: QR en VERDE hasta{' '}
+                        <span className="font-mono text-white">
+                          {formatDateEsFromIso(posPaidUntilDateIso) || '—'}
+                        </span>
+                      </p>
+                      <p className="text-rose-300 flex items-center gap-1.5">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        Al llegar ese día el QR se bloquea solo en ROJO hasta nuevo pago.
+                      </p>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -3014,50 +3382,73 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
             {qrCardView === 'member' ? (
               selectedMember ? (
+                (() => {
+                  const effectiveStatus = resolveEffectiveFeeStatus(
+                    selectedMember.feeStatus,
+                    selectedMember.paidUntilDateIso
+                  );
+                  const isApto = effectiveStatus === 'al-dia';
+                  const isExpiredDate = isMembershipExpiredByDate(
+                    selectedMember.paidUntilDateIso
+                  );
+                  return (
                 <div className="space-y-3">
                   <div
                     className={`rounded-xl px-3.5 py-2.5 border flex items-center justify-between gap-2 text-xs ${
-                      selectedMember.feeStatus === 'al-dia'
-                        ? 'bg-emerald-950/45 border-emerald-500/50 text-emerald-100'
-                        : 'bg-rose-950/45 border-rose-500/50 text-rose-100'
+                      isApto
+                        ? 'bg-emerald-950/45 border-emerald-500/60 text-emerald-100'
+                        : 'bg-rose-950/55 border-rose-500/70 text-rose-100'
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      {selectedMember.feeStatus === 'al-dia' ? (
+                      {isApto ? (
                         <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                       ) : (
                         <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
                       )}
                       <div className="min-w-0">
                         <p className="font-black truncate">
-                          {selectedMember.feeStatus === 'al-dia'
-                            ? 'QR APTO · ACCESO PERMITIDO'
-                            : 'PENDIENTE DE PAGO · BLOQUEADO'}
+                          {isApto
+                            ? 'QR VERDE · ACCESO PERMITIDO'
+                            : isExpiredDate && selectedMember.paidUntilDateIso
+                              ? `QR BLOQUEADO · VENCIÓ ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                              : 'PENDIENTE DE PAGO · BLOQUEADO'}
                         </p>
-                        <p className="text-[11px] opacity-85 truncate">
+                        <p className="text-[11px] opacity-90 truncate">
                           {selectedMember.name} · {selectedMember.memberCode} ·{' '}
-                          {selectedMember.tier}
+                          {selectedMember.paidUntilDateIso
+                            ? isApto
+                              ? `Válido hasta ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                              : `Renovar desde ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                            : selectedMember.tier}
                         </p>
                       </div>
                     </div>
                   </div>
 
-                  <div className="rounded-xl bg-white p-3.5 flex flex-col items-center">
+                  <div
+                    className={`rounded-xl bg-white p-3.5 flex flex-col items-center border-4 ${
+                      isApto ? 'border-emerald-500' : 'border-rose-500'
+                    }`}
+                  >
                     <RealQrCode
                       value={buildMemberQrPayload(selectedMember.id, selectedMember.memberCode)}
                       size={156}
                       label={`Pase QR oficial de ${selectedMember.name}`}
                     />
-                    <p className="mt-2 text-xs font-mono font-bold text-slate-900">
-                      {selectedMember.memberCode} ·{' '}
-                      {selectedMember.feeStatus === 'al-dia' ? 'APTO' : 'PENDIENTE'}
+                    <p
+                      className={`mt-2 text-xs font-mono font-black ${
+                        isApto ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {selectedMember.memberCode} · {isApto ? 'VERDE · APTO' : 'ROJO · BLOQUEADO'}
                     </p>
                   </div>
 
                   <p className="text-[11px] text-slate-300 text-center leading-relaxed">
-                    {selectedMember.feeStatus === 'al-dia'
-                      ? 'Escanea este código con el móvil lector para verificar que el torno da paso correctamente.'
-                      : 'Cobra su cuota o bono en el TPV de la izquierda para activar el QR como APTO al instante.'}
+                    {isApto
+                      ? 'Escanea este código con el móvil lector para verificar que el torno da paso en VERDE.'
+                      : 'Cobra su cuota en el TPV indicando el próximo día de pago para poner su QR en VERDE al instante.'}
                   </p>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -3081,6 +3472,8 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     )}
                   </div>
                 </div>
+                  );
+                })()
               ) : (
                 <div className="rounded-xl bg-[#060910] border border-white/10 p-4 text-center space-y-3">
                   <QrCode className="w-9 h-9 text-amber-300/70 mx-auto" />
@@ -3354,23 +3747,23 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="px-3 py-2 rounded-xl bg-emerald-500/12 border border-emerald-400/40 text-xs">
-              <span className="text-emerald-300 font-semibold">Libres: </span>
+            <div className="px-3 py-2 rounded-xl bg-[#041824] border border-[#00E5FF]/60 text-xs shadow-[0_0_12px_rgba(0,229,255,0.2)]">
+              <span className="text-[#7CF5FF] font-bold">Chicos (#01–#25): </span>
               <strong className="font-mono font-black text-white tabular-nums">
-                {lockerStats.availableCount} / {TOTAL_GYM_LOCKERS}
+                {lockerStats.boysAvailableCount}/25 libres
               </strong>
             </div>
-            <div className="px-3 py-2 rounded-xl bg-amber-400/12 border border-amber-400/40 text-xs">
-              <span className="text-amber-300 font-semibold">Alquiladas: </span>
+            <div className="px-3 py-2 rounded-xl bg-[#240417] border border-[#FF2E93]/60 text-xs shadow-[0_0_12px_rgba(255,46,147,0.2)]">
+              <span className="text-[#FF85C2] font-bold">Chicas (#26–#50): </span>
               <strong className="font-mono font-black text-white tabular-nums">
-                {lockerStats.rentedCount} / {TOTAL_GYM_LOCKERS}
+                {lockerStats.girlsAvailableCount}/25 libres
               </strong>
             </div>
             <div
               className={`px-3 py-2 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 ${
                 lockerStats.isSoldOut
                   ? 'bg-rose-500/20 border-rose-400 text-rose-100'
-                  : 'bg-cyan-500/15 border-cyan-400/50 text-cyan-200'
+                  : 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
               }`}
             >
               {lockerStats.isSoldOut ? (
@@ -3381,7 +3774,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               ) : (
                 <>
                   <Unlock className="w-3.5 h-3.5" />
-                  Siguiente libre: #{String(lockerStats.firstAvailableNumber ?? 1).padStart(2, '0')}
+                  5,00 € · {lockerStats.availableCount}/50 libres
                 </>
               )}
             </div>
@@ -3413,12 +3806,14 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
         {/* Filter Bar + Search */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 bg-[#06080D] p-1 rounded-xl border border-white/10">
+          <div className="flex flex-wrap items-center gap-1.5 bg-[#06080D] p-1 rounded-xl border border-white/10">
             {(
               [
                 { id: 'todas', label: `Todas (${TOTAL_GYM_LOCKERS})` },
                 { id: 'libres', label: `Libres (${lockerStats.availableCount})` },
                 { id: 'alquiladas', label: `Alquiladas (${lockerStats.rentedCount})` },
+                { id: 'chicos', label: `Chicos 1–25 (${lockerStats.boysAvailableCount} lib.)` },
+                { id: 'chicas', label: `Chicas 26–50 (${lockerStats.girlsAvailableCount} lib.)` },
               ] as const
             ).map((tab) => (
               <button
@@ -3427,7 +3822,11 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                 onClick={() => setLockerBoardFilter(tab.id)}
                 className={`min-h-[34px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
                   lockerBoardFilter === tab.id
-                    ? 'bg-cyan-400 text-[#04070D]'
+                    ? tab.id === 'chicos'
+                      ? 'bg-[#00E5FF] text-[#04070D]'
+                      : tab.id === 'chicas'
+                        ? 'bg-[#FF2E93] text-white'
+                        : 'bg-cyan-400 text-[#04070D]'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -3443,17 +3842,18 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               value={lockerSearchQuery}
               onChange={(e) => setLockerSearchQuery(e.target.value)}
               aria-label="Buscar taquilla por número o nombre del socio"
-              placeholder="Buscar nº taquilla (#12) o socio..."
+              placeholder="Buscar nº taquilla (#12), chicos, chicas o socio..."
               className="w-full min-h-[38px] pl-9 pr-3 rounded-xl bg-[#06080D] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
             />
           </div>
         </div>
 
-        {/* 1..50 Visual Numbered Grid */}
+        {/* 1..50 Visual Numbered Grid (Azul Fluorescente 1-25 Chicos · Rosa Fluorescente 26-50 Chicas) */}
         <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
           {filteredLockerBoard.map((locker) => {
             const isRented = locker.status === 'alquilada';
             const isInspected = inspectedLockerNumber === locker.lockerNumber;
+            const isBoys = getLockerZone(locker.lockerNumber) === 'chicos';
             const padded = String(locker.lockerNumber).padStart(2, '0');
             const shortOwner = locker.memberName
               ? locker.memberName.split(' ')[0]
@@ -3466,33 +3866,51 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   setInspectedLockerNumber(locker.lockerNumber);
                   setConfirmReleaseLockerNum(null);
                 }}
-                aria-label={`${formatLockerLabel(locker.lockerNumber)} ${
-                  isRented ? `alquilada por ${locker.memberName || 'socio'}` : 'disponible'
-                }`}
-                className={`min-h-[62px] p-1.5 rounded-xl border-2 text-left flex flex-col justify-between transition-all cursor-pointer active:scale-[0.97] ${
+                aria-label={`${formatLockerLabel(locker.lockerNumber)} (${
+                  isBoys ? 'Chicos' : 'Chicas'
+                }) ${isRented ? `alquilada por ${locker.memberName || 'socio'}` : 'disponible'}`}
+                className={`min-h-[68px] p-1.5 rounded-xl border-2 text-left flex flex-col justify-between transition-all cursor-pointer active:scale-[0.97] ${
                   isInspected
-                    ? isRented
-                      ? 'bg-amber-400/25 border-amber-300 ring-2 ring-amber-300/40'
-                      : 'bg-cyan-400/25 border-cyan-300 ring-2 ring-cyan-300/40'
+                    ? isBoys
+                      ? 'bg-[#00E5FF]/20 border-[#00E5FF] ring-2 ring-[#00E5FF]/60 shadow-[0_0_16px_rgba(0,229,255,0.65)]'
+                      : 'bg-[#FF2E93]/20 border-[#FF2E93] ring-2 ring-[#FF2E93]/60 shadow-[0_0_16px_rgba(255,46,147,0.65)]'
                     : isRented
                       ? 'bg-amber-500/12 border-amber-400/55 hover:border-amber-300'
-                      : 'bg-[#060910] border-emerald-500/35 hover:border-emerald-400'
+                      : isBoys
+                        ? 'bg-[#041420] border-[#00E5FF]/55 hover:border-[#00E5FF]'
+                        : 'bg-[#1D0414] border-[#FF2E93]/55 hover:border-[#FF2E93]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-mono font-black text-white">#{padded}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md border-2 text-[11px] font-mono font-black leading-none ${
+                      isBoys
+                        ? 'border-[#00E5FF] text-[#7CF5FF] bg-[#041824] shadow-[0_0_10px_rgba(0,229,255,0.65)]'
+                        : 'border-[#FF2E93] text-[#FF85C2] bg-[#240417] shadow-[0_0_10px_rgba(255,46,147,0.65)]'
+                    }`}
+                  >
+                    #{padded}
+                  </span>
                   {isRented ? (
                     <Lock className="w-3 h-3 text-amber-300 shrink-0" />
                   ) : (
-                    <Unlock className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <Unlock
+                      className={`w-3 h-3 shrink-0 ${
+                        isBoys ? 'text-[#7CF5FF]' : 'text-[#FF85C2]'
+                      }`}
+                    />
                   )}
                 </div>
                 <span
                   className={`text-[10px] font-bold truncate ${
-                    isRented ? 'text-amber-200' : 'text-emerald-300'
+                    isRented
+                      ? 'text-amber-200'
+                      : isBoys
+                        ? 'text-[#7CF5FF]'
+                        : 'text-[#FF85C2]'
                   }`}
                 >
-                  {isRented ? shortOwner : 'Libre'}
+                  {isRented ? shortOwner : isBoys ? 'Libre · Chico' : 'Libre · Chica'}
                 </span>
               </button>
             );
@@ -4857,37 +5275,59 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               const liveTarget =
                 directoryMembers.find((m) => m.id === qrVerifyMemberModal.id) ??
                 qrVerifyMemberModal;
-              const isApto = liveTarget.feeStatus === 'al-dia';
+              const effectiveStatus = resolveEffectiveFeeStatus(
+                liveTarget.feeStatus,
+                liveTarget.paidUntilDateIso
+              );
+              const isApto = effectiveStatus === 'al-dia';
+              const isExpiredDate = isMembershipExpiredByDate(liveTarget.paidUntilDateIso);
               return (
                 <>
                   <div
                     className={`rounded-xl px-3.5 py-2.5 border text-xs font-bold flex items-center gap-2 ${
                       isApto
-                        ? 'bg-emerald-950/50 border-emerald-500/55 text-emerald-200'
-                        : 'bg-rose-950/50 border-rose-500/55 text-rose-200'
+                        ? 'bg-emerald-950/50 border-emerald-500/60 text-emerald-200'
+                        : 'bg-rose-950/55 border-rose-500/70 text-rose-200'
                     }`}
                   >
                     {isApto ? (
                       <>
                         <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                        <span>QR APTO · Cuota al día (Acceso permitido)</span>
+                        <span>
+                          QR VERDE · Acceso permitido
+                          {liveTarget.paidUntilDateIso
+                            ? ` (hasta ${formatDateEsFromIso(liveTarget.paidUntilDateIso)})`
+                            : ''}
+                        </span>
                       </>
                     ) : (
                       <>
                         <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
-                        <span>QR BLOQUEADO · Pendiente de pago</span>
+                        <span>
+                          {isExpiredDate && liveTarget.paidUntilDateIso
+                            ? `QR BLOQUEADO · Cuota vencida el ${formatDateEsFromIso(liveTarget.paidUntilDateIso)}`
+                            : 'QR BLOQUEADO · Pendiente de pago'}
+                        </span>
                       </>
                     )}
                   </div>
 
-                  <div className="rounded-2xl bg-white p-4 flex flex-col items-center">
+                  <div
+                    className={`rounded-2xl bg-white p-4 flex flex-col items-center border-4 ${
+                      isApto ? 'border-emerald-500' : 'border-rose-500'
+                    }`}
+                  >
                     <RealQrCode
                       value={buildMemberQrPayload(liveTarget.id, liveTarget.memberCode)}
                       size={210}
                       label={`Pase QR oficial de ${liveTarget.name}`}
                     />
-                    <p className="mt-2 text-xs font-mono font-bold text-slate-900">
-                      {liveTarget.memberCode}
+                    <p
+                      className={`mt-2 text-xs font-mono font-black ${
+                        isApto ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {liveTarget.memberCode} · {isApto ? 'VERDE · APTO' : 'ROJO · BLOQUEADO'}
                     </p>
                   </div>
 

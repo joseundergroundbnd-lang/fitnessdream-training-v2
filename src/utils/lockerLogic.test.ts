@@ -8,11 +8,12 @@ import {
   formatLockerId,
   formatLockerLabel,
   getLockerAvailabilityStats,
+  getLockerZone,
   normalizeMemberEmailKey,
 } from './lockerLogic';
 import type { GymLocker } from '../types/gym';
 
-test('buildFullLockerBoard always generates 50 numbered lockers and computes availability stats accurately', () => {
+test('buildFullLockerBoard always generates 50 numbered lockers, 5€ default price, and chicos (1-25) / chicas (26-50) zones', () => {
   const stored: GymLocker[] = [
     {
       lockerId: 'taquilla_01',
@@ -21,22 +22,27 @@ test('buildFullLockerBoard always generates 50 numbered lockers and computes ava
       memberId: 'uid_jose',
       memberCode: 'FD-0001',
       memberName: 'José Martínez Cervera',
-      monthlyPriceEur: 10,
+      monthlyPriceEur: 5,
       billingMonthKey: '2026-12',
     },
     {
-      lockerId: 'taquilla_05',
-      lockerNumber: 5,
+      lockerId: 'taquilla_26',
+      lockerNumber: 26,
       status: 'alquilada',
       memberId: 'uid_ana',
       memberCode: 'FD-0002',
       memberName: 'Ana Pérez',
-      monthlyPriceEur: 10,
+      monthlyPriceEur: 5,
       billingMonthKey: '2026-12',
     },
   ];
 
   const board = buildFullLockerBoard(stored);
+  assert.equal(DEFAULT_LOCKER_PRICE_EUR, 5);
+  assert.equal(getLockerZone(1), 'chicos');
+  assert.equal(getLockerZone(25), 'chicos');
+  assert.equal(getLockerZone(26), 'chicas');
+  assert.equal(getLockerZone(50), 'chicas');
   assert.equal(board.length, TOTAL_GYM_LOCKERS);
   assert.equal(board[0].lockerId, formatLockerId(1));
   assert.equal(board[49].lockerId, 'taquilla_50');
@@ -46,9 +52,13 @@ test('buildFullLockerBoard always generates 50 numbered lockers and computes ava
   assert.equal(stats.total, 50);
   assert.equal(stats.rentedCount, 2);
   assert.equal(stats.availableCount, 48);
+  assert.equal(stats.boysAvailableCount, 24);
+  assert.equal(stats.boysRentedCount, 1);
+  assert.equal(stats.girlsAvailableCount, 24);
+  assert.equal(stats.girlsRentedCount, 1);
   assert.equal(stats.isSoldOut, false);
   assert.equal(stats.firstAvailableNumber, 2);
-  assert.equal(board[1].monthlyPriceEur, DEFAULT_LOCKER_PRICE_EUR);
+  assert.equal(board[1].monthlyPriceEur, 5);
 });
 
 test('canRentLocker automatically blocks new sales at 50/50 and allows re-selling once a locker is released', () => {

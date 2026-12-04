@@ -9,10 +9,12 @@ import {
   calculateWorkoutStats,
   classifyHourlySaturation,
   computeClassOccupancyMetrics,
+  computeDefaultPaidUntilDateIso,
   evaluateTurnstileAccess,
   formatSecondsClock,
   getAtRiskMembers,
   getMancuernaChallengeTier,
+  resolveEffectiveFeeStatus,
   sortChallengeLeaderboard,
   sortStrengthLeaderboard,
   toggleClassBooking,
@@ -26,7 +28,7 @@ import type {
   StrengthLiftAttempt,
 } from '../types/gym';
 
-test('evaluateTurnstileAccess denies access with alarm message when fee is pending', () => {
+test('evaluateTurnstileAccess denies access with alarm message when fee is pending or paidUntilDateIso is reached', () => {
   const denied = evaluateTurnstileAccess('pendiente');
   assert.equal(denied.allowed, false);
   assert.equal(denied.status, 'blocked_fee_overdue');
@@ -35,6 +37,23 @@ test('evaluateTurnstileAccess denies access with alarm message when fee is pendi
   const granted = evaluateTurnstileAccess('al-dia');
   assert.equal(granted.allowed, true);
   assert.equal(granted.status, 'granted');
+
+  // Day BEFORE expiration -> GREEN / allowed
+  const dayBefore = evaluateTurnstileAccess('al-dia', '2026-05-10', '2026-05-09');
+  assert.equal(dayBefore.allowed, true);
+  assert.equal(resolveEffectiveFeeStatus('al-dia', '2026-05-10', '2026-05-09'), 'al-dia');
+
+  // EXACT day paid period ends -> AUTOMATICALLY BLOCKED in RED
+  const exactDueDay = evaluateTurnstileAccess('al-dia', '2026-05-10', '2026-05-10');
+  assert.equal(exactDueDay.allowed, false);
+  assert.equal(exactDueDay.expiredByDate, true);
+  assert.equal(resolveEffectiveFeeStatus('al-dia', '2026-05-10', '2026-05-10'), 'pendiente');
+
+  // After paying in TPV, new paidUntilDateIso (+1 month) turns QR GREEN again
+  const renewedUntil = computeDefaultPaidUntilDateIso('mensualidad', { fromDateIso: '2026-05-10' });
+  assert.equal(renewedUntil, '2026-06-10');
+  const afterPayment = evaluateTurnstileAccess('al-dia', renewedUntil, '2026-05-10');
+  assert.equal(afterPayment.allowed, true);
 });
 
 test('calculateBarbellPlates calculates exact Iron Captain plates per side', () => {

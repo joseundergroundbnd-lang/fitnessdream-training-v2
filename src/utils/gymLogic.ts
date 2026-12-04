@@ -30,27 +30,137 @@ export interface TurnstileAccessResult {
   status: 'granted' | 'blocked_fee_overdue';
   title: string;
   message: string;
+  expiredByDate?: boolean;
+  paidUntilDateIso?: string;
+}
+
+export function isValidIsoDate(value?: string | null): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim());
+}
+
+export function getTodayLocalDateIso(referenceDate: Date = new Date()): string {
+  const y = referenceDate.getFullYear();
+  const m = String(referenceDate.getMonth() + 1).padStart(2, '0');
+  const d = String(referenceDate.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function formatDateEsFromIso(isoDate?: string | null): string {
+  if (!isValidIsoDate(isoDate)) return '';
+  const [y, m, d] = isoDate.trim().split('-');
+  return `${d}/${m}/${y}`;
 }
 
 /**
- * Evaluates QR turnstile access based on member fee status.
- * Triggers red alarm denial when membership fee is overdue.
+ * Returns true once the local calendar date reaches or passes `paidUntilDateIso`
+ * ("cuando llegue a ese día automáticamente el QR se bloquea").
  */
-export function evaluateTurnstileAccess(feeStatus: FeeStatus): TurnstileAccessResult {
-  if (feeStatus === 'pendiente') {
+export function isMembershipExpiredByDate(
+  paidUntilDateIso?: string | null,
+  todayIso: string = getTodayLocalDateIso()
+): boolean {
+  if (!isValidIsoDate(paidUntilDateIso)) return false;
+  return todayIso >= paidUntilDateIso.trim();
+}
+
+/**
+ * Resolves the effective live FeeStatus taking into account automatic expiration on `paidUntilDateIso`.
+ */
+export function resolveEffectiveFeeStatus(
+  feeStatus: FeeStatus,
+  paidUntilDateIso?: string | null,
+  todayIso: string = getTodayLocalDateIso()
+): FeeStatus {
+  if (feeStatus === 'pendiente') return 'pendiente';
+  if (isMembershipExpiredByDate(paidUntilDateIso, todayIso)) return 'pendiente';
+  return 'al-dia';
+}
+
+/**
+ * Computes the default next payment due date ("fin de mes pagado / próximo pago")
+ * based on the tariff charged in TPV. If the member already has a valid future paidUntilDateIso
+ * (paying in advance), extends cleanly from that date instead of losing remaining days.
+ */
+export function computeDefaultPaidUntilDateIso(
+  category: 'mensualidad' | 'trimestral' | 'pase-semana' | 'pase-dia' | string,
+  options?: {
+    fromDateIso?: string;
+    existingPaidUntilDateIso?: string | null;
+  }
+): string {
+  const baseIso = isValidIsoDate(options?.fromDateIso)
+    ? options!.fromDateIso!.trim()
+    : getTodayLocalDateIso();
+
+  // If renewing early (existingPaidUntilDateIso > today), extend from the existing end date for monthly/quarterly
+  const anchorIso =
+    (category === 'mensualidad' || category === 'trimestral') &&
+    isValidIsoDate(options?.existingPaidUntilDateIso) &&
+    options!.existingPaidUntilDateIso!.trim() > baseIso
+      ? options!.existingPaidUntilDateIso!.trim()
+      : baseIso;
+
+  const [y, m, d] = anchorIso.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+
+  if (category === 'trimestral') {
+    const targetMonth = dt.getMonth() + 3;
+    const lastDay = new Date(dt.getFullYear(), targetMonth + 1, 0).getDate();
+    const next = new Date(dt.getFullYear(), targetMonth, Math.min(d, lastDay));
+    return getTodayLocalDateIso(next);
+  }
+  if (category === 'pase-semana') {
+    dt.setDate(dt.getDate() + 7);
+    return getTodayLocalDateIso(dt);
+  }
+  if (category === 'pase-dia') {
+    dt.setDate(dt.getDate() + 1);
+    return getTodayLocalDateIso(dt);
+  }
+  // Default: +1 calendar month (mensualidad)
+  const targetMonth = dt.getMonth() + 1;
+  const lastDay = new Date(dt.getFullYear(), targetMonth + 1, 0).getDate();
+  const next = new Date(dt.getFullYear(), targetMonth, Math.min(d, lastDay));
+  return getTodayLocalDateIso(next);
+}
+
+/**
+ * Evaluates QR turnstile access based on member fee status AND automatic expiration date.
+ * Triggers red alarm denial when membership fee is overdue or when today >= paidUntilDateIso.
+ */
+export function evaluateTurnstileAccess(
+  feeStatus: FeeStatus,
+  paidUntilDateIso?: string | null,
+  todayIso: string = getTodayLocalDateIso()
+): TurnstileAccessResult {
+  const expiredByDate = isMembershipExpiredByDate(paidUntilDateIso, todayIso);
+  const effectiveStatus = resolveEffectiveFeeStatus(feeStatus, paidUntilDateIso, todayIso);
+
+  if (effectiveStatus === 'pendiente') {
+    const dueLabel = formatDateEsFromIso(paidUntilDateIso);
     return {
       allowed: false,
       status: 'blocked_fee_overdue',
-      title: 'ACCESO DENEGADO · CUOTA PENDIENTE',
-      message:
-        'Tu cuota no está al día y el torno ha bloqueado la entrada. Por favor, acude al mostrador de información para ponerte al día y reactivar tu acceso.',
+      title: expiredByDate
+        ? `ACCESO BLOQUEADO · CUOTA VENCIDA (${dueLabel})`
+        : 'ACCESO DENEGADO · CUOTA PENDIENTE',
+      message: expiredByDate
+        ? `Tu mes pagado venció el ${dueLabel} y el QR se ha bloqueado automáticamente. Pasa por mostrador de información para renovar y poner tu QR en verde al instante.`
+        : 'Tu cuota no está al día y el torno ha bloqueado la entrada. Por favor, acude al mostrador de información para ponerte al día y reactivar tu acceso.',
+      expiredByDate,
+      paidUntilDateIso: isValidIsoDate(paidUntilDateIso) ? paidUntilDateIso.trim() : undefined,
     };
   }
+  const validUntilLabel = formatDateEsFromIso(paidUntilDateIso);
   return {
     allowed: true,
     status: 'granted',
     title: 'ACCESO AUTORIZADO',
-    message: 'Cuota al día verificada. Torno desbloqueado — ¡a construir tu sueño hoy!',
+    message: validUntilLabel
+      ? `Cuota al día verificada (válido hasta el ${validUntilLabel}). Torno desbloqueado — ¡a construir tu sueño hoy!`
+      : 'Cuota al día verificada. Torno desbloqueado — ¡a construir tu sueño hoy!',
+    expiredByDate: false,
+    paidUntilDateIso: isValidIsoDate(paidUntilDateIso) ? paidUntilDateIso.trim() : undefined,
   };
 }
 

@@ -48,7 +48,11 @@ import {
   formatLockerId,
   normalizeMemberEmailKey,
 } from '../utils/lockerLogic';
-import { evaluateTurnstileAccess } from '../utils/gymLogic';
+import {
+  evaluateTurnstileAccess,
+  isValidIsoDate,
+  resolveEffectiveFeeStatus,
+} from '../utils/gymLogic';
 import {
   TORO_MANCUERNAS_AVATAR_URL,
   consumeGymAccessToroToken,
@@ -132,6 +136,7 @@ export interface LiveGymMember {
   feeStatus: FeeStatus;
   monthlyFee: number;
   billingDay?: number;
+  paidUntilDateIso?: string;
   loyaltyPoints?: number;
   activityPacks?: ActivityPack[];
   completedChallengesCount?: number;
@@ -359,6 +364,7 @@ function mapMemberDocToLiveGymMember(
     feeStatus: normalizeFeeStatus(d.feeStatus),
     monthlyFee: Number(d.monthlyFee ?? 0),
     billingDay: typeof d.billingDay === 'number' ? d.billingDay : 5,
+    paidUntilDateIso: isValidIsoDate(d.paidUntilDateIso) ? d.paidUntilDateIso.trim() : undefined,
     loyaltyPoints: typeof d.loyaltyPoints === 'number' ? d.loyaltyPoints : 0,
     activityPacks: parsedPacks,
     completedChallengesCount:
@@ -948,18 +954,33 @@ export async function createWalkInPilotMember(input: {
 /**
  * Reception PC 1-click fee status toggle (Al día <-> Cuota pendiente).
  */
-export async function setLiveMemberFeeStatus(memberId: string, feeStatus: FeeStatus): Promise<void> {
+export async function setLiveMemberFeeStatus(
+  memberId: string,
+  feeStatus: FeeStatus,
+  paidUntilDateIso?: string
+): Promise<void> {
   const cleanId = sanitizeId(memberId);
   const normalizedFee = normalizeFeeStatus(feeStatus);
+  const cleanPaidUntil =
+    typeof paidUntilDateIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(paidUntilDateIso.trim())
+      ? paidUntilDateIso.trim()
+      : undefined;
+  const payload: Record<string, unknown> = {
+    feeStatus: normalizedFee,
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanPaidUntil) {
+    payload.paidUntilDateIso = cleanPaidUntil;
+  }
   try {
     await withCloudWriteTimeout(
-      updateDoc(doc(db, 'members', cleanId), {
-        feeStatus: normalizedFee,
-        updatedAt: serverTimestamp(),
-      }),
+      updateDoc(doc(db, 'members', cleanId), payload),
       'cambiar el estado de cuota'
     );
-    void syncExistingMemberEmailLinkFromMemberId(cleanId, { feeStatus: normalizedFee });
+    void syncExistingMemberEmailLinkFromMemberId(cleanId, {
+      feeStatus: normalizedFee,
+      ...(cleanPaidUntil ? { paidUntilDateIso: cleanPaidUntil } : {}),
+    });
   } catch (error) {
     throw new Error(formatFirestoreErrorMessage(error, 'cambiar el estado de cuota'));
   }
@@ -975,6 +996,7 @@ export async function updateLiveMemberReceptionSettings(
     tier?: MembershipTier;
     monthlyFee?: number;
     billingDay?: number;
+    paidUntilDateIso?: string;
     loyaltyPoints?: number;
     activityPacks?: ActivityPack[];
   }
@@ -997,6 +1019,9 @@ export async function updateLiveMemberReceptionSettings(
   if (typeof updates.billingDay === 'number') {
     payload.billingDay = Math.min(28, Math.max(1, Math.round(updates.billingDay)));
   }
+  if (isValidIsoDate(updates.paidUntilDateIso)) {
+    payload.paidUntilDateIso = updates.paidUntilDateIso.trim();
+  }
   if (typeof updates.loyaltyPoints === 'number') {
     payload.loyaltyPoints = Math.min(1000000, Math.max(0, Math.round(updates.loyaltyPoints)));
   }
@@ -1018,6 +1043,9 @@ export async function updateLiveMemberReceptionSettings(
     if (payload.tier !== undefined) linkPatch.tier = payload.tier;
     if (payload.monthlyFee !== undefined) linkPatch.monthlyFee = payload.monthlyFee;
     if (payload.billingDay !== undefined) linkPatch.billingDay = payload.billingDay;
+    if (payload.paidUntilDateIso !== undefined) {
+      linkPatch.paidUntilDateIso = payload.paidUntilDateIso;
+    }
     if (payload.loyaltyPoints !== undefined) linkPatch.loyaltyPoints = payload.loyaltyPoints;
     if (payload.activityPacks !== undefined) linkPatch.activityPacks = payload.activityPacks;
     if (Object.keys(linkPatch).length > 0) {
@@ -1195,6 +1223,10 @@ export async function verifyAndLogTurnstileScan(params: {
             goal: String(d.goal ?? ''),
             feeStatus: normalizeFeeStatus(d.feeStatus),
             monthlyFee: Number(d.monthlyFee ?? 0),
+            billingDay: typeof d.billingDay === 'number' ? d.billingDay : 5,
+            paidUntilDateIso: isValidIsoDate(d.paidUntilDateIso)
+              ? d.paidUntilDateIso.trim()
+              : undefined,
             loyaltyPoints: typeof d.loyaltyPoints === 'number' ? d.loyaltyPoints : 0,
             activityPacks: parseActivityPacksList(d.activityPacks),
             streakDays: Number(d.streakDays ?? 0),
@@ -1263,7 +1295,14 @@ export async function verifyAndLogTurnstileScan(params: {
     };
   }
 
-  const baseEvaluation = evaluateTurnstileAccess(matchedMember.feeStatus);
+  const baseEvaluation = evaluateTurnstileAccess(
+    matchedMember.feeStatus,
+    matchedMember.paidUntilDateIso
+  );
+  const effectiveScannedFeeStatus = resolveEffectiveFeeStatus(
+    matchedMember.feeStatus,
+    matchedMember.paidUntilDateIso
+  );
   const currentPacks = matchedMember.activityPacks ?? [];
   const tokenCheck = consumeGymAccessToroToken(currentPacks);
   const isPassTier =
@@ -1306,7 +1345,7 @@ export async function verifyAndLogTurnstileScan(params: {
         memberUid: sanitizeId(matchedMember.uid),
         memberName: clampText(matchedMember.name, 100, 'Socio'),
         memberCode: sanitizeMemberCode(matchedMember.memberCode),
-        feeStatus: matchedMember.feeStatus,
+        feeStatus: effectiveScannedFeeStatus,
         allowed: evaluation.allowed,
         reason: clampText(evaluation.title, 200),
         scannerLabel: clampText(params.scannerLabel, 80, 'Móvil Lector Torno'),
@@ -1563,6 +1602,9 @@ export function subscribeLiveMemberSelf(
         feeStatus: normalizeFeeStatus(d.feeStatus),
         monthlyFee: Number(d.monthlyFee ?? 44),
         billingDay: typeof d.billingDay === 'number' ? d.billingDay : 5,
+        paidUntilDateIso: isValidIsoDate(d.paidUntilDateIso)
+          ? d.paidUntilDateIso.trim()
+          : undefined,
         loyaltyPoints: typeof d.loyaltyPoints === 'number' ? d.loyaltyPoints : 0,
         activityPacks: parseActivityPacksList(d.activityPacks),
         streakDays: Number(d.streakDays ?? 0),
@@ -3604,6 +3646,7 @@ function mapMemberEmailLinkDoc(emailKey: string, d: DocumentData): MemberEmailLi
     feeStatus: normalizeFeeStatus(d.feeStatus),
     monthlyFee: Number(d.monthlyFee ?? 0),
     billingDay: typeof d.billingDay === 'number' ? d.billingDay : 5,
+    paidUntilDateIso: isValidIsoDate(d.paidUntilDateIso) ? d.paidUntilDateIso.trim() : undefined,
     loyaltyPoints: typeof d.loyaltyPoints === 'number' ? d.loyaltyPoints : 0,
     activityPacks: parseActivityPacksList(d.activityPacks),
     assignedCoach: String(d.assignedCoach ?? 'Javi Busta'),
@@ -3786,6 +3829,9 @@ export async function claimReceptionMemberWithGoogle(
     if (typeof link.memberNumber === 'number' && link.memberNumber >= 1) {
       createPayload.memberNumber = Math.min(999999, Math.floor(link.memberNumber));
     }
+    if (isValidIsoDate(link.paidUntilDateIso)) {
+      createPayload.paidUntilDateIso = link.paidUntilDateIso.trim();
+    }
     if (link.alias?.trim()) createPayload.alias = clampText(link.alias, 40);
     if (cleanAvatar) createPayload.avatarUrl = cleanAvatar;
     if (Array.isArray(link.activityPacks) && link.activityPacks.length > 0) {
@@ -3847,6 +3893,7 @@ export async function claimReceptionMemberWithGoogle(
     feeStatus: link.feeStatus,
     monthlyFee: link.monthlyFee,
     billingDay: link.billingDay ?? 5,
+    paidUntilDateIso: link.paidUntilDateIso,
     loyaltyPoints: link.loyaltyPoints ?? 0,
     activityPacks: link.activityPacks,
     streakDays: 1,
