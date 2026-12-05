@@ -79,6 +79,7 @@ import {
   buildNextReceiptNumber,
   computeMemberAdvanceCoverage,
   computeMemberPaymentSummary,
+  computePaidUntilDateIsoForBillingPeriod,
   extractBillingPeriodKeyFromTransaction,
   filterInvoicesForMember,
   filterTransactionsForMember,
@@ -694,26 +695,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     [members, selectedRiskMemberId]
   );
 
-  const handleToggleActiveMemberFee = async () => {
-    if (!activeDirectoryMember) return;
-    setBusyUserAction(true);
-    try {
-      const currentEffective = resolveEffectiveFeeStatus(
-        activeDirectoryMember.feeStatus,
-        activeDirectoryMember.paidUntilDateIso
-      );
-      const next: FeeStatus = currentEffective === 'al-dia' ? 'pendiente' : 'al-dia';
-      await onToggleLiveMemberFee(activeDirectoryMember.id, next);
-      setUserActionNotice(
-        `Cuota de ${activeDirectoryMember.name} actualizada a ${
-          next === 'al-dia' ? 'Al día (QR Verde)' : 'Pendiente (QR Bloqueado)'
-        }.`
-      );
-      window.setTimeout(() => setUserActionNotice(null), 3500);
-    } finally {
-      setBusyUserAction(false);
-    }
-  };
+  // Manual QR / feeStatus toggling is intentionally disabled: QR status changes ONLY via recorded or voided payments.
+  void onToggleLiveMemberFee;
 
   const handleUpdateActiveMemberSettings = async (updates: {
     tier?: MembershipTier;
@@ -801,38 +784,57 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         activeDirectoryMember.monthlyFee > 0
           ? activeDirectoryMember.monthlyFee
           : getTierBasePriceEur(activeDirectoryMember.tier) || 44;
-      if (activeDirectoryMember.feeStatus === 'pendiente') {
-        await onToggleLiveMemberFee(activeDirectoryMember.id, 'al-dia');
-      }
+      const saleCategory = mapTierToSaleCategory(activeDirectoryMember.tier);
+      const paidUntilDateIso = computePaidUntilDateIsoForBillingPeriod(
+        targetPeriod.key,
+        saleCategory,
+        activeDirectoryMember.billingDay ?? 5,
+        todayIso
+      );
       const baseConcept = `Cobro ${formatMembershipDisplay(activeDirectoryMember.tier, amount).planLabel}`;
-      const res = await onRecordAccountingSale({
-        id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        receiptNumber: buildNextReceiptNumber(todayIso, accountingTransactions),
-        dateIso: todayIso,
-        timeLabel: formatTimeHHmm(now),
-        memberId: activeDirectoryMember.id,
-        memberCode: activeDirectoryMember.memberCode,
-        memberName: activeDirectoryMember.name,
-        concept: buildBillingPeriodConcept(baseConcept, targetPeriod),
-        category: mapTierToSaleCategory(activeDirectoryMember.tier),
-        paymentMethod: method,
-        baseAmountEur: amount,
-        discountPct: 0,
-        finalAmountEur: amount,
-        status: 'cobrada',
-        source: 'renovacion',
-        recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
-        notes: buildBillingPeriodNote(
-          targetPeriod.isAdvance ? 'Pago adelantado antes de fecha de cobro' : undefined,
-          targetPeriod
-        ),
-        createdAtMs: now.getTime(),
-      });
+      const res = await onRecordAccountingSale(
+        {
+          id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          receiptNumber: buildNextReceiptNumber(todayIso, accountingTransactions),
+          dateIso: todayIso,
+          timeLabel: formatTimeHHmm(now),
+          memberId: activeDirectoryMember.id,
+          memberCode: activeDirectoryMember.memberCode,
+          memberName: activeDirectoryMember.name,
+          concept: buildBillingPeriodConcept(baseConcept, targetPeriod),
+          category: saleCategory,
+          paymentMethod: method,
+          baseAmountEur: amount,
+          discountPct: 0,
+          finalAmountEur: amount,
+          status: 'cobrada',
+          source: 'renovacion',
+          recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
+          notes: buildBillingPeriodNote(
+            `${
+              targetPeriod.isAdvance
+                ? 'Pago adelantado antes de fecha de cobro · '
+                : ''
+            }Fin mes pagado / próximo pago: ${formatDateEsFromIso(paidUntilDateIso)}`,
+            targetPeriod
+          ),
+          createdAtMs: now.getTime(),
+        },
+        undefined,
+        {
+          memberId: activeDirectoryMember.id,
+          tier: activeDirectoryMember.tier,
+          monthlyFee: amount,
+          billingDay: activeDirectoryMember.billingDay ?? 5,
+          paidUntilDateIso,
+          activateFeeStatus: true,
+        }
+      );
       setUserActionTone(res.savedToCloud ? 'ok' : 'warn');
       setUserActionNotice(
         `${targetPeriod.isAdvance ? `PAGO ADELANTADO (${targetPeriod.monthLabel}) COBRADO` : 'COBRADO'} ${formatEur(amount)} (${
           method === 'efectivo' ? 'Metálico' : 'Tarjeta'
-        }) para ${activeDirectoryMember.name}.${
+        }) para ${activeDirectoryMember.name} · QR Verde hasta ${formatDateEsFromIso(paidUntilDateIso)}.${
           res.savedToCloud
             ? ' Guardado en la nube y ticket enviado a su App Socio.'
             : ` Guardado local (${res.error || 'conecta Google para sincronizar'}).`
@@ -851,14 +853,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         activeTodayMemberFeeTx.id,
         'Borrado por error desde ficha de socio'
       );
-      if (activeDirectoryMember.feeStatus === 'al-dia') {
-        await onToggleLiveMemberFee(activeDirectoryMember.id, 'pendiente');
-      }
       setUserActionTone('warn');
       setUserActionNotice(
         `Cobro ${activeTodayMemberFeeTx.receiptNumber} (${formatEur(
           activeTodayMemberFeeTx.finalAmountEur
-        )}) borrado para ${activeDirectoryMember.name}. Puedes volver a cobrar correctamente.`
+        )}) borrado para ${activeDirectoryMember.name}. El QR se ha sincronizado automáticamente con los pagos activos.`
       );
     } finally {
       setBusyUserAction(false);
@@ -1425,26 +1424,54 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   receptionActions={
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={busyUserAction}
-                          onClick={() => void handleToggleActiveMemberFee()}
-                          className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold cursor-pointer ${
-                            resolveEffectiveFeeStatus(
-                              activeDirectoryMember.feeStatus,
-                              activeDirectoryMember.paidUntilDateIso
-                            ) === 'pendiente'
-                              ? 'bg-emerald-500 hover:bg-emerald-400 text-[#04070D]'
-                              : 'bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/45 text-rose-200'
-                          }`}
-                        >
-                          {resolveEffectiveFeeStatus(
+                        {(() => {
+                          const effectiveStatus = resolveEffectiveFeeStatus(
                             activeDirectoryMember.feeStatus,
                             activeDirectoryMember.paidUntilDateIso
-                          ) === 'pendiente'
-                            ? 'Marcar cuota al día (QR Verde)'
-                            : 'Marcar cuota pendiente'}
-                        </button>
+                          );
+                          const formattedUntil = formatDateEsFromIso(
+                            activeDirectoryMember.paidUntilDateIso
+                          );
+                          return (
+                            <>
+                              <span
+                                title="El QR solo se activa o bloquea automáticamente según los cobros registrados en TPV"
+                                className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 ${
+                                  effectiveStatus === 'al-dia'
+                                    ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                                    : 'bg-rose-600/20 border-rose-500/50 text-rose-200'
+                                }`}
+                              >
+                                {effectiveStatus === 'al-dia' ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                    {formattedUntil
+                                      ? `QR Verde · Pagado hasta ${formattedUntil}`
+                                      : 'QR Verde · Pago al día'}
+                                  </>
+                                ) : (
+                                  <>
+                                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                    QR Rojo · Pendiente de pago (sincronizado con TPV)
+                                  </>
+                                )}
+                              </span>
+                              {effectiveStatus === 'pendiente' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPendingPosMemberId(activeDirectoryMember.id);
+                                    setSubtab('gestion');
+                                  }}
+                                  className="min-h-[38px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <CreditCard className="w-3.5 h-3.5" />
+                                  Cobrar en TPV
+                                </button>
+                              )}
+                            </>
+                          );
+                        })()}
 
                         {onUpdateMemberReceptionSettings && (
                           <>
@@ -1599,7 +1626,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 tier: editDraft.tier,
                                 monthlyFee: Number.isFinite(parsedFee) ? parsedFee : 44,
                                 billingDay: editDraft.billingDay,
-                                feeStatus: editDraft.feeStatus,
                               });
                               setEditingMemberId(null);
                               setUserActionTone('ok');

@@ -4,10 +4,18 @@ import type {
   ActivityPack,
   CashDenominationCounts,
   DailyCashClosure,
+  FeeStatus,
   MemberInvoice,
   MembershipTier,
   PaymentMethod,
 } from '../types/gym';
+import {
+  computeDefaultPaidUntilDateIso,
+  getTodayLocalDateIso,
+  isMembershipExpiredByDate,
+  isValidIsoDate,
+  resolveEffectiveFeeStatus,
+} from './gymLogic';
 
 export const FIXED_CASH_FLOAT_EUR = 100;
 export const MEMBERSHIP_PRICE_MONTHLY_EUR = 44;
@@ -994,6 +1002,20 @@ function normalizeIdentityText(raw?: string): string {
     .trim();
 }
 
+function normalizeComparableMemberCode(raw?: string | null): string {
+  const cleaned = (raw ?? '').trim().toUpperCase().replace(/^#/, '');
+  if (!cleaned) return '';
+  const digitsOnly = cleaned.replace(/^FD-?/, '');
+  if (/^\d+$/.test(digitsOnly)) {
+    return `FD-${digitsOnly.padStart(4, '0')}`;
+  }
+  return cleaned;
+}
+
+function stripAliasFromDisplayName(raw?: string | null): string {
+  return (raw ?? '').replace(/\s*\(@[^)]+\)\s*$/g, '').trim();
+}
+
 export function filterTransactionsForMember(
   transactions: AccountingTransaction[],
   target: {
@@ -1010,8 +1032,8 @@ export function filterTransactionsForMember(
       idCandidates.add(clean);
     }
   }
-  const cleanCode = target.memberCode?.trim().toUpperCase() || '';
-  const cleanName = normalizeIdentityText(target.memberName ?? undefined);
+  const cleanCode = normalizeComparableMemberCode(target.memberCode);
+  const cleanName = normalizeIdentityText(stripAliasFromDisplayName(target.memberName));
 
   if (idCandidates.size === 0 && !cleanCode && !cleanName) return [];
 
@@ -1020,12 +1042,14 @@ export function filterTransactionsForMember(
       if (tx.memberId && idCandidates.has(tx.memberId.trim())) {
         return true;
       }
-      if (cleanCode && tx.memberCode && tx.memberCode.trim().toUpperCase() === cleanCode) {
-        return true;
+      if (cleanCode && tx.memberCode) {
+        if (normalizeComparableMemberCode(tx.memberCode) === cleanCode) {
+          return true;
+        }
       }
       if (cleanName && cleanName.length >= 4) {
-        const txName = normalizeIdentityText(tx.memberName);
-        if (txName === cleanName) return true;
+        const txBaseName = normalizeIdentityText(stripAliasFromDisplayName(tx.memberName));
+        if (txBaseName === cleanName) return true;
       }
       return false;
     })
@@ -1561,4 +1585,244 @@ export function calculatePosCartTotals(input: PosCartTotalsInput): PosCartTotals
     finalTotalEur,
   };
 }
+
+export function isAccessGrantingTransaction(
+  tx: Pick<AccountingTransaction, 'category' | 'source' | 'concept'>
+): boolean {
+  if (
+    tx.category === 'mensualidad' ||
+    tx.category === 'trimestral' ||
+    tx.category === 'pase-semana' ||
+    tx.category === 'pase-dia' ||
+    tx.category === 'bono-toro' ||
+    tx.source === 'renovacion'
+  ) {
+    return true;
+  }
+  const c = (tx.concept || '').toLowerCase();
+  return (
+    c.includes('cuota') ||
+    c.includes('mensual') ||
+    c.includes('trimestral') ||
+    c.includes('adelanto') ||
+    c.includes('pase 1 día') ||
+    c.includes('pase 1 dia') ||
+    c.includes('pase 1 semana')
+  );
+}
+
+/**
+ * Computes the exact paid-until ISO date (YYYY-MM-DD, the next due day when QR locks)
+ * for a billing month key (YYYY-MM) + tariff category + member billing day.
+ * E.g. paying period "2027-02" (Febrero 2027) with billingDay 5 covers all of February
+ * and sets next due date to "2027-03-05".
+ */
+export function computePaidUntilDateIsoForBillingPeriod(
+  periodKey: string,
+  category: AccountingSaleCategory | string,
+  billingDay = 5,
+  paymentDateIso?: string
+): string {
+  const safePaymentIso = isValidIsoDate(paymentDateIso)
+    ? paymentDateIso.trim()
+    : getTodayLocalDateIso();
+
+  if (category === 'pase-dia' || category === 'pase-semana') {
+    return computeDefaultPaidUntilDateIso(category, { fromDateIso: safePaymentIso });
+  }
+  if (category === 'bono-toro') {
+    const [y, m, d] = safePaymentIso.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    dt.setDate(dt.getDate() + 90);
+    return getTodayLocalDateIso(dt);
+  }
+
+  const monthsCovered = category === 'trimestral' ? 3 : 1;
+  const validPeriodKey = /^\d{4}-\d{2}$/.test(periodKey)
+    ? periodKey
+    : safePaymentIso.slice(0, 7);
+  const nextDueMonthKey = addMonthsToMonthKey(validPeriodKey, monthsCovered);
+  const [dueY, dueM] = nextDueMonthKey.split('-').map(Number);
+  const safeDay = Math.max(1, Math.min(28, Math.round(billingDay || 5)));
+  const lastDayOfDueMonth = new Date(dueY, dueM, 0).getDate();
+  const clampedDay = Math.min(safeDay, lastDayOfDueMonth);
+  const periodDueIso = `${dueY}-${String(dueM).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+
+  // Never shorten a member's paid window if they paid the current month after their nominal billingDay
+  if (validPeriodKey === safePaymentIso.slice(0, 7)) {
+    const rollingDueIso = computeDefaultPaidUntilDateIso(
+      category === 'trimestral' ? 'trimestral' : 'mensualidad',
+      { fromDateIso: safePaymentIso }
+    );
+    return rollingDueIso > periodDueIso ? rollingDueIso : periodDueIso;
+  }
+
+  return periodDueIso;
+}
+
+function parseExplicitPaidUntilIsoFromNotes(notes?: string | null): string | null {
+  if (!notes) return null;
+  const esMatch = notes.match(
+    /(?:pr[oó]ximo pago|fin mes pagado|v[aá]lido hasta|hasta)[^0-9]{0,24}(\d{2})\/(\d{2})\/(\d{4})/i
+  );
+  if (esMatch) {
+    const iso = `${esMatch[3]}-${esMatch[2]}-${esMatch[1]}`;
+    if (isValidIsoDate(iso)) return iso;
+  }
+  const isoMatch = notes.match(
+    /(?:pr[oó]ximo pago|fin mes pagado|v[aá]lido hasta|hasta)[^0-9]{0,24}(\d{4}-\d{2}-\d{2})/i
+  );
+  if (isoMatch && isValidIsoDate(isoMatch[1])) {
+    return isoMatch[1];
+  }
+  return null;
+}
+
+/**
+ * Derives the latest valid paid-until ISO date (YYYY-MM-DD) granted by a single paid transaction.
+ * Takes the later of explicit note date vs billing-period date so advance payments (e.g. Febrero)
+ * are always honored in full even if an older TPV note had a shorter default date.
+ */
+export function extractPaidUntilDateIsoFromTransaction(
+  tx: Pick<AccountingTransaction, 'status' | 'category' | 'source' | 'concept' | 'notes' | 'dateIso'>,
+  billingDay = 5
+): string | null {
+  if (tx.status !== 'cobrada') return null;
+  if (!isAccessGrantingTransaction(tx)) return null;
+
+  const explicitNoteIso = parseExplicitPaidUntilIsoFromNotes(tx.notes);
+  const periodKey = extractBillingPeriodKeyFromTransaction(tx);
+  const periodDueIso = computePaidUntilDateIsoForBillingPeriod(
+    periodKey,
+    tx.category,
+    billingDay,
+    tx.dateIso
+  );
+
+  if (explicitNoteIso && explicitNoteIso > periodDueIso) {
+    return explicitNoteIso;
+  }
+  return periodDueIso;
+}
+
+export interface ReconciledMemberQrState {
+  feeStatus: FeeStatus;
+  paidUntilDateIso?: string;
+  hasActivePaymentRecord: boolean;
+  syncedFromPayments: boolean;
+}
+
+/**
+ * Single source of truth synchronizing a member's QR status and paid-until date
+ * directly with their real non-voided accounting payments (including advance payments).
+ */
+export function reconcileMemberPaymentQrState(
+  member: {
+    id?: string | null;
+    uid?: string | null;
+    memberCode?: string | null;
+    name?: string | null;
+    billingDay?: number | null;
+    feeStatus: FeeStatus;
+    paidUntilDateIso?: string | null;
+    activityPacks?: ActivityPack[] | null;
+  },
+  transactions: AccountingTransaction[],
+  todayIso: string = getTodayLocalDateIso()
+): ReconciledMemberQrState {
+  const memberAccessTxs = filterTransactionsForMember(transactions, {
+    memberId: member.id,
+    uid: member.uid,
+    memberCode: member.memberCode,
+    memberName: member.name,
+  }).filter((tx) => isAccessGrantingTransaction(tx));
+
+  const paidTxs = memberAccessTxs.filter((tx) => tx.status === 'cobrada');
+  const voidedTxs = memberAccessTxs.filter((tx) => tx.status === 'anulada');
+
+  const storedPaidUntil = isValidIsoDate(member.paidUntilDateIso)
+    ? member.paidUntilDateIso.trim()
+    : undefined;
+
+  let latestPaidUntilFromTxs: string | null = null;
+  let hasPaidBonoToro = false;
+  for (const tx of paidTxs) {
+    if (tx.category === 'bono-toro') {
+      hasPaidBonoToro = true;
+    }
+    const txUntil = extractPaidUntilDateIsoFromTransaction(tx, member.billingDay ?? 5);
+    if (txUntil && (!latestPaidUntilFromTxs || txUntil > latestPaidUntilFromTxs)) {
+      latestPaidUntilFromTxs = txUntil;
+    }
+  }
+
+  const hasRemainingToroClasses = Array.isArray(member.activityPacks)
+    ? member.activityPacks.some((p) => p.totalClasses > p.usedClasses)
+    : false;
+
+  // 1. Active non-voided payment covering beyond today -> QR MUST BE GREEN ('al-dia')
+  if (latestPaidUntilFromTxs && !isMembershipExpiredByDate(latestPaidUntilFromTxs, todayIso)) {
+    const bestPaidUntil =
+      member.feeStatus === 'al-dia' && storedPaidUntil && storedPaidUntil > latestPaidUntilFromTxs
+        ? storedPaidUntil
+        : latestPaidUntilFromTxs;
+    return {
+      feeStatus: 'al-dia',
+      paidUntilDateIso: bestPaidUntil,
+      hasActivePaymentRecord: true,
+      syncedFromPayments:
+        member.feeStatus !== 'al-dia' || storedPaidUntil !== bestPaidUntil,
+    };
+  }
+
+  // 2. Paid Bono Toro with remaining classes still active -> QR stays GREEN
+  if (hasPaidBonoToro && hasRemainingToroClasses) {
+    const effectivePaidUntil = storedPaidUntil ?? latestPaidUntilFromTxs ?? undefined;
+    return {
+      feeStatus: 'al-dia',
+      paidUntilDateIso: effectivePaidUntil,
+      hasActivePaymentRecord: true,
+      syncedFromPayments: member.feeStatus !== 'al-dia',
+    };
+  }
+
+  // 3. Member had payments in the ledger, all of which are now expired or voided
+  if (paidTxs.length > 0 || voidedTxs.length > 0) {
+    // Only keep green if there is an explicit future storedPaidUntil AND at least one non-voided payment
+    if (
+      paidTxs.length > 0 &&
+      member.feeStatus === 'al-dia' &&
+      storedPaidUntil &&
+      !isMembershipExpiredByDate(storedPaidUntil, todayIso)
+    ) {
+      return {
+        feeStatus: 'al-dia',
+        paidUntilDateIso: storedPaidUntil,
+        hasActivePaymentRecord: true,
+        syncedFromPayments: false,
+      };
+    }
+    const resolvedExpiredIso = latestPaidUntilFromTxs ?? storedPaidUntil;
+    return {
+      feeStatus: 'pendiente',
+      paidUntilDateIso: resolvedExpiredIso,
+      hasActivePaymentRecord: false,
+      syncedFromPayments: member.feeStatus !== 'pendiente',
+    };
+  }
+
+  // 4. No access transactions in current ledger window -> evaluate stored status + expiration date
+  const fallbackEffective = resolveEffectiveFeeStatus(
+    member.feeStatus,
+    storedPaidUntil,
+    todayIso
+  );
+  return {
+    feeStatus: fallbackEffective,
+    paidUntilDateIso: storedPaidUntil,
+    hasActivePaymentRecord: false,
+    syncedFromPayments: fallbackEffective !== member.feeStatus,
+  };
+}
+
 

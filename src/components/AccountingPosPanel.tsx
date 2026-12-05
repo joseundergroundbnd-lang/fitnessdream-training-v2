@@ -80,6 +80,7 @@ import {
   computeDailyCashSummary,
   computeDrawerTotalFromDenominations,
   computeMemberAdvanceCoverage,
+  computePaidUntilDateIsoForBillingPeriod,
   extractBillingPeriodKeyFromTransaction,
   formatEur,
   formatTimeHHmm,
@@ -733,7 +734,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     [selectedMember, transactions]
   );
 
-  // Auto-calculate default paid-until / next-payment date whenever tariff or member changes
+  // Auto-calculate default paid-until / next-payment date whenever tariff, advance period, billing day, or member changes
   useEffect(() => {
     if (
       posCategory !== 'mensualidad' &&
@@ -743,13 +744,29 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     ) {
       return;
     }
-    setPosPaidUntilDateIso(
-      computeDefaultPaidUntilDateIso(posCategory, {
-        fromDateIso: selectedDateIso,
-        existingPaidUntilDateIso: selectedMember?.paidUntilDateIso,
-      })
-    );
-  }, [posCategory, selectedDateIso, selectedMember?.id, selectedMember?.paidUntilDateIso]);
+    const baseDefaultIso = computeDefaultPaidUntilDateIso(posCategory, {
+      fromDateIso: selectedDateIso,
+      existingPaidUntilDateIso: selectedMember?.paidUntilDateIso,
+    });
+    if (posCategory === 'mensualidad' || posCategory === 'trimestral') {
+      const periodDueIso = computePaidUntilDateIsoForBillingPeriod(
+        posBillingPeriodKey,
+        posCategory,
+        posBillingDay,
+        selectedDateIso
+      );
+      setPosPaidUntilDateIso(periodDueIso > baseDefaultIso ? periodDueIso : baseDefaultIso);
+      return;
+    }
+    setPosPaidUntilDateIso(baseDefaultIso);
+  }, [
+    posBillingDay,
+    posBillingPeriodKey,
+    posCategory,
+    selectedDateIso,
+    selectedMember?.id,
+    selectedMember?.paidUntilDateIso,
+  ]);
 
   // Double-charge protection: lock payment buttons when just charged OR when this member already paid this exact category + period today.
   // Switching to an advance month (Pago adelantado) intentionally unlocks so members can pay early before their billing date.
@@ -2139,10 +2156,18 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               {selectedMember && (
                 <span
                   className={`inline-flex items-center gap-1.5 text-[11px] font-black ${
-                    selectedMember.feeStatus === 'al-dia' ? 'text-emerald-300' : 'text-rose-300'
+                    resolveEffectiveFeeStatus(
+                      selectedMember.feeStatus,
+                      selectedMember.paidUntilDateIso
+                    ) === 'al-dia'
+                      ? 'text-emerald-300'
+                      : 'text-rose-300'
                   }`}
                 >
-                  {selectedMember.feeStatus === 'al-dia' ? (
+                  {resolveEffectiveFeeStatus(
+                    selectedMember.feeStatus,
+                    selectedMember.paidUntilDateIso
+                  ) === 'al-dia' ? (
                     <>
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       QR APTO · Cuota al día
@@ -3891,13 +3916,19 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                     type="button"
                     onClick={() => setQrVerifyMemberModal(selectedMember)}
                     className={`min-h-[44px] px-4 rounded-xl border-2 text-xs font-black inline-flex items-center gap-2 cursor-pointer transition-all active:scale-[0.98] ${
-                      selectedMember.feeStatus === 'al-dia'
+                      resolveEffectiveFeeStatus(
+                        selectedMember.feeStatus,
+                        selectedMember.paidUntilDateIso
+                      ) === 'al-dia'
                         ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400 text-emerald-200'
                         : 'bg-[#131B28] hover:border-amber-400 border-white/20 text-slate-200'
                     }`}
                   >
                     <QrCode className="w-4 h-4" />
-                    {selectedMember.feeStatus === 'al-dia'
+                    {resolveEffectiveFeeStatus(
+                      selectedMember.feeStatus,
+                      selectedMember.paidUntilDateIso
+                    ) === 'al-dia'
                       ? `✓ QR APTO · Comprobar QR`
                       : `Ver QR (${selectedMember.memberCode})`}
                   </button>

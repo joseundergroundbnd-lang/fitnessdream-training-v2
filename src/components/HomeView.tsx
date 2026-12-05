@@ -26,6 +26,7 @@ import type {
   MemberProfile,
   PeerWorkoutChallenge,
 } from '../types/gym';
+import { resolveEffectiveFeeStatus } from '../utils/gymLogic';
 import { getLockerZone } from '../utils/lockerLogic';
 import {
   buildWeeklyRingSchedule,
@@ -97,7 +98,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const constancy = computeConstancyPeriodStats(effectiveProfileForRing, period);
   const displayAlias = getDisplayAlias(profile.alias, profile.name);
-  const isOverdue = profile.feeStatus === 'pendiente';
+  const isOverdue =
+    resolveEffectiveFeeStatus(profile.feeStatus, profile.paidUntilDateIso) === 'pendiente';
 
   useEffect(() => {
     if (!requestedRingDateIso) return;

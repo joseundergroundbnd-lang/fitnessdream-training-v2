@@ -60,6 +60,7 @@ import {
   calculateFounderPrice,
   formatSecondsClock,
   getMancuernaChallengeTier,
+  resolveEffectiveFeeStatus,
   sortChallengeLeaderboard,
   sortStrengthLeaderboard,
 } from '../utils/gymLogic';
@@ -1099,7 +1100,10 @@ export const ClubView: React.FC<ClubViewProps> = ({
                   <div>
                     <p className="text-xs font-medium text-[#33C1FF]">
                       Membresía {profile.tier} ·{' '}
-                      {profile.feeStatus === 'al-dia' ? 'Al corriente' : 'Cuota pendiente'}
+                      {resolveEffectiveFeeStatus(profile.feeStatus, profile.paidUntilDateIso) ===
+                      'al-dia'
+                        ? 'Al corriente'
+                        : 'Cuota pendiente'}
                     </p>
                     <h2 className="text-2xl font-bold text-white">
                       {profile.tier} {profile.founderNumber}

@@ -18,14 +18,17 @@ import {
   computeDrawerTotalFromDenominations,
   computeMemberAdvanceCoverage,
   computeMemberPaymentSummary,
+  computePaidUntilDateIsoForBillingPeriod,
   consumeGymAccessToroToken,
   extractBillingPeriodKeyFromTransaction,
+  extractPaidUntilDateIsoFromTransaction,
   filterInvoicesForMember,
   filterTransactionsForMember,
   getBillingPeriodOptions,
   matchesMemberSearchQuery,
   mergeOrAddGymAccessToroPack,
   mergeOrAddToroClassPacks,
+  reconcileMemberPaymentQrState,
   splitGroupQuoteAmongMembers,
 } from './accountingLogic';
 import type { AccountingTransaction, DailyCashClosure, MemberInvoice } from '../types/gym';
@@ -680,6 +683,124 @@ test('calculatePosCartTotals sums cuota + taquilla 5€ + bonos Toro + Fit Cafe 
   assert.equal(noPlan.finalTotalEur, 50);
 });
 
+test('reconcileMemberPaymentQrState turns QR green for advance payments (e.g. Jose paid through February) and current-month payments even if stored feeStatus was pendiente', () => {
+  assert.equal(
+    computePaidUntilDateIsoForBillingPeriod('2027-02', 'mensualidad', 5, '2026-12-05'),
+    '2027-03-05'
+  );
 
+  const txs: AccountingTransaction[] = [
+    {
+      id: 'tx_jose_feb',
+      receiptNumber: 'FD-261205-010',
+      dateIso: '2026-12-05',
+      timeLabel: '10:30',
+      memberId: 'old_uid_jose',
+      memberCode: '#0001',
+      memberName: 'José Martínez Cervera (@JoseCervera)',
+      concept: 'Cuota Mensual · Adelanto Febrero 2027',
+      category: 'mensualidad',
+      paymentMethod: 'efectivo',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      status: 'cobrada',
+      source: 'renovacion',
+      recordedByName: 'Dirección',
+      notes: 'Cobro adelantado · [Periodo:2027-02]',
+      createdAtMs: 1000,
+    },
+    {
+      id: 'tx_javi_dec',
+      receiptNumber: 'FD-261205-011',
+      dateIso: '2026-12-04',
+      timeLabel: '11:00',
+      memberId: 'uid_javi',
+      memberCode: 'FD-0002',
+      memberName: 'Javi Busta (@CoachJavi)',
+      concept: 'Cuota Mensual · Diciembre 2026',
+      category: 'mensualidad',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      status: 'cobrada',
+      source: 'tpv',
+      recordedByName: 'Dirección',
+      notes: 'Fin mes pagado / próximo pago: 04/01/2027 · [Periodo:2026-12]',
+      createdAtMs: 2000,
+    },
+  ];
 
+  // Even if an older TPV note had a shorter date, advance February 2027 period resolves to 2027-03-05
+  assert.equal(extractPaidUntilDateIsoFromTransaction(txs[0], 5), '2027-03-05');
 
+  // José matched by normalized name (stripping @alias) & code (#0001 <-> FD-0001)
+  const joseReconciled = reconcileMemberPaymentQrState(
+    {
+      id: 'new_gmail_uid_jose',
+      memberCode: 'FD-0001',
+      name: 'José Martínez Cervera',
+      billingDay: 5,
+      feeStatus: 'pendiente',
+      paidUntilDateIso: '2026-12-01',
+    },
+    txs,
+    '2026-12-05'
+  );
+  assert.equal(joseReconciled.feeStatus, 'al-dia');
+  assert.equal(joseReconciled.paidUntilDateIso, '2027-03-05');
+  assert.equal(joseReconciled.hasActivePaymentRecord, true);
+  assert.equal(joseReconciled.syncedFromPayments, true);
+
+  // Javi Busta paid current period while stored feeStatus was stuck in pendiente -> QR turns GREEN
+  const javiReconciled = reconcileMemberPaymentQrState(
+    {
+      id: 'uid_javi',
+      memberCode: 'FD-0002',
+      name: 'Javi Busta',
+      billingDay: 5,
+      feeStatus: 'pendiente',
+      paidUntilDateIso: undefined,
+    },
+    txs,
+    '2026-12-05'
+  );
+  assert.equal(javiReconciled.feeStatus, 'al-dia');
+  assert.equal(javiReconciled.paidUntilDateIso, '2027-01-05');
+  assert.equal(javiReconciled.syncedFromPayments, true);
+
+  // When the payment is voided (anulada), QR immediately returns to RED ('pendiente')
+  const voidedTxs: AccountingTransaction[] = txs.map((tx) =>
+    tx.id === 'tx_javi_dec' ? { ...tx, status: 'anulada' } : tx
+  );
+  const javiAfterVoid = reconcileMemberPaymentQrState(
+    {
+      id: 'uid_javi',
+      memberCode: 'FD-0002',
+      name: 'Javi Busta',
+      billingDay: 5,
+      feeStatus: 'al-dia',
+      paidUntilDateIso: '2027-01-05',
+    },
+    voidedTxs,
+    '2026-12-05'
+  );
+  assert.equal(javiAfterVoid.feeStatus, 'pendiente');
+  assert.equal(javiAfterVoid.hasActivePaymentRecord, false);
+
+  // When today reaches or passes paidUntilDateIso, QR automatically locks RED ('pendiente')
+  const joseExpired = reconcileMemberPaymentQrState(
+    {
+      id: 'new_gmail_uid_jose',
+      memberCode: 'FD-0001',
+      name: 'José Martínez Cervera',
+      billingDay: 5,
+      feeStatus: 'al-dia',
+      paidUntilDateIso: '2027-03-05',
+    },
+    txs,
+    '2027-03-05'
+  );
+  assert.equal(joseExpired.feeStatus, 'pendiente');
+});

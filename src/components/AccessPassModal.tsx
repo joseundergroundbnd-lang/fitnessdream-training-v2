@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   Check,
   DoorOpen,
   Nfc,
@@ -9,7 +8,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import type { FeeStatus, MemberProfile } from '../types/gym';
+import type { MemberProfile } from '../types/gym';
 import {
   evaluateTurnstileAccess,
   formatDateEsFromIso,
@@ -29,10 +28,8 @@ interface AccessPassModalProps {
   onClose: () => void;
   profile: MemberProfile;
   authUserUid?: string | null;
-  onCheckIn: () => void;
-  onSetFeeStatus: (status: FeeStatus) => void;
+  onCheckIn?: () => void;
   isCloudSynced?: boolean;
-  canSimulateFee?: boolean;
 }
 
 export const AccessPassModal: React.FC<AccessPassModalProps> = ({
@@ -40,10 +37,7 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
   onClose,
   profile,
   authUserUid = null,
-  onCheckIn,
-  onSetFeeStatus,
   isCloudSynced = false,
-  canSimulateFee = false,
 }) => {
   const [alarmTriggered, setAlarmTriggered] = useState(false);
 
@@ -77,16 +71,6 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
   const isOverdue = !accessEvaluation.allowed;
   const isExpiredByDate = isMembershipExpiredByDate(profile.paidUntilDateIso);
   const formattedPaidUntil = formatDateEsFromIso(profile.paidUntilDateIso);
-
-  const handleScanTurnstile = () => {
-    if (!canSimulateFee) return;
-    if (!accessEvaluation.allowed) {
-      setAlarmTriggered(true);
-      return;
-    }
-    setAlarmTriggered(false);
-    onCheckIn();
-  };
 
   return (
     <div
@@ -172,53 +156,18 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
             </div>
           </div>
 
-          {/* Read-only staff validation badge (members can never modify fee status here) */}
-          {!canSimulateFee ? (
-            <div className="rounded-xl bg-[#06080D] border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
-              <span className="text-slate-300 flex items-center gap-1.5">
-                {isCloudSynced ? (
-                  <Wifi className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                ) : (
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#00A8FF] shrink-0" />
-                )}
-                Estado de cuota gestionado solo por Dirección y Coach
-              </span>
-              <span className="font-mono text-[#33C1FF] shrink-0">{memberCode}</span>
-            </div>
-          ) : (
-            <div className="rounded-xl bg-[#06080D] border border-white/10 p-2 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-slate-400 pl-2">Prueba staff estado cuota:</span>
-              <div className="inline-flex gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSetFeeStatus('al-dia');
-                    setAlarmTriggered(false);
-                  }}
-                  aria-pressed={!isOverdue}
-                  className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
-                    !isOverdue
-                      ? 'bg-[#00A8FF] text-[#04070D]'
-                      : 'bg-white/5 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Al día
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSetFeeStatus('pendiente')}
-                  aria-pressed={isOverdue}
-                  className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
-                    isOverdue
-                      ? 'bg-red-600 text-white'
-                      : 'bg-white/5 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Cuota impagada
-                </button>
-              </div>
-            </div>
-          )}
+          {/* Read-only payment synchronization badge (QR never toggles manually) */}
+          <div className="rounded-xl bg-[#06080D] border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-slate-300 flex items-center gap-1.5">
+              {isCloudSynced ? (
+                <Wifi className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5 text-[#00A8FF] shrink-0" />
+              )}
+              QR sincronizado automáticamente con tus pagos en TPV
+            </span>
+            <span className="font-mono text-[#33C1FF] shrink-0">{memberCode}</span>
+          </div>
 
           {/* RED ALARM BANNER WHEN TURNSTILE BLOCKS OVERDUE MEMBER */}
           {(alarmTriggered || isOverdue) && (
@@ -233,18 +182,6 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
               <p className="text-xs text-red-100 leading-relaxed">
                 {accessEvaluation.message}
               </p>
-              {canSimulateFee && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSetFeeStatus('al-dia');
-                    setAlarmTriggered(false);
-                  }}
-                  className="w-full min-h-[40px] mt-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition-colors cursor-pointer"
-                >
-                  Ponerme al día en mostrador de información
-                </button>
-              )}
             </div>
           )}
 
@@ -294,7 +231,7 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
             </span>
           </div>
 
-          {/* Turnstile Status (Read-only for Members; staff simulation removed from Member App) */}
+          {/* Turnstile Status (Read-only, strictly synced with recorded payments) */}
           {profile.checkedInToday && !isOverdue ? (
             <div className="rounded-xl bg-[#00A8FF]/12 border border-[#00A8FF]/30 px-4 py-3.5 flex items-center gap-2.5">
               <Check className="w-5 h-5 text-[#33C1FF] shrink-0" />
@@ -305,7 +242,7 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
                 </p>
               </div>
             </div>
-          ) : !canSimulateFee ? (
+          ) : (
             <div
               className={`rounded-xl px-4 py-3.5 border flex items-center gap-2.5 ${
                 isOverdue
@@ -336,28 +273,6 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
                 )}
               </div>
             </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleScanTurnstile}
-              className={`w-full min-h-[48px] rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                isOverdue
-                  ? 'bg-red-600 hover:bg-red-500 text-white'
-                  : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D]'
-              }`}
-            >
-              {isOverdue ? (
-                <>
-                  <AlertTriangle className="w-4 h-4" />
-                  Pasar QR por el lector (probar alarma)
-                </>
-              ) : (
-                <>
-                  <DoorOpen className="w-4 h-4" />
-                  Pasar QR por el lector y sumar hábito
-                </>
-              )}
-            </button>
           )}
         </div>
       </div>

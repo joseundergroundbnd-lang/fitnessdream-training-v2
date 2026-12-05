@@ -57,6 +57,7 @@ import {
   TORO_MANCUERNAS_AVATAR_URL,
   consumeGymAccessToroToken,
   getTierBasePriceEur,
+  reconcileMemberPaymentQrState,
   roundEur,
 } from '../utils/accountingLogic';
 import {
@@ -999,6 +1000,7 @@ export async function updateLiveMemberReceptionSettings(
   memberId: string,
   updates: {
     tier?: MembershipTier;
+    feeStatus?: FeeStatus;
     monthlyFee?: number;
     billingDay?: number;
     paidUntilDateIso?: string;
@@ -1020,6 +1022,9 @@ export async function updateLiveMemberReceptionSettings(
     }
   } else if (typeof updates.monthlyFee === 'number') {
     payload.monthlyFee = Math.max(0, Math.min(2000, roundEur(updates.monthlyFee)));
+  }
+  if (updates.feeStatus) {
+    payload.feeStatus = normalizeFeeStatus(updates.feeStatus);
   }
   if (typeof updates.billingDay === 'number') {
     payload.billingDay = Math.min(28, Math.max(1, Math.round(updates.billingDay)));
@@ -1046,6 +1051,7 @@ export async function updateLiveMemberReceptionSettings(
     );
     const linkPatch: Record<string, unknown> = {};
     if (payload.tier !== undefined) linkPatch.tier = payload.tier;
+    if (payload.feeStatus !== undefined) linkPatch.feeStatus = payload.feeStatus;
     if (payload.monthlyFee !== undefined) linkPatch.monthlyFee = payload.monthlyFee;
     if (payload.billingDay !== undefined) linkPatch.billingDay = payload.billingDay;
     if (payload.paidUntilDateIso !== undefined) {
@@ -1181,6 +1187,7 @@ export async function verifyAndLogTurnstileScan(params: {
   scannerUser: User | null;
   isLiveAdmin: boolean;
   localFallbackMembers: LiveGymMember[];
+  accountingTransactions?: AccountingTransaction[];
 }): Promise<TurnstileScanOutcome> {
   const now = new Date();
   const scannedAtLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
@@ -1303,6 +1310,15 @@ export async function verifyAndLogTurnstileScan(params: {
       memberName: 'No registrado',
       memberCode: parsed.memberCode ?? parsed.memberId ?? '—',
       scannedAtLabel,
+    };
+  }
+
+  if (params.accountingTransactions && params.accountingTransactions.length > 0) {
+    const reconciled = reconcileMemberPaymentQrState(matchedMember, params.accountingTransactions);
+    matchedMember = {
+      ...matchedMember,
+      feeStatus: reconciled.feeStatus,
+      paidUntilDateIso: reconciled.paidUntilDateIso,
     };
   }
 

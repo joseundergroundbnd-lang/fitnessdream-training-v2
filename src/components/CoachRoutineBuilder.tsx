@@ -81,6 +81,7 @@ import {
 import { buildCoachChatContacts } from '../utils/messaging';
 import { mergeCoachDirectoryMembers } from '../utils/memberSync';
 import { matchesMemberSearchQuery } from '../utils/accountingLogic';
+import { resolveEffectiveFeeStatus } from '../utils/gymLogic';
 import type { NotificationPermissionState } from '../utils/notifications';
 import { buildMemberDossierSummary } from '../utils/coachInsights';
 import {
@@ -1518,12 +1519,20 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                           {member.memberCode} ·{' '}
                           <span
                             className={
-                              member.feeStatus === 'al-dia'
+                              resolveEffectiveFeeStatus(
+                                member.feeStatus,
+                                member.paidUntilDateIso
+                              ) === 'al-dia'
                                 ? 'text-emerald-300 font-semibold'
                                 : 'text-rose-300 font-semibold'
                             }
                           >
-                            {member.feeStatus === 'al-dia' ? 'Al día' : 'Cuota pendiente'}
+                            {resolveEffectiveFeeStatus(
+                              member.feeStatus,
+                              member.paidUntilDateIso
+                            ) === 'al-dia'
+                              ? 'Al día'
+                              : 'Cuota pendiente'}
                           </span>
                         </p>
                         <div className="flex flex-wrap items-center gap-1.5 mt-0.5">

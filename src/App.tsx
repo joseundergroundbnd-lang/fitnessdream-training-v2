@@ -266,14 +266,17 @@ import {
   buildNextReceiptNumber,
   buildPurchaseTicketMessageText,
   consumeGymAccessToroToken,
+  extractPaidUntilDateIsoFromTransaction,
   filterInvoicesForMember,
   filterTransactionsForMember,
   formatTimeHHmm,
   getLocalDateIso,
   getTierBasePriceEur,
+  isAccessGrantingTransaction,
   mapTierToSaleCategory,
   mergeOrAddGymAccessToroPack,
   mergeOrAddToroClassPacks,
+  reconcileMemberPaymentQrState,
   type MemberSaleMembershipUpdate,
 } from './utils/accountingLogic';
 import { parseMobilePhotoCaptureParams } from './utils/photoUtils';
@@ -1528,6 +1531,116 @@ export default function App() {
     state.profile.name,
   ]);
 
+  // Single source of truth: QR status & paid-until date always stay synchronized with real payments
+  const reconciledLiveMembers = useMemo<LiveGymMember[]>(
+    () =>
+      liveMembers.map((m) => {
+        const reconciled = reconcileMemberPaymentQrState(m, mergedAccountingTransactions);
+        if (
+          reconciled.feeStatus === m.feeStatus &&
+          reconciled.paidUntilDateIso === m.paidUntilDateIso
+        ) {
+          return m;
+        }
+        return {
+          ...m,
+          feeStatus: reconciled.feeStatus,
+          paidUntilDateIso: reconciled.paidUntilDateIso,
+        };
+      }),
+    [liveMembers, mergedAccountingTransactions]
+  );
+
+  const reconciledLocalDemoMembers = useMemo<LiveGymMember[]>(
+    () =>
+      localDemoMembers.map((m) => {
+        const reconciled = reconcileMemberPaymentQrState(m, mergedAccountingTransactions);
+        if (
+          reconciled.feeStatus === m.feeStatus &&
+          reconciled.paidUntilDateIso === m.paidUntilDateIso
+        ) {
+          return m;
+        }
+        return {
+          ...m,
+          feeStatus: reconciled.feeStatus,
+          paidUntilDateIso: reconciled.paidUntilDateIso,
+        };
+      }),
+    [localDemoMembers, mergedAccountingTransactions]
+  );
+
+  const reconciledMemberProfile = useMemo<MemberProfile>(() => {
+    const reconciled = reconcileMemberPaymentQrState(
+      {
+        id: state.profile.memberId || authUser?.uid,
+        uid: authUser?.uid,
+        memberCode: state.profile.founderNumber,
+        name: state.profile.name,
+        billingDay: state.profile.billingDay,
+        feeStatus: state.profile.feeStatus,
+        paidUntilDateIso: state.profile.paidUntilDateIso,
+        activityPacks: state.profile.activityPacks,
+      },
+      memberPaymentHistory
+    );
+    if (
+      reconciled.feeStatus === state.profile.feeStatus &&
+      reconciled.paidUntilDateIso === state.profile.paidUntilDateIso
+    ) {
+      return state.profile;
+    }
+    return {
+      ...state.profile,
+      feeStatus: reconciled.feeStatus,
+      paidUntilDateIso: reconciled.paidUntilDateIso,
+    };
+  }, [authUser?.uid, memberPaymentHistory, state.profile]);
+
+  // Guarded one-shot cloud self-healing: when Dirección is connected, repair any member doc whose
+  // stored feeStatus / paidUntilDateIso disagrees with their real payments (e.g. advance payments)
+  const paymentQrRepairSentRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    if (!effectiveAdmin || liveMembers.length === 0 || mergedAccountingTransactions.length === 0) {
+      return;
+    }
+    const candidates = liveMembers
+      .map((m) => ({
+        member: m,
+        reconciled: reconcileMemberPaymentQrState(m, mergedAccountingTransactions),
+      }))
+      .filter(({ member, reconciled }) => {
+        if (!reconciled.syncedFromPayments) return false;
+        // Always self-heal when an active payment grants green QR or extends paidUntilDateIso,
+        // or when an existing stored paidUntilDateIso has reached its automatic expiration date.
+        return (
+          reconciled.hasActivePaymentRecord ||
+          (reconciled.feeStatus === 'pendiente' &&
+            member.feeStatus === 'al-dia' &&
+            Boolean(member.paidUntilDateIso))
+        );
+      });
+
+    if (candidates.length === 0) return;
+
+    for (const { member, reconciled } of candidates) {
+      const repairKey = `${member.id}|${reconciled.feeStatus}|${reconciled.paidUntilDateIso ?? ''}`;
+      if (paymentQrRepairSentRef.current.has(repairKey)) continue;
+      paymentQrRepairSentRef.current.add(repairKey);
+      void updateLiveMemberReceptionSettings(member.id, {
+        feeStatus: reconciled.feeStatus,
+        ...(reconciled.paidUntilDateIso
+          ? { paidUntilDateIso: reconciled.paidUntilDateIso }
+          : {}),
+      }).catch((err) => {
+        console.warn('[FitnessDreams] Aviso sincronizando QR con pagos en la nube:', err);
+      });
+    }
+  }, [authUser, isLiveAdmin, liveMembers, mergedAccountingTransactions]);
+
   // Unified list of authorized gym & coach Google accounts (Official Gym + Bootstrapped Owner + Firestore cloud + local fallback)
   const mergedAuthorizedStaff = useMemo<AuthorizedStaffRecord[]>(() => {
     const map = new Map<string, AuthorizedStaffRecord>();
@@ -2014,6 +2127,7 @@ export default function App() {
     memberId: string,
     updates: {
       tier?: MembershipTier;
+      feeStatus?: FeeStatus;
       monthlyFee?: number;
       billingDay?: number;
       paidUntilDateIso?: string;
@@ -2042,6 +2156,7 @@ export default function App() {
               ? {
                   ...m,
                   tier: updates.tier ?? m.tier,
+                  feeStatus: updates.feeStatus ?? m.feeStatus,
                   monthlyFee: nextMonthlyFee ?? m.monthlyFee,
                   billingDay: updates.billingDay ?? m.billingDay,
                   paidUntilDateIso: updates.paidUntilDateIso ?? m.paidUntilDateIso,
@@ -2061,6 +2176,7 @@ export default function App() {
         const synced = await upsertLiveMemberRecord({
           ...seededOrLocal,
           tier: updates.tier ?? seededOrLocal.tier,
+          feeStatus: updates.feeStatus ?? seededOrLocal.feeStatus,
           monthlyFee: nextMonthlyFee ?? seededOrLocal.monthlyFee,
           billingDay: updates.billingDay ?? seededOrLocal.billingDay,
           paidUntilDateIso: updates.paidUntilDateIso ?? seededOrLocal.paidUntilDateIso,
@@ -2098,6 +2214,7 @@ export default function App() {
           profile: {
             ...prev.profile,
             tier: updates.tier ?? prev.profile.tier,
+            feeStatus: updates.feeStatus ?? prev.profile.feeStatus,
             monthlyFee: nextMonthlyFee ?? prev.profile.monthlyFee,
             billingDay: updates.billingDay ?? prev.profile.billingDay,
             paidUntilDateIso: updates.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
@@ -2121,6 +2238,7 @@ export default function App() {
             ? {
                 ...m,
                 tier: updates.tier ?? m.tier,
+                feeStatus: updates.feeStatus ?? m.feeStatus,
                 monthlyFee: nextMonthlyFee ?? m.monthlyFee,
                 billingDay: updates.billingDay ?? m.billingDay,
                 paidUntilDateIso: updates.paidUntilDateIso ?? m.paidUntilDateIso,
@@ -2134,6 +2252,9 @@ export default function App() {
         ),
       }));
       return;
+    }
+    if (updates.feeStatus) {
+      setLocalDemoFeeOverrides((prev) => ({ ...prev, [memberId]: updates.feeStatus! }));
     }
     setLocalDemoSettingsOverrides((prev) => ({
       ...prev,
@@ -2758,40 +2879,66 @@ export default function App() {
               ? 'Normal'
               : undefined);
 
+      const shouldActivateQr =
+        Boolean(grantGymPass) ||
+        Boolean(memberUpdate?.activateFeeStatus) ||
+        enrichedTx.category === 'mensualidad' ||
+        enrichedTx.category === 'trimestral' ||
+        enrichedTx.category === 'pase-dia' ||
+        enrichedTx.category === 'pase-semana' ||
+        enrichedTx.category === 'bono-toro';
+
+      const effectiveBillingDay = memberUpdate?.billingDay ?? memberRecord?.billingDay ?? 5;
+      const derivedFromTxIso = extractPaidUntilDateIsoFromTransaction(
+        enrichedTx,
+        effectiveBillingDay
+      );
+      const explicitUpdateIso = memberUpdate?.paidUntilDateIso;
+      const existingMemberPaidUntil = memberRecord?.paidUntilDateIso;
+      let resolvedPaidUntilIso: string | undefined = explicitUpdateIso;
+      if (derivedFromTxIso && (!resolvedPaidUntilIso || derivedFromTxIso > resolvedPaidUntilIso)) {
+        resolvedPaidUntilIso = derivedFromTxIso;
+      }
+      if (
+        shouldActivateQr &&
+        existingMemberPaidUntil &&
+        resolvedPaidUntilIso &&
+        existingMemberPaidUntil > resolvedPaidUntilIso
+      ) {
+        resolvedPaidUntilIso = existingMemberPaidUntil;
+      }
+      if (shouldActivateQr && !resolvedPaidUntilIso) {
+        resolvedPaidUntilIso = computeDefaultPaidUntilDateIso(
+          resolvedTier ?? memberRecord?.tier ?? 'Normal'
+        );
+      }
+
       const settingsPayload: {
         tier?: MembershipTier;
+        feeStatus?: FeeStatus;
         monthlyFee?: number;
         billingDay?: number;
         paidUntilDateIso?: string;
         activityPacks?: ActivityPack[];
       } = {};
       if (resolvedTier !== undefined) settingsPayload.tier = resolvedTier;
+      if (shouldActivateQr) settingsPayload.feeStatus = 'al-dia';
       if (typeof memberUpdate?.monthlyFee === 'number') {
         settingsPayload.monthlyFee = memberUpdate.monthlyFee;
       }
       if (typeof memberUpdate?.billingDay === 'number') {
         settingsPayload.billingDay = memberUpdate.billingDay;
       }
-      if (memberUpdate?.paidUntilDateIso) {
-        settingsPayload.paidUntilDateIso = memberUpdate.paidUntilDateIso;
+      if (resolvedPaidUntilIso) {
+        settingsPayload.paidUntilDateIso = resolvedPaidUntilIso;
       }
       if (packsChanged) {
         settingsPayload.activityPacks = nextPacks;
       }
 
+      // Single atomic update (prevents stale-closure overwrites of advance paidUntilDateIso)
       if (Object.keys(settingsPayload).length > 0) {
         await handleUpdateMemberReceptionSettings(targetMemberId, settingsPayload);
-      }
-
-      const shouldActivateQr =
-        Boolean(grantGymPass) ||
-        Boolean(memberUpdate?.activateFeeStatus) ||
-        enrichedTx.category === 'mensualidad' ||
-        enrichedTx.category === 'trimestral' ||
-        enrichedTx.category === 'bono-toro';
-
-      if (shouldActivateQr) {
-        await handleToggleLiveMemberFee(targetMemberId, 'al-dia');
       }
     }
 
@@ -2953,6 +3100,11 @@ export default function App() {
 
   const handleVoidAccountingSale = async (txId: string, reason: string): Promise<void> => {
     const cleanReason = reason.trim() || 'Anulada desde caja';
+    const voidedTx = mergedAccountingTransactions.find((tx) => tx.id === txId);
+    const updatedMergedTxs = mergedAccountingTransactions.map((tx) =>
+      tx.id === txId ? { ...tx, status: 'anulada' as const, notes: cleanReason } : tx
+    );
+
     setState((prev) => ({
       ...prev,
       accountingTransactions: prev.accountingTransactions.map((tx) =>
@@ -2972,6 +3124,31 @@ export default function App() {
         await voidLiveAccountingTransaction(txId, cleanReason);
       } catch (err) {
         console.warn('[FitnessDreams] Aviso anulando ticket en la nube:', err);
+      }
+    }
+
+    // Re-sync member QR status immediately from their remaining active payments
+    if (voidedTx && isAccessGrantingTransaction(voidedTx)) {
+      const candidatePool = liveMembers.length > 0 ? liveMembers : localDemoMembers;
+      const matchedMember = candidatePool.find(
+        (m) =>
+          filterTransactionsForMember([voidedTx], {
+            memberId: m.id,
+            uid: m.uid,
+            memberCode: m.memberCode,
+            memberName: m.name,
+          }).length > 0
+      );
+      if (matchedMember) {
+        const nextQr = reconcileMemberPaymentQrState(matchedMember, updatedMergedTxs);
+        try {
+          await handleUpdateMemberReceptionSettings(matchedMember.id, {
+            feeStatus: nextQr.feeStatus,
+            ...(nextQr.paidUntilDateIso ? { paidUntilDateIso: nextQr.paidUntilDateIso } : {}),
+          });
+        } catch (syncErr) {
+          console.warn('[FitnessDreams] Aviso actualizando QR tras anular cobro:', syncErr);
+        }
       }
     }
   };
@@ -4925,7 +5102,9 @@ export default function App() {
       scannerLabel: 'Lector Tera HW0001 (Recepción TPV)',
       scannerUser: authUser,
       isLiveAdmin,
-      localFallbackMembers: liveMembers.length > 0 ? liveMembers : localDemoMembers,
+      localFallbackMembers:
+        reconciledLiveMembers.length > 0 ? reconciledLiveMembers : reconciledLocalDemoMembers,
+      accountingTransactions: mergedAccountingTransactions,
     });
   };
 
@@ -4945,9 +5124,10 @@ export default function App() {
           onSignOutGoogle={handleSignOutGoogle}
           onRefreshLiveMembers={handleRefreshLiveMembers}
           isRefreshingMembers={isRefreshingMembers}
-          liveMembers={liveMembers}
-          localFallbackMembers={localDemoMembers}
+          liveMembers={reconciledLiveMembers}
+          localFallbackMembers={reconciledLocalDemoMembers}
           liveAccessLogs={liveAccessLogs}
+          accountingTransactions={mergedAccountingTransactions}
           staffEmployees={state.staffEmployees}
           onStaffQrClock={handleStaffQrClock}
           onPurchasePointsAwarded={handlePurchasePointsAwarded}
@@ -5162,8 +5342,8 @@ export default function App() {
                   onClick={() => setIsAccessModalOpen(true)}
                   className={`min-h-[38px] px-2.5 sm:px-4 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     resolveEffectiveFeeStatus(
-                      state.profile.feeStatus,
-                      state.profile.paidUntilDateIso
+                      reconciledMemberProfile.feeStatus,
+                      reconciledMemberProfile.paidUntilDateIso
                     ) === 'pendiente'
                       ? 'bg-rose-600 hover:bg-rose-500 text-white'
                       : 'bg-emerald-500 hover:bg-emerald-400 text-[#04070D]'
@@ -5546,8 +5726,8 @@ export default function App() {
             primaryGymEmail={primaryGymEmail}
             onSignInGoogle={handleSignInGoogle}
             onSignOutGoogle={handleSignOutGoogle}
-            liveMembers={liveMembers}
-            localDemoMembers={localDemoMembers}
+            liveMembers={reconciledLiveMembers}
+            localDemoMembers={reconciledLocalDemoMembers}
             liveAccessLogs={liveAccessLogs}
             liveWorkoutLogs={liveWorkoutLogs}
             liveClassBookings={liveClassBookings}
@@ -5597,7 +5777,7 @@ export default function App() {
               setWorkspaceMode('socio');
               setActiveTab('club');
             }}
-            memberProfile={state.profile}
+            memberProfile={reconciledMemberProfile}
             directMessages={mergedDirectMessages}
             onSendDirectMessage={handleSendDirectMessage}
             notificationPermission={notificationPermission}
@@ -5612,8 +5792,8 @@ export default function App() {
             onRemoveAuthorizedStaff={handleRemoveAuthorizedStaff}
             onSignInGoogle={handleSignInGoogle}
             onSignOutGoogle={handleSignOutGoogle}
-            liveMembers={liveMembers}
-            localDemoMembers={localDemoMembers}
+            liveMembers={reconciledLiveMembers}
+            localDemoMembers={reconciledLocalDemoMembers}
             liveAccessLogs={liveAccessLogs}
             liveWorkoutLogs={liveWorkoutLogs}
             liveClassBookings={liveClassBookings}
@@ -5668,7 +5848,7 @@ export default function App() {
           <>
             {activeTab === 'inicio' && (
               <HomeView
-                profile={state.profile}
+                profile={reconciledMemberProfile}
                 completedWorkouts={mergeMemberWorkoutsWithCloudLogs(
                   state.completedWorkouts,
                   liveWorkoutLogs,
@@ -5717,7 +5897,7 @@ export default function App() {
                 onSelectCoach={handleSelectCoach}
                 coachRoutines={memberVisibleCoachRoutines}
                 onLoadCoachRoutine={handleLoadCoachRoutine}
-                profile={state.profile}
+                profile={reconciledMemberProfile}
                 directMessages={mergedDirectMessages}
                 onSendDirectMessage={handleSendDirectMessage}
                 authUser={authUser}
@@ -5750,7 +5930,7 @@ export default function App() {
 
             {activeTab === 'club' && (
               <ClubView
-                profile={state.profile}
+                profile={reconciledMemberProfile}
                 leaderboard={state.leaderboard}
                 onLogChallengeAttempt={handleLogChallengeAttempt}
                 strengthLeaderboard={state.strengthLeaderboard}
@@ -5826,19 +6006,17 @@ export default function App() {
       <AccessPassModal
         isOpen={isAccessModalOpen}
         onClose={() => setIsAccessModalOpen(false)}
-        profile={state.profile}
+        profile={reconciledMemberProfile}
         authUserUid={authUser?.uid ?? null}
         onCheckIn={handleCheckIn}
-        onSetFeeStatus={handleSetFeeStatus}
         isCloudSynced={Boolean(authUser)}
-        canSimulateFee={false}
       />
 
       {/* Member Profile Modal: Datos + Alias + Pagos (solo lectura) + Bonos Toro (8 fichas) + Puntos QR */}
       <MemberProfileModal
         isOpen={isProfileModalOpen}
         onClose={() => setIsProfileModalOpen(false)}
-        profile={state.profile}
+        profile={reconciledMemberProfile}
         authUser={authUser}
         onSignInGoogle={handleSignInGoogle}
         onSignOutGoogle={handleSignOutGoogle}

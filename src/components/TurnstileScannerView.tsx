@@ -35,7 +35,7 @@ import {
   type PurchasePointsQrOutcome,
   type TurnstileScanOutcome,
 } from '../services/liveGymService';
-import type { PurchasePointCategory, StaffEmployee } from '../types/gym';
+import type { AccountingTransaction, PurchasePointCategory, StaffEmployee } from '../types/gym';
 import {
   buildStaffQrPayload,
   calculatePurchasePoints,
@@ -68,6 +68,7 @@ interface TurnstileScannerViewProps {
   liveMembers: LiveGymMember[];
   localFallbackMembers: LiveGymMember[];
   liveAccessLogs: LiveAccessLog[];
+  accountingTransactions?: AccountingTransaction[];
   staffEmployees?: StaffEmployee[];
   onLocalScanRecorded?: (outcome: TurnstileScanOutcome) => void;
   onStaffQrClock?: (
@@ -180,6 +181,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
   liveMembers,
   localFallbackMembers,
   liveAccessLogs,
+  accountingTransactions,
   staffEmployees = [],
   onLocalScanRecorded,
   onStaffQrClock,
@@ -299,6 +301,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           scannerUser: authUser,
           isLiveAdmin,
           localFallbackMembers: liveMembers.length > 0 ? liveMembers : localFallbackMembers,
+          accountingTransactions,
         });
 
         setLastPointsOutcome(null);
@@ -342,6 +345,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
       }
     },
     [
+      accountingTransactions,
       authUser,
       computedPointsToAward,
       facingMode,

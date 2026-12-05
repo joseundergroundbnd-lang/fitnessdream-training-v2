@@ -43,6 +43,7 @@ import {
   getOnDutyCoachDisplayLabel,
   isLikelyNonGoogleEmail,
 } from '../utils/direccionLogic';
+import { resolveEffectiveFeeStatus } from '../utils/gymLogic';
 import {
   getStaffRoleLabel,
   type AuthorizedStaffRecord,
@@ -213,7 +214,10 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   );
 
   const pendingFeesCount = useMemo(
-    () => displayedMembers.filter((m) => m.feeStatus === 'pendiente').length,
+    () =>
+      displayedMembers.filter(
+        (m) => resolveEffectiveFeeStatus(m.feeStatus, m.paidUntilDateIso) === 'pendiente'
+      ).length,
     [displayedMembers]
   );
 
@@ -897,7 +901,12 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                           name={m.name}
                           avatarUrl={m.avatarUrl}
                           size="xs"
-                          accent={m.feeStatus === 'pendiente' ? 'gold' : 'emerald'}
+                          accent={
+                            resolveEffectiveFeeStatus(m.feeStatus, m.paidUntilDateIso) ===
+                            'pendiente'
+                              ? 'gold'
+                              : 'emerald'
+                          }
                         />
                         <div className="min-w-0">
                           <p className="font-bold text-white truncate">
