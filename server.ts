@@ -150,7 +150,33 @@ async function startServer() {
     }
   });
 
-  // Always serve /dossier directly with proper MIME types & byte-range video streaming
+  // Alias legacy scanner video URL to the new Enceladus video so unrefreshed tabs/PWAs never hit SPA 404 HTML
+  app.get('/dossier/Video-Instalacion-Lector-QR-Tera-HW0001.webm', (req, res) => {
+    const filePath = path.join(
+      __dirname,
+      'public',
+      'dossier',
+      'Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.webm'
+    );
+    if (req.query.download === '1') {
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.webm"'
+      );
+    }
+    res.sendFile(filePath);
+  });
+
+  // Always serve /dossier directly with proper MIME types, byte-range streaming, and optional attachment download
+  app.use('/dossier', (req, res, next) => {
+    if (req.query.download === '1') {
+      const safeBase = path.basename(req.path || '').replace(/[^a-zA-Z0-9._-]/g, '');
+      if (safeBase) {
+        res.setHeader('Content-Disposition', `attachment; filename="${safeBase}"`);
+      }
+    }
+    next();
+  });
   app.use('/dossier', express.static(path.join(__dirname, 'public', 'dossier')));
 
   if (process.env.NODE_ENV !== 'production') {

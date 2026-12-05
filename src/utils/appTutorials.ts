@@ -20,6 +20,7 @@ export interface AppTutorialAsset {
   videoAspect?: '9:16' | '16:9';
   hasPdf?: boolean;
   videoUrl: string;
+  videoFallbackUrl?: string;
   videoFilename: string;
   videoPosterUrl: string;
   pdfUrl: string;
@@ -259,8 +260,9 @@ export const APP_TUTORIALS: Record<TutorialAppKey, AppTutorialAsset> = {
     voiceName: 'Enceladus',
     videoAspect: '16:9',
     hasPdf: false,
-    videoUrl: '/dossier/Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.webm',
-    videoFilename: 'Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.webm',
+    videoUrl: '/dossier/Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.mp4',
+    videoFallbackUrl: '/dossier/Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.webm',
+    videoFilename: 'Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.mp4',
     videoPosterUrl: '/dossier/lector-qr-video-poster.png',
     pdfUrl: '',
     pdfFilename: '',

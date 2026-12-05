@@ -104,9 +104,15 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
   const handleDownload = async (url: string, filename: string) => {
     setDownloadingKey(filename);
     try {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error('download_failed');
+      const response = await fetch(url, { cache: 'no-store' });
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (!response.ok || contentType.includes('text/html')) {
+        throw new Error('download_failed');
+      }
       const blob = await response.blob();
+      if (blob.size < 1024) {
+        throw new Error('download_empty');
+      }
       const blobUrl = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = blobUrl;
@@ -114,13 +120,12 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
     } catch {
+      const separator = url.includes('?') ? '&' : '?';
       const link = document.createElement('a');
-      link.href = url;
+      link.href = `${url}${separator}download=1`;
       link.download = filename;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -207,17 +212,28 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
 
           <div className="flex items-center gap-2">
             {effectiveTab === 'video' ? (
-              <button
-                type="button"
-                onClick={() => void handleDownload(asset.videoUrl, asset.videoFilename)}
-                disabled={downloadingKey === asset.videoFilename}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${primaryBtn}`}
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>
-                  {downloadingKey === asset.videoFilename ? 'Preparando...' : 'Descargar Vídeo'}
-                </span>
-              </button>
+              <>
+                <a
+                  href={asset.videoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[36px] px-3 rounded-lg bg-[#06080D] border border-white/15 hover:border-white/35 text-xs font-semibold text-white flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Abrir Vídeo</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => void handleDownload(asset.videoUrl, asset.videoFilename)}
+                  disabled={downloadingKey === asset.videoFilename}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${primaryBtn}`}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    {downloadingKey === asset.videoFilename ? 'Preparando...' : 'Descargar Vídeo'}
+                  </span>
+                </button>
+              </>
             ) : (
               <>
                 <a
@@ -265,17 +281,26 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
                   <video
                     ref={videoRef}
                     key={asset.videoUrl}
-                    src={asset.videoUrl}
                     poster={asset.videoPosterUrl}
                     controls
                     playsInline
-                    preload="metadata"
+                    preload="auto"
                     onTimeUpdate={handleVideoTimeUpdate}
                     className={`w-full ${
                       isWidescreen ? 'aspect-video' : 'aspect-[9/16]'
                     } bg-[#06080D] object-contain`}
                   >
-                    Tu navegador no admite la reproducción de vídeo WebM.
+                    <source
+                      src={asset.videoUrl}
+                      type={asset.videoUrl.endsWith('.mp4') ? 'video/mp4' : 'video/webm'}
+                    />
+                    {asset.videoFallbackUrl && (
+                      <source
+                        src={asset.videoFallbackUrl}
+                        type={asset.videoFallbackUrl.endsWith('.mp4') ? 'video/mp4' : 'video/webm'}
+                      />
+                    )}
+                    Tu navegador no admite la reproducción de este vídeo.
                   </video>
                 </div>
                 <p className="mt-2.5 text-[11px] text-slate-400 text-center flex items-center justify-center gap-1.5">

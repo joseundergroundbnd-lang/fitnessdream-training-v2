@@ -48,6 +48,10 @@ test('lector-qr tutorial asset configures Tera HW0001 HD Enceladus video, poster
   assert.equal(scannerAsset.hasPdf, false);
   assert.equal(
     scannerAsset.videoUrl,
+    '/dossier/Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.mp4'
+  );
+  assert.equal(
+    scannerAsset.videoFallbackUrl,
     '/dossier/Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.webm'
   );
   assert.equal(scannerAsset.videoPosterUrl, '/dossier/lector-qr-video-poster.png');
