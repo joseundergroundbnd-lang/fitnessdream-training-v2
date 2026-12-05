@@ -11,17 +11,22 @@ import {
   KeyRound,
   LogIn,
   LogOut,
+  PlayCircle,
   RefreshCw,
+  ScanLine,
   ShieldAlert,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Usb,
   Volume2,
   VolumeX,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { useHardwareQrScanner } from '../hooks/useHardwareQrScanner';
+import { normalizeHardwareQrScan } from '../utils/qrScannerHid';
 import {
   awardLoyaltyPointsByQrScan,
   verifyAndLogTurnstileScan,
@@ -70,6 +75,7 @@ interface TurnstileScannerViewProps {
     employeeName: string
   ) => Promise<StaffQrClockResult | null> | StaffQrClockResult | null;
   onPurchasePointsAwarded?: (outcome: PurchasePointsQrOutcome) => void;
+  onOpenScannerVideoTutorial?: () => void;
   onExitScanner: () => void;
 }
 
@@ -178,6 +184,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
   onLocalScanRecorded,
   onStaffQrClock,
   onPurchasePointsAwarded,
+  onOpenScannerVideoTutorial,
   onExitScanner,
 }) => {
   const [scannerMode, setScannerMode] = useState<ScannerMode>('acceso');
@@ -190,6 +197,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [photoScanStatus, setPhotoScanStatus] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [hardwareScannerEnabled, setHardwareScannerEnabled] = useState(true);
   const [manualCode, setManualCode] = useState('');
   const [isValidating, setIsValidating] = useState(false);
 
@@ -494,10 +502,18 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
     };
   }, [stopCamera]);
 
+  const { lastHardwareScan, hardwareScanCount } = useHardwareQrScanner({
+    enabled: hardwareScannerEnabled,
+    onScan: (normalized) => {
+      void processQrString(normalized, 'Lector Tera HW0001 (USB / 2.4GHz / BT)');
+    },
+  });
+
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!manualCode.trim()) return;
-    void processQrString(manualCode.trim());
+    const normalized = normalizeHardwareQrScan(manualCode);
+    if (!normalized) return;
+    void processQrString(normalized, 'Lector Físico / Manual');
     setManualCode('');
   };
 
@@ -781,6 +797,78 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
             )}
           </div>
         )}
+
+        {/* HARDWARE SCANNER BAR: TERA HW0001 (USB / 2.4GHz / BLUETOOTH PLUG & PLAY) */}
+        <div
+          className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            hardwareScannerEnabled
+              ? 'bg-[#091522] border-[#00A8FF]/45'
+              : 'bg-[#0D121B] border-white/10'
+          }`}
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                hardwareScannerEnabled
+                  ? 'bg-[#00A8FF]/18 text-[#33C1FF]'
+                  : 'bg-white/8 text-slate-400'
+              }`}
+            >
+              <Usb className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-bold text-white flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span>Lector Físico Tera HW0001 (USB · 2.4GHz · Bluetooth)</span>
+                <span
+                  className={`text-xs font-semibold ${
+                    hardwareScannerEnabled ? 'text-emerald-300' : 'text-slate-400'
+                  }`}
+                >
+                  · {hardwareScannerEnabled ? 'Listo en segundo plano' : 'En pausa'}
+                </span>
+              </p>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {lastHardwareScan ? (
+                  <>
+                    Última lectura pistola a las{' '}
+                    <strong className="font-mono tabular-nums text-white">
+                      {lastHardwareScan.atLabel}
+                    </strong>{' '}
+                    · <span className="font-mono text-[#33C1FF]">{lastHardwareScan.normalized}</span>{' '}
+                    ({hardwareScanCount} {hardwareScanCount === 1 ? 'lectura' : 'lecturas'})
+                  </>
+                ) : (
+                  'Enchufa el cable USB o el receptor 2.4GHz y pasa el QR del móvil por delante del soporte: detecta y corrige automáticamente el teclado español sin hacer clic en ningún recuadro.'
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenScannerVideoTutorial && (
+              <button
+                type="button"
+                onClick={onOpenScannerVideoTutorial}
+                className="min-h-[40px] px-3.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-xs font-bold text-amber-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <PlayCircle className="w-4 h-4 text-amber-300 shrink-0" />
+                Vídeo Instalación Tera
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setHardwareScannerEnabled((prev) => !prev)}
+              className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                hardwareScannerEnabled
+                  ? 'bg-[#00A8FF]/18 hover:bg-[#00A8FF]/28 border-[#00A8FF]/55 text-[#33C1FF]'
+                  : 'bg-[#131B28] hover:bg-white/10 border-white/15 text-slate-300'
+              }`}
+            >
+              <ScanLine className="w-4 h-4 shrink-0" />
+              {hardwareScannerEnabled ? 'Pistola Activa' : 'Activar Pistola'}
+            </button>
+          </div>
+        </div>
 
         {/* PURCHASE POINTS CONFIGURATOR (Only visible in Mode 2) */}
         {scannerMode === 'puntos' && (

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
@@ -7,6 +7,7 @@ import {
   FileText,
   PlayCircle,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -31,27 +32,116 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<TutorialModalTab>(initialTab);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [voiceGuideEnabled, setVoiceGuideEnabled] = useState<boolean>(true);
+  const [activeChapterIdx, setActiveChapterIdx] = useState<number>(0);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lastSpokenIdxRef = useRef<number>(-1);
+
+  const asset = getAppTutorialAsset(appKey);
+  const hasInteractiveNarration = asset.chapters.some((c) => Boolean(c.narrationScript));
+
+  const stopSpeech = useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore speech synthesis errors on restricted platforms
+      }
+    }
+  }, []);
+
+  const speakChapterIndex = useCallback(
+    (idx: number) => {
+      if (!voiceGuideEnabled || !hasInteractiveNarration) return;
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      const script = asset.chapters[idx]?.narrationScript;
+      if (!script) return;
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(script);
+        utterance.lang = 'es-ES';
+        utterance.rate = 1.02;
+        const voices = window.speechSynthesis.getVoices();
+        const spanishVoice =
+          voices.find((v) => v.lang.toLowerCase().startsWith('es-es')) ||
+          voices.find((v) => v.lang.toLowerCase().startsWith('es'));
+        if (spanishVoice) {
+          utterance.voice = spanishVoice;
+        }
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        // Ignore browser speech synthesis failures
+      }
+    },
+    [asset.chapters, hasInteractiveNarration, voiceGuideEnabled]
+  );
 
   useEffect(() => {
     setActiveTab(initialTab);
-  }, [initialTab, appKey, isOpen]);
+    setActiveChapterIdx(0);
+    lastSpokenIdxRef.current = -1;
+    stopSpeech();
+  }, [initialTab, appKey, isOpen, stopSpeech]);
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        stopSpeech();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      stopSpeech();
+    };
+  }, [isOpen, onClose, stopSpeech]);
 
   if (!isOpen) return null;
 
-  const asset = getAppTutorialAsset(appKey);
   const isGold = asset.accentColor === 'gold';
   const showPdfTab = asset.hasPdf !== false;
   const isWidescreen = asset.videoAspect === '16:9';
   const effectiveTab: TutorialModalTab = showPdfTab ? activeTab : 'video';
+
+  const resolveChapterIndexForTime = (seconds: number): number => {
+    let found = 0;
+    for (let i = 0; i < asset.chapters.length; i += 1) {
+      const start = asset.chapters[i].startSeconds;
+      if (typeof start === 'number' && seconds >= start - 0.15) {
+        found = i;
+      }
+    }
+    return found;
+  };
+
+  const handleVideoTimeUpdate = () => {
+    const vid = videoRef.current;
+    if (!vid || !hasInteractiveNarration) return;
+    const idx = resolveChapterIndexForTime(vid.currentTime);
+    if (idx !== activeChapterIdx) {
+      setActiveChapterIdx(idx);
+    }
+    if (!vid.paused && voiceGuideEnabled && idx !== lastSpokenIdxRef.current) {
+      lastSpokenIdxRef.current = idx;
+      speakChapterIndex(idx);
+    }
+  };
+
+  const handleJumpToChapter = (idx: number, startSeconds?: number) => {
+    setActiveChapterIdx(idx);
+    const vid = videoRef.current;
+    if (vid && typeof startSeconds === 'number') {
+      vid.currentTime = startSeconds;
+      void vid.play().catch(() => {});
+    }
+    if (hasInteractiveNarration && voiceGuideEnabled) {
+      lastSpokenIdxRef.current = idx;
+      speakChapterIndex(idx);
+    }
+  };
 
   const borderAccent = isGold ? 'border-amber-400/50' : 'border-[#00A8FF]/50';
   const textAccent = isGold ? 'text-amber-300' : 'text-[#33C1FF]';
@@ -224,12 +314,24 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
                   } rounded-2xl overflow-hidden border ${borderAccent} bg-[#06080D] shadow-xl`}
                 >
                   <video
+                    ref={videoRef}
                     key={asset.videoUrl}
                     src={asset.videoUrl}
                     poster={asset.videoPosterUrl}
                     controls
                     playsInline
                     preload="metadata"
+                    onTimeUpdate={handleVideoTimeUpdate}
+                    onPlay={() => {
+                      if (!hasInteractiveNarration || !voiceGuideEnabled) return;
+                      const vid = videoRef.current;
+                      const idx = vid ? resolveChapterIndexForTime(vid.currentTime) : 0;
+                      setActiveChapterIdx(idx);
+                      lastSpokenIdxRef.current = idx;
+                      speakChapterIndex(idx);
+                    }}
+                    onPause={stopSpeech}
+                    onEnded={stopSpeech}
                     className={`w-full ${
                       isWidescreen ? 'aspect-video' : 'aspect-[9/16]'
                     } bg-[#06080D] object-contain`}
@@ -237,15 +339,62 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
                     Tu navegador no admite la reproducción de vídeo WebM.
                   </video>
                 </div>
-                <p className="mt-2.5 text-[11px] text-slate-400 flex items-center gap-1.5 text-center">
-                  <Volume2 className={`w-3.5 h-3.5 shrink-0 ${textAccent}`} />
-                  <span>
-                    {isWidescreen
-                      ? 'Formato escritorio HD 16:9 con locución en español de España ('
-                      : 'Formato móvil HD con locución profesional en español ('}
-                    <strong className={textAccent}>Voz {asset.voiceName}</strong>). Sube el volumen.
-                  </span>
-                </p>
+                <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2.5 text-[11px] text-slate-400 text-center">
+                  <p className="flex items-center gap-1.5">
+                    <Volume2 className={`w-3.5 h-3.5 shrink-0 ${textAccent}`} />
+                    <span>
+                      {hasInteractiveNarration
+                        ? 'Vídeo HD 16:9 con efectos de pitido y voz guía en español sincronizada.'
+                        : isWidescreen
+                          ? 'Formato escritorio HD 16:9 con locución en español de España ('
+                          : 'Formato móvil HD con locución profesional en español ('}
+                      {!hasInteractiveNarration && (
+                        <>
+                          <strong className={textAccent}>Voz {asset.voiceName}</strong>). Sube el
+                          volumen.
+                        </>
+                      )}
+                    </span>
+                  </p>
+                  {hasInteractiveNarration && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVoiceGuideEnabled((prev) => {
+                          const next = !prev;
+                          if (!next) {
+                            stopSpeech();
+                          } else {
+                            const vid = videoRef.current;
+                            if (vid && !vid.paused) {
+                              const idx = resolveChapterIndexForTime(vid.currentTime);
+                              lastSpokenIdxRef.current = idx;
+                              speakChapterIndex(idx);
+                            }
+                          }
+                          return next;
+                        });
+                      }}
+                      className={`min-h-[32px] px-3 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                        voiceGuideEnabled
+                          ? 'bg-[#00A8FF]/15 border-[#00A8FF]/55 text-[#7CEEFF]'
+                          : 'bg-[#070B11] border-white/15 text-slate-400'
+                      }`}
+                    >
+                      {voiceGuideEnabled ? (
+                        <>
+                          <Volume2 className="w-3.5 h-3.5" />
+                          Voz guía ES: Activa
+                        </>
+                      ) : (
+                        <>
+                          <VolumeX className="w-3.5 h-3.5" />
+                          Voz guía ES: Silenciada
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Step-by-Step Breakdown */}
@@ -258,24 +407,55 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
                 </div>
 
                 <ol className="space-y-2.5">
-                  {asset.chapters.map((chapter) => (
-                    <li
-                      key={chapter.stepNumber}
-                      className="rounded-xl bg-[#070B11] border border-white/10 p-3 flex items-start gap-3"
-                    >
-                      <span
-                        className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold shrink-0 mt-0.5 ${badgeBg}`}
-                      >
-                        {chapter.stepNumber}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-white leading-snug">{chapter.title}</p>
-                        <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                          {chapter.summary}
-                        </p>
-                      </div>
-                    </li>
-                  ))}
+                  {asset.chapters.map((chapter, idx) => {
+                    const isClickable = typeof chapter.startSeconds === 'number';
+                    const isCurrent = hasInteractiveNarration && activeChapterIdx === idx;
+                    return (
+                      <li key={chapter.stepNumber}>
+                        {isClickable ? (
+                          <button
+                            type="button"
+                            onClick={() => handleJumpToChapter(idx, chapter.startSeconds)}
+                            className={`w-full text-left rounded-xl border p-3 flex items-start gap-3 cursor-pointer transition-colors ${
+                              isCurrent
+                                ? 'bg-[#00A8FF]/12 border-[#00A8FF]/60'
+                                : 'bg-[#070B11] border-white/10 hover:border-white/25'
+                            }`}
+                          >
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold shrink-0 mt-0.5 ${badgeBg}`}
+                            >
+                              {chapter.stepNumber}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-white leading-snug">
+                                {chapter.title}
+                              </p>
+                              <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                                {chapter.summary}
+                              </p>
+                            </div>
+                          </button>
+                        ) : (
+                          <div className="rounded-xl bg-[#070B11] border border-white/10 p-3 flex items-start gap-3">
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold shrink-0 mt-0.5 ${badgeBg}`}
+                            >
+                              {chapter.stepNumber}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-white leading-snug">
+                                {chapter.title}
+                              </p>
+                              <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                                {chapter.summary}
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ol>
               </div>
             </div>

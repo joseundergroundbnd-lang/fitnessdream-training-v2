@@ -107,6 +107,7 @@ import {
   updateLiveMemberReceptionSettings,
   upsertLiveMemberRecord,
   upsertSignedInMemberProfile,
+  verifyAndLogTurnstileScan,
   voidLiveAccountingTransaction,
   type LiveAccessLog,
   type LiveClassBookingDoc,
@@ -116,6 +117,7 @@ import {
   type LiveWorkoutLogDoc,
   type MemberFullProfileUpdateInput,
   type PurchasePointsQrOutcome,
+  type TurnstileScanOutcome,
 } from './services/liveGymService';
 import {
   dispatchBackgroundPush,
@@ -563,7 +565,7 @@ export default function App() {
   const [editingProfile, setEditingProfile] = useState(false);
   const [presentationKitTab, setPresentationKitTab] = useState<PresentationKitTab | null>(null);
   const [appTutorialModal, setAppTutorialModal] = useState<{
-    appKey: 'socio' | 'coach' | 'direccion' | 'gestion';
+    appKey: 'socio' | 'coach' | 'direccion' | 'gestion' | 'lector-qr';
     tab: TutorialModalTab;
   } | null>(null);
 
@@ -4913,29 +4915,54 @@ export default function App() {
     );
   }
 
-  // Full-screen Spare Phone Turnstile QR Scanner Mode (?mode=lector)
+  const handleHardwareAccessScan = async (
+    rawQr: string
+  ): Promise<TurnstileScanOutcome | null> => {
+    const trimmed = rawQr.trim();
+    if (!trimmed) return null;
+    return verifyAndLogTurnstileScan({
+      rawQr: trimmed,
+      scannerLabel: 'Lector Tera HW0001 (Recepción TPV)',
+      scannerUser: authUser,
+      isLiveAdmin,
+      localFallbackMembers: liveMembers.length > 0 ? liveMembers : localDemoMembers,
+    });
+  };
+
+  // Full-screen Spare Phone / USB Hardware Turnstile QR Scanner Mode (?mode=lector)
   if (workspaceMode === 'lector') {
     return (
-      <TurnstileScannerView
-        authUser={authUser}
-        isLiveAdmin={isLiveAdmin}
-        isSigningIn={isSigningIn}
-        authError={authError}
-        authNotice={authNotice}
-        onDismissAuthError={() => setAuthError(null)}
-        onDismissAuthNotice={() => setAuthNotice(null)}
-        onSignInGoogle={handleSignInGoogle}
-        onSignOutGoogle={handleSignOutGoogle}
-        onRefreshLiveMembers={handleRefreshLiveMembers}
-        isRefreshingMembers={isRefreshingMembers}
-        liveMembers={liveMembers}
-        localFallbackMembers={localDemoMembers}
-        liveAccessLogs={liveAccessLogs}
-        staffEmployees={state.staffEmployees}
-        onStaffQrClock={handleStaffQrClock}
-        onPurchasePointsAwarded={handlePurchasePointsAwarded}
-        onExitScanner={() => setWorkspaceMode('direccion')}
-      />
+      <>
+        <TurnstileScannerView
+          authUser={authUser}
+          isLiveAdmin={isLiveAdmin}
+          isSigningIn={isSigningIn}
+          authError={authError}
+          authNotice={authNotice}
+          onDismissAuthError={() => setAuthError(null)}
+          onDismissAuthNotice={() => setAuthNotice(null)}
+          onSignInGoogle={handleSignInGoogle}
+          onSignOutGoogle={handleSignOutGoogle}
+          onRefreshLiveMembers={handleRefreshLiveMembers}
+          isRefreshingMembers={isRefreshingMembers}
+          liveMembers={liveMembers}
+          localFallbackMembers={localDemoMembers}
+          liveAccessLogs={liveAccessLogs}
+          staffEmployees={state.staffEmployees}
+          onStaffQrClock={handleStaffQrClock}
+          onPurchasePointsAwarded={handlePurchasePointsAwarded}
+          onOpenScannerVideoTutorial={() =>
+            setAppTutorialModal({ appKey: 'lector-qr', tab: 'video' })
+          }
+          onExitScanner={() => setWorkspaceMode('direccion')}
+        />
+        <AppTutorialModal
+          isOpen={appTutorialModal !== null}
+          appKey={appTutorialModal?.appKey ?? 'lector-qr'}
+          initialTab={appTutorialModal?.tab ?? 'video'}
+          onClose={() => setAppTutorialModal(null)}
+        />
+      </>
     );
   }
 
@@ -5632,6 +5659,10 @@ export default function App() {
             onOpenGestionVideoTutorial={() =>
               setAppTutorialModal({ appKey: 'gestion', tab: 'video' })
             }
+            onOpenScannerVideoTutorial={() =>
+              setAppTutorialModal({ appKey: 'lector-qr', tab: 'video' })
+            }
+            onHardwareAccessScan={handleHardwareAccessScan}
           />
         ) : (
           <>

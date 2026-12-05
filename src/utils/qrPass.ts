@@ -1,4 +1,5 @@
 import type { FeeStatus } from '../types/gym';
+import { normalizeHardwareQrScan } from './qrScannerHid';
 
 export const QR_PREFIX = 'FD:MEMBER:';
 
@@ -22,9 +23,10 @@ export function buildMemberQrPayload(memberId: string, memberCode: string): stri
 /**
  * Parses either a full FitnessDreams QR payload ("FD:MEMBER:<id>|<code>")
  * or a manually typed member code ("FD-0042" / "#0042").
+ * Automatically heals Spanish-keyboard HID corruption from USB/Bluetooth scanners.
  */
 export function parseMemberQrPayload(rawInput: string): ParsedQrPayload {
-  const raw = rawInput.trim();
+  const raw = normalizeHardwareQrScan(rawInput);
   if (!raw) {
     return { valid: false, memberId: null, memberCode: null, raw: '' };
   }

@@ -18,6 +18,7 @@ import {
   Megaphone,
   MessageSquare,
   Pencil,
+  PlayCircle,
   Plus,
   Printer,
   QrCode,
@@ -123,6 +124,7 @@ import {
   type LiveGymMember,
   type LiveWorkoutLogDoc,
   type MemberFullProfileUpdateInput,
+  type TurnstileScanOutcome,
 } from '../services/liveGymService';
 import type { AuthorizedStaffRecord, AuthorizedStaffRole } from '../utils/staffAuth';
 import type { NotificationPermissionState } from '../utils/notifications';
@@ -309,6 +311,8 @@ interface AdminDashboardViewProps {
     lockerNumber: number
   ) => Promise<{ savedToCloud: boolean; locker: GymLocker }>;
   onOpenGestionVideoTutorial?: () => void;
+  onOpenScannerVideoTutorial?: () => void;
+  onHardwareAccessScan?: (rawQr: string) => Promise<TurnstileScanOutcome | null>;
 }
 
 const CHALLENGE_CATEGORIES: MonthlyChallengeCategory[] = [
@@ -392,6 +396,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onRentGymLocker,
   onReleaseGymLocker,
   onOpenGestionVideoTutorial,
+  onOpenScannerVideoTutorial,
+  onHardwareAccessScan,
 }) => {
   const [subtab, setSubtab] = useState<DireccionSubtab>('recepcion');
   const [pendingPosMemberId, setPendingPosMemberId] = useState<string | null>(null);
@@ -967,14 +973,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenTurnstileScanner}
-          className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
-        >
-          <Camera className="w-4 h-4" />
-          Lector QR (Acceso / Puntos)
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenScannerVideoTutorial && (
+            <button
+              type="button"
+              onClick={onOpenScannerVideoTutorial}
+              className="min-h-[42px] px-3.5 rounded-xl bg-[#00A8FF]/15 hover:bg-[#00A8FF]/25 border border-[#00A8FF]/55 text-[#7CEEFF] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <PlayCircle className="w-4 h-4 text-[#33C1FF]" />
+              Vídeo Lector QR
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenTurnstileScanner}
+            className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <Camera className="w-4 h-4" />
+            Lector QR (Acceso / Puntos)
+          </button>
+        </div>
       </div>
 
       {/* CLEAN 6-TAB NAVIGATION (NO Rutinas, NO Chat Coach, NO Cartel/PDF/Vídeo) */}
@@ -1109,6 +1127,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           onRentGymLocker={onRentGymLocker}
           onReleaseGymLocker={onReleaseGymLocker}
           onOpenGestionVideoTutorial={onOpenGestionVideoTutorial}
+          onOpenScannerVideoTutorial={onOpenScannerVideoTutorial}
+          onHardwareAccessScan={onHardwareAccessScan}
           onRefreshCloudSync={onRefreshLiveMembers}
           isRefreshingCloud={isRefreshingMembers}
           onSignInGoogle={onSignInGoogle}

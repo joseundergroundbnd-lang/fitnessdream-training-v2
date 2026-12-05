@@ -14,7 +14,7 @@ export interface AppTutorialCue {
   text: string;
 }
 
-export type MobileTutorialAppKey = Exclude<TutorialAppKey, 'gestion'>;
+export type MobileTutorialAppKey = Exclude<TutorialAppKey, 'gestion' | 'lector-qr'>;
 
 export interface AppTutorialBuildSpec {
   appKey: MobileTutorialAppKey;

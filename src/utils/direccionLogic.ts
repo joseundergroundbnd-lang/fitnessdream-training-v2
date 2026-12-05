@@ -7,6 +7,7 @@ import type {
   PurchasePointCategory,
   StaffTimeLog,
 } from '../types/gym';
+import { normalizeHardwareQrScan } from './qrScannerHid';
 
 export interface MembershipPlanOption {
   tier: 'Normal' | 'Trimestral' | 'Pase 1 Día' | 'Pase 1 Semana' | 'Premium' | 'Solo Bonos';
@@ -327,7 +328,7 @@ export interface ParsedStaffQr {
 }
 
 export function parseStaffQrPayload(raw: string): ParsedStaffQr | null {
-  const trimmed = raw.trim();
+  const trimmed = normalizeHardwareQrScan(raw);
   if (!trimmed.toUpperCase().startsWith('FD:STAFF:')) return null;
   const payload = trimmed.slice('FD:STAFF:'.length).trim();
   const [idPart, namePart] = payload.split('|');

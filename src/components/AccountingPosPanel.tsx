@@ -29,6 +29,7 @@ import {
   Receipt,
   RefreshCw,
   RotateCcw,
+  ScanLine,
   Search,
   Send,
   ShieldAlert,
@@ -39,9 +40,12 @@ import {
   Ticket,
   Trash2,
   Unlock,
+  Usb,
   Users,
   X,
 } from 'lucide-react';
+import { useHardwareQrScanner } from '../hooks/useHardwareQrScanner';
+import type { TurnstileScanOutcome } from '../services/liveGymService';
 import type {
   AccountingSaleCategory,
   AccountingTransaction,
@@ -109,7 +113,11 @@ import {
   resolveEffectiveFeeStatus,
 } from '../utils/gymLogic';
 import { buildTurnstileScannerUrl, resolveDirectPublicUrl } from '../utils/pwaUtils';
-import { buildMemberQrPayload } from '../utils/qrPass';
+import {
+  buildMemberQrPayload,
+  matchMemberForQrPayload,
+  parseMemberQrPayload,
+} from '../utils/qrPass';
 import {
   buildClosureExcelArtifact,
   downloadClosureExcel,
@@ -182,6 +190,8 @@ interface AccountingPosPanelProps {
     lockerNumber: number
   ) => Promise<{ savedToCloud: boolean; locker: GymLocker }>;
   onOpenGestionVideoTutorial?: () => void;
+  onOpenScannerVideoTutorial?: () => void;
+  onHardwareAccessScan?: (rawQr: string) => Promise<TurnstileScanOutcome | null>;
   onRefreshCloudSync?: () => Promise<{ count: number; error?: string }>;
   isRefreshingCloud?: boolean;
   onSignInGoogle?: (loginHintEmail?: string) => Promise<void>;
@@ -237,6 +247,8 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   onRentGymLocker,
   onReleaseGymLocker,
   onOpenGestionVideoTutorial,
+  onOpenScannerVideoTutorial,
+  onHardwareAccessScan,
   onRefreshCloudSync,
   isRefreshingCloud = false,
   onSignInGoogle,
@@ -265,6 +277,17 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   const [qrVerifyMemberModal, setQrVerifyMemberModal] =
     useState<DirectoryMemberWithSource | null>(null);
   const [qrCardView, setQrCardView] = useState<'member' | 'scanner'>('member');
+
+  // Hardware USB / 2.4GHz / Bluetooth QR Scanner (Tera HW0001) live integration
+  const [hwScannerEnabled, setHwScannerEnabled] = useState<boolean>(true);
+  const [hwScannerActionMode, setHwScannerActionMode] = useState<'tpv' | 'acceso'>('tpv');
+  const [hwScannerFeedback, setHwScannerFeedback] = useState<{
+    tone: 'ok' | 'warn' | 'err';
+    title: string;
+    detail: string;
+    atLabel: string;
+    memberId?: string;
+  } | null>(null);
 
   const scannerUrl = useMemo(() => {
     const base =
@@ -549,6 +572,109 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     subtitle?: string;
     avatarUrl?: string | null;
   } | null>(null);
+
+  const playPosScannerBeep = (tone: 'ok' | 'err') => {
+    if (typeof window === 'undefined') return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const freqs = tone === 'ok' ? [880, 1320] : [240, 210];
+      freqs.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = tone === 'ok' ? 'sine' : 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.11);
+        gain.gain.exponentialRampToValueAtTime(0.22, now + idx * 0.11 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.18);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.11);
+        osc.stop(now + idx * 0.11 + 0.2);
+      });
+      window.setTimeout(() => {
+        void ctx.close().catch(() => {});
+      }, 600);
+    } catch {
+      // Ignore autoplay audio restrictions
+    }
+  };
+
+  const handleHardwareQrScanned = async (normalizedQr: string) => {
+    const nowLabel = formatTimeHHmm(new Date());
+    const parsed = parseMemberQrPayload(normalizedQr);
+    const matched = parsed.valid ? matchMemberForQrPayload(parsed, directoryMembers) : null;
+
+    if (hwScannerActionMode === 'acceso' && onHardwareAccessScan) {
+      try {
+        const outcome = await onHardwareAccessScan(normalizedQr);
+        if (outcome) {
+          playPosScannerBeep(outcome.allowed ? 'ok' : 'err');
+          setHwScannerFeedback({
+            tone: outcome.allowed
+              ? 'ok'
+              : outcome.status === 'blocked_fee_overdue'
+                ? 'err'
+                : 'warn',
+            title: outcome.title,
+            detail: `${outcome.memberName} (${outcome.memberCode}) · ${outcome.message}`,
+            atLabel: outcome.scannedAtLabel || nowLabel,
+            memberId: matched?.id,
+          });
+          return;
+        }
+      } catch {
+        // Fallback to local TPV member resolution below
+      }
+    }
+
+    if (!matched) {
+      playPosScannerBeep('err');
+      setHwScannerFeedback({
+        tone: 'warn',
+        title: 'QR leído pero socio no encontrado',
+        detail: `Código leído: ${normalizedQr}. Pulsa «Sincronizar ahora» si el socio se acaba de registrar.`,
+        atLabel: nowLabel,
+      });
+      return;
+    }
+
+    const effectiveStatus = resolveEffectiveFeeStatus(matched.feeStatus, matched.paidUntilDateIso);
+    const isApto = effectiveStatus === 'al-dia';
+    const numTag =
+      typeof matched.memberNumber === 'number' && matched.memberNumber >= 1
+        ? `Socio Nº ${matched.memberNumber} · `
+        : '';
+
+    setSelectedMemberId(matched.id);
+    setPosBillingDay(matched.billingDay ?? 5);
+    setMemberSearchQuery('');
+    setLastChargedTxId(null);
+    setPosNotice(null);
+    playPosScannerBeep(isApto ? 'ok' : 'err');
+    setHwScannerFeedback({
+      tone: isApto ? 'ok' : 'err',
+      title: isApto
+        ? `Cargado en TPV · ${matched.name} (QR EN VERDE)`
+        : `Cargado en TPV · ${matched.name} (CUOTA PENDIENTE)`,
+      detail: `${numTag}${matched.memberCode}${
+        matched.paidUntilDateIso ? ` · Pagado hasta ${formatDateEsFromIso(matched.paidUntilDateIso)}` : ''
+      } · Listo para cobrar cuota, bono o taquilla.`,
+      atLabel: nowLabel,
+      memberId: matched.id,
+    });
+  };
+
+  const { lastHardwareScan, hardwareScanCount } = useHardwareQrScanner({
+    enabled: hwScannerEnabled,
+    onScan: (normalized) => {
+      void handleHardwareQrScanned(normalized);
+    },
+  });
 
   const findDirectoryMemberForTx = (tx: AccountingTransaction): DirectoryMemberWithSource | null => {
     const cleanName = tx.memberName.trim().toLowerCase();
@@ -1625,6 +1751,17 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               </button>
             )}
 
+            {onOpenScannerVideoTutorial && (
+              <button
+                type="button"
+                onClick={onOpenScannerVideoTutorial}
+                className="min-h-[44px] px-3.5 rounded-xl bg-[#00A8FF]/15 hover:bg-[#00A8FF]/25 border-2 border-[#00A8FF]/55 text-xs font-black text-[#7CEEFF] flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
+              >
+                <Usb className="w-4 h-4 text-[#33C1FF]" />
+                Vídeo Lector QR
+              </button>
+            )}
+
             {onOpenMorningCashRegister && (
               <button
                 type="button"
@@ -1761,6 +1898,150 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             </button>
           </div>
         )}
+
+        {/* TERA HW0001 HARDWARE QR SCANNER READY BAR (USB · 2.4GHz · BLUETOOTH) */}
+        <div
+          className={`rounded-xl border p-3.5 space-y-2.5 transition-colors ${
+            hwScannerEnabled
+              ? 'bg-[#07131E] border-[#00A8FF]/45'
+              : 'bg-[#070B11] border-white/10'
+          }`}
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div
+                className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                  hwScannerEnabled
+                    ? 'bg-[#00A8FF]/20 text-[#33C1FF]'
+                    : 'bg-white/8 text-slate-400'
+                }`}
+              >
+                <ScanLine className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-xs font-bold text-white flex flex-wrap items-center gap-x-2">
+                  <span>Lector QR Físico Tera HW0001 (USB · 2.4GHz · Bluetooth)</span>
+                  <span
+                    className={`font-semibold ${
+                      hwScannerEnabled ? 'text-emerald-300' : 'text-slate-400'
+                    }`}
+                  >
+                    · {hwScannerEnabled ? 'Activo en segundo plano' : 'En pausa'}
+                  </span>
+                  {hardwareScanCount > 0 && (
+                    <span className="font-mono tabular-nums text-[#7CEEFF]">
+                      · {hardwareScanCount} {hardwareScanCount === 1 ? 'lectura' : 'lecturas'}
+                    </span>
+                  )}
+                </p>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  {lastHardwareScan
+                    ? `Último QR leído a las ${lastHardwareScan.atLabel} (${lastHardwareScan.normalized}). Auto-corrección teclado español activa.`
+                    : 'Pasa el móvil del socio por delante del lector en su soporte sin hacer clic en ningún recuadro: carga su ficha en el TPV o valida su entrada al instante.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div
+                className="inline-flex p-0.5 rounded-lg bg-[#05080F] border border-white/12 gap-0.5"
+                role="tablist"
+                aria-label="Acción del lector QR físico en Gestión"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hwScannerActionMode === 'tpv'}
+                  onClick={() => setHwScannerActionMode('tpv')}
+                  className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                    hwScannerActionMode === 'tpv'
+                      ? 'bg-amber-400 text-[#04070D]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Cargar en TPV
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hwScannerActionMode === 'acceso'}
+                  onClick={() => setHwScannerActionMode('acceso')}
+                  className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                    hwScannerActionMode === 'acceso'
+                      ? 'bg-[#00A8FF] text-[#04070D]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Control de Acceso
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setHwScannerEnabled((prev) => !prev)}
+                className={`min-h-[36px] px-3 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+                  hwScannerEnabled
+                    ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                    : 'bg-[#131B28] hover:bg-white/10 border-white/15 text-slate-300'
+                }`}
+              >
+                {hwScannerEnabled ? 'Pistola ON' : 'Pistola OFF'}
+              </button>
+            </div>
+          </div>
+
+          {hwScannerFeedback && (
+            <div
+              role="status"
+              aria-live="assertive"
+              className={`rounded-lg px-3.5 py-2.5 border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                hwScannerFeedback.tone === 'ok'
+                  ? 'bg-emerald-950/60 border-emerald-400/60 text-emerald-100'
+                  : hwScannerFeedback.tone === 'err'
+                    ? 'bg-rose-950/70 border-rose-500/65 text-rose-100'
+                    : 'bg-amber-950/60 border-amber-400/55 text-amber-100'
+              }`}
+            >
+              <div className="min-w-0">
+                <p className="font-black">
+                  {hwScannerFeedback.title}{' '}
+                  <span className="font-mono font-normal opacity-80">
+                    · {hwScannerFeedback.atLabel}
+                  </span>
+                </p>
+                <p className="text-[11px] opacity-90">{hwScannerFeedback.detail}</p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {hwScannerFeedback.tone === 'err' && hwScannerFeedback.memberId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const found = directoryMembers.find(
+                        (m) => m.id === hwScannerFeedback.memberId
+                      );
+                      if (found) {
+                        setSelectedMemberId(found.id);
+                        setPosBillingDay(found.billingDay ?? 5);
+                        setLastChargedTxId(null);
+                      }
+                    }}
+                    className="min-h-[32px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-[11px] font-black cursor-pointer whitespace-nowrap"
+                  >
+                    Cargar en TPV para cobrar
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setHwScannerFeedback(null)}
+                  aria-label="Cerrar lectura del lector QR"
+                  className="text-current opacity-75 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* KPI STRIP: METÁLICO | TARJETA | TOTAL Z | FONDO FIJO 100 € */}
@@ -1885,18 +2166,24 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   value={memberSearchQuery}
                   onChange={(e) => setMemberSearchQuery(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && filteredPosMembers.length > 0) {
-                      e.preventDefault();
-                      const first = filteredPosMembers[0];
-                      setSelectedMemberId(first.id);
-                      setPosBillingDay(first.billingDay ?? 5);
-                      setMemberSearchQuery('');
-                      setLastChargedTxId(null);
-                      setPosNotice(null);
+                    if (e.key === 'Enter') {
+                      const parsed = parseMemberQrPayload(memberSearchQuery);
+                      const qrMatched = parsed.valid
+                        ? matchMemberForQrPayload(parsed, directoryMembers)
+                        : null;
+                      const chosen = qrMatched ?? filteredPosMembers[0];
+                      if (chosen) {
+                        e.preventDefault();
+                        setSelectedMemberId(chosen.id);
+                        setPosBillingDay(chosen.billingDay ?? 5);
+                        setMemberSearchQuery('');
+                        setLastChargedTxId(null);
+                        setPosNotice(null);
+                      }
                     }
                   }}
-                  aria-label="Buscar socio en MEMBRESIAS y TPV por nombre o número de socio"
-                  placeholder="Buscar por nº socio (ej. 1, 001, FD-0001), nombre o @alias..."
+                  aria-label="Buscar socio en MEMBRESIAS y TPV por nombre, número de socio o escaneo QR"
+                  placeholder="Escanea el QR con la pistola o busca por nº socio (ej. 1, FD-0001), nombre o @alias..."
                   className="w-full min-h-[44px] pl-10 pr-3 rounded-xl bg-[#0D131F] border-2 border-slate-700/90 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                 />
               </div>
