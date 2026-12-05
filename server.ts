@@ -7,6 +7,7 @@ import { createServer as createViteServer } from 'vite';
 import { buildAppTutorialVideo } from './src/server/appTutorialsBuilder';
 import { buildCoachTutorialVideo } from './src/server/coachTutorialBuilder';
 import { buildGestionTutorialVideo } from './src/server/gestionTutorialBuilder';
+import { buildScannerTutorialVideo } from './src/server/scannerTutorialBuilder';
 import { buildSetupTutorialVideo } from './src/server/setupTutorialBuilder';
 import { buildNarratedSpotVideo } from './src/server/spotAudioBuilder';
 import {
@@ -107,6 +108,17 @@ async function startServer() {
     }
   });
 
+  app.post('/api/scanner-video/build', async (req, res) => {
+    try {
+      const forceRegenerate = Boolean(req.body?.forceRegenerate);
+      const result = await buildScannerTutorialVideo(__dirname, forceRegenerate);
+      res.json({ ok: true, ...result });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      res.status(500).json({ ok: false, error: message });
+    }
+  });
+
   app.post('/api/app-tutorials/build', async (req, res) => {
     try {
       const rawKey = req.body?.appKey;
@@ -116,8 +128,17 @@ async function startServer() {
         res.json({ ok: true, ...result });
         return;
       }
+      if (rawKey === 'lector-qr') {
+        const forceRegenerate = Boolean(req.body?.forceRegenerate);
+        const result = await buildScannerTutorialVideo(__dirname, forceRegenerate);
+        res.json({ ok: true, ...result });
+        return;
+      }
       if (rawKey !== 'socio' && rawKey !== 'coach' && rawKey !== 'direccion') {
-        res.status(400).json({ ok: false, error: 'appKey inválido (usa socio, coach, direccion o gestion).' });
+        res.status(400).json({
+          ok: false,
+          error: 'appKey inválido (usa socio, coach, direccion, gestion o lector-qr).',
+        });
         return;
       }
       const forceRegenerate = Boolean(req.body?.forceRegenerate);

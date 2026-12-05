@@ -40,16 +40,22 @@ test('getAppTutorialAsset returns matching gold theme for direccion and cyan for
   assert.equal(getAppTutorialAsset('coach-joel').accentColor, 'cyan');
 });
 
-test('lector-qr tutorial asset configures Tera HW0001 HD video, poster, and 7 timestamped chapters', () => {
+test('lector-qr tutorial asset configures Tera HW0001 HD Enceladus video, poster, and 7 timestamped chapters', () => {
   assert.equal(resolveTutorialAppKey('lector-qr'), 'lector-qr');
   const scannerAsset = getAppTutorialAsset('lector-qr');
+  assert.equal(scannerAsset.voiceName, 'Enceladus');
   assert.equal(scannerAsset.videoAspect, '16:9');
   assert.equal(scannerAsset.hasPdf, false);
-  assert.equal(scannerAsset.videoUrl, '/dossier/Video-Instalacion-Lector-QR-Tera-HW0001.webm');
+  assert.equal(
+    scannerAsset.videoUrl,
+    '/dossier/Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.webm'
+  );
   assert.equal(scannerAsset.videoPosterUrl, '/dossier/lector-qr-video-poster.png');
   assert.equal(scannerAsset.chapters.length, 7);
+  let prev = -1;
   for (const ch of scannerAsset.chapters) {
     assert.equal(typeof ch.startSeconds, 'number');
-    assert.ok(Boolean(ch.narrationScript && ch.narrationScript.length > 20));
+    assert.ok((ch.startSeconds ?? -1) > prev);
+    prev = ch.startSeconds ?? prev;
   }
 });

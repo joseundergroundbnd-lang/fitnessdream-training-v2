@@ -7,7 +7,6 @@ export interface TutorialChapter {
   title: string;
   summary: string;
   startSeconds?: number;
-  narrationScript?: string;
 }
 
 export interface AppTutorialAsset {
@@ -255,13 +254,13 @@ export const APP_TUTORIALS: Record<TutorialAppKey, AppTutorialAsset> = {
     title: 'Instalación y Manejo del Lector QR Tera HW0001 con la App de Gestión',
     subtitle:
       'Guía completa paso a paso para tu nuevo lector Tera HW0001 (USB, inalámbrico 2.4 GHz y Bluetooth con soporte manos libres): conexión Plug & Play, carga segura 5V/1A, sensor automático, corrección automática de teclado español, cobro rápido en TPV y control de acceso.',
-    exampleBadge: 'Tera HW0001 (B09MQH5WTV) · Vídeo HD 16:9 + Locución Española',
+    exampleBadge: 'Tera HW0001 (B09MQH5WTV) · Locución profesional (Voz Enceladus)',
     accentColor: 'cyan',
     voiceName: 'Enceladus',
     videoAspect: '16:9',
     hasPdf: false,
-    videoUrl: '/dossier/Video-Instalacion-Lector-QR-Tera-HW0001.webm',
-    videoFilename: 'Video-Instalacion-Lector-QR-Tera-HW0001.webm',
+    videoUrl: '/dossier/Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.webm',
+    videoFilename: 'Video-Instalacion-Lector-QR-Tera-HW0001-Enceladus.webm',
     videoPosterUrl: '/dossier/lector-qr-video-poster.png',
     pdfUrl: '',
     pdfFilename: '',
@@ -274,62 +273,48 @@ export const APP_TUTORIALS: Record<TutorialAppKey, AppTutorialAsset> = {
         title: 'Qué incluye tu Lector Tera HW0001 (1D/2D QR)',
         summary:
           'Pistola 1D/2D compatible con pantallas de móvil, soporte ajustable manos libres, cable USB y mini receptor inalámbrico 2.4 GHz. Plug & Play sin drivers.',
-        narrationScript:
-          'Bienvenido a la guía de instalación de tu lector de códigos QR Tera HW0001 para FitnessDreams. En la caja encontrarás el lector dos D para pantallas de móvil, su soporte manos libres, el cable USB y el mini receptor inalámbrico dos punto cuatro gigahercios. No necesitas instalar ningún programa ni driver.',
       },
       {
         stepNumber: 'PASO 2',
-        startSeconds: 9.4,
+        startSeconds: 32.63,
         title: 'Conexión al PC (USB, 2.4 GHz o Bluetooth) y Carga 5V/1A',
         summary:
           'Enchufa el receptor 2.4 GHz o el cable USB al PC de recepción (o vincula por Bluetooth en tablet/móvil). Carga siempre a 5V/1A en el puerto USB del ordenador; evita cargadores rápidos.',
-        narrationScript:
-          'Paso uno: conecta el lector al ordenador de recepción. La opción más rápida y estable es enchufar el mini receptor USB dos punto cuatro gigahercios o el cable USB directo. Para tablets o móviles, escanea el código de Bluetooth del manual. Recuerda cargarlo siempre en un puerto USB de cinco voltios y un amperio, nunca con cargadores rápidos de teléfono.',
       },
       {
         stepNumber: 'PASO 3',
-        startSeconds: 20.8,
+        startSeconds: 72.89,
         title: 'Modo Manos Libres + Teclado Español Automático',
         summary:
           'Coloca el lector en su soporte y escanea «Auto-Sensing / Detección Automática» del manual. FitnessDreams corrige automáticamente la Ñ, comillas y signos aunque el lector venga en teclado inglés.',
-        narrationScript:
-          'Paso dos: coloca el lector en su soporte mirando hacia el mostrador y escanea en el manual impreso el código de detección automática o auto sensing, para que lea el móvil del socio sin apretar el gatillo. Y tranquilo con el teclado español: la app corrige automáticamente la eñe, las comillas y los signos aunque el lector venga de fábrica en inglés.',
       },
       {
         stepNumber: 'PASO 4',
-        startSeconds: 32.2,
+        startSeconds: 111.1,
         title: 'Abrir Dirección → MEMBRESÍAS y TPV («Pistola ON»)',
         summary:
-          'Inicia sesión con el correo del club y comprueba la barra azul «Lector QR Físico Tera HW0001 · Activo en segundo plano». No hace falta hacer clic en ninguna casilla.',
-        narrationScript:
-          'Paso tres: abre la aplicación de Dirección y entra en la pestaña Membresías y TPV con el correo autorizado del gimnasio. Verás la barra azul confirmando que el lector Tera está activo en segundo plano. No tienes que hacer clic en ningún recuadro antes de escanear.',
+          'Inicia sesión con el correo del club y comprueba la barra azul «Lector QR Tera HW0001 · Pistola ON». No hace falta hacer clic en ninguna casilla antes de escanear.',
       },
       {
         stepNumber: 'PASO 5',
-        startSeconds: 42.6,
+        startSeconds: 142.49,
         title: 'Uso Diario en TPV (Modo «Cargar en TPV»)',
         summary:
           'El socio acerca su QR al soporte: su ficha se abre sola mostrando estado verde o rojo, taquilla y bonos Toro. Marca cuota, taquilla o bono y cobra en Metálico o Tarjeta.',
-        narrationScript:
-          'Paso cuatro: con el modo Cargar en TPV activado, el socio acerca su pase QR al soporte, suena el pitido y su ficha se carga sola en pantalla. Al instante ves si está en verde o pendiente, sus bonos y su taquilla, listo para cobrar en metálico o tarjeta y activar su QR verde en tiempo real.',
       },
       {
         stepNumber: 'PASO 6',
-        startSeconds: 54,
+        startSeconds: 181.57,
         title: 'Control de Acceso, Fichajes y Puntos Fit Café',
         summary:
           'Cambia a «Control de Acceso» para validar entradas sin salir del TPV (con botón «Cargar en TPV» si está vencido), o abre «Lector QR Dual» para empleados y puntos de tienda.',
-        narrationScript:
-          'Paso cinco: si cambias el selector a Control de Acceso, cada socio que pasa el móvil valida su entrada sin salir del TPV, sonando doble pitido verde si está al día o alarma roja con botón directo para cobrar si tiene cuota pendiente. Y en la pantalla Lector QR Dual puedes fichar empleados y sumar puntos en Fit Café.',
       },
       {
         stepNumber: 'PASO 7',
-        startSeconds: 65.4,
+        startSeconds: 213.1,
         title: 'Prueba Final en 10 Segundos',
         summary:
           'Enchufa el lector, abre MEMBRESÍAS y TPV, acerca un QR de prueba y confirma el pitido y el aviso en pantalla. Si un socio es recién dado de alta, pulsa «Sincronizar ahora».',
-        narrationScript:
-          'Paso seis: haz una prueba rápida en diez segundos. Enchufa el receptor USB, abre Membresías y TPV y acerca el QR de un socio al soporte. Comprobarás el pitido y su ficha en pantalla al instante. Tu recepción ya está completamente preparada para trabajar hoy mismo con el lector Tera HW0001.',
       },
     ],
   },
