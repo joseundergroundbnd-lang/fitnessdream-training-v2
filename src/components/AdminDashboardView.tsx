@@ -3,13 +3,10 @@ import type { User } from 'firebase/auth';
 import {
   Activity,
   AlertTriangle,
-  Banknote,
-  BarChart3,
   BicepsFlexed,
   Camera,
   Check,
   Clock,
-  CreditCard,
   Download,
   Dumbbell,
   Eye,
@@ -17,9 +14,7 @@ import {
   Flame,
   Hash,
   HeartPulse,
-  Lock,
   Mail,
-  Megaphone,
   MessageSquare,
   Pencil,
   PlayCircle,
@@ -29,12 +24,9 @@ import {
   Receipt,
   Search,
   Send,
-  Ticket,
   Timer,
   Trash2,
   Trophy,
-  UserCheck,
-  Users,
   X,
 } from 'lucide-react';
 import {
@@ -46,7 +38,6 @@ import type {
   AccountingTransaction,
   ActivityPack,
   ChallengeAttempt,
-  ClassDiscipline,
   ClubAnnouncement,
   ClubAnnouncementCategory,
   ClubAnnouncementMediaType,
@@ -65,7 +56,6 @@ import type {
   MonthlyClubChallenge,
   GymLocker,
   OnDutyCoachId,
-  PaymentMethod,
   StaffEmployee,
   StaffTimeLog,
   StrengthLiftAttempt,
@@ -79,24 +69,11 @@ import {
   resolveEffectiveFeeStatus,
 } from '../utils/gymLogic';
 import {
-  buildBillingPeriodConcept,
-  buildBillingPeriodNote,
-  buildNextReceiptNumber,
-  computeMemberAdvanceCoverage,
   computeMemberPaymentSummary,
-  computePaidUntilDateIsoForBillingPeriod,
-  extractBillingPeriodKeyFromTransaction,
   filterInvoicesForMember,
   filterTransactionsForMember,
   formatEur,
-  formatTimeHHmm,
-  getBillingPeriodOptions,
-  getLocalDateIso,
-  getTierBasePriceEur,
-  mapTierToSaleCategory,
   matchesMemberSearchQuery,
-  mergeOrAddGymAccessToroPack,
-  type BillingPeriodOption,
   type MemberSaleMembershipUpdate,
 } from '../utils/accountingLogic';
 import {
@@ -107,14 +84,12 @@ import {
 } from '../utils/invoiceTemplate';
 import { sendMemberInvoiceEmail } from '../services/gmailAccountingService';
 import {
-  buildToroActivityPack,
   extractNumberFromMemberCode,
   formatMembershipDisplay,
   formatSequentialMemberCode,
   getLowDemandClasses,
   getTopDemandedClasses,
   isLikelyNonGoogleEmail,
-  TORO_PACK_CATALOG,
 } from '../utils/direccionLogic';
 import { buildMemberDossierSummary } from '../utils/coachInsights';
 import {
@@ -412,7 +387,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   // Users directory + 360 dossier + Reception Chat state
   const [userSearch, setUserSearch] = useState('');
-  const [userFilter, setUserFilter] = useState<'todos' | 'pendiente' | 'bonos'>('todos');
+  const [userFilter, setUserFilter] = useState<'todos' | 'pendiente'>('todos');
   const [selectedDirectoryMemberId, setSelectedDirectoryMemberId] = useState<string>('');
   const [busyUserAction, setBusyUserAction] = useState(false);
   const [userActionNotice, setUserActionNotice] = useState<string | null>(null);
@@ -573,9 +548,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       ) {
         return false;
       }
-      if (userFilter === 'bonos' && (!m.activityPacks || m.activityPacks.length === 0)) {
-        return false;
-      }
       if (!q) return true;
       return matchesMemberSearchQuery(m, q);
     });
@@ -599,51 +571,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     [directoryMembers, filteredDirectoryMembers, selectedDirectoryMemberId]
   );
 
-  const activeMemberCoverage = useMemo(
+  const activeMemberPayments = useMemo(
     () =>
       activeDirectoryMember
-        ? computeMemberAdvanceCoverage(accountingTransactions, {
+        ? filterTransactionsForMember(accountingTransactions, {
             memberId: activeDirectoryMember.id,
             uid: activeDirectoryMember.uid,
             memberCode: activeDirectoryMember.memberCode,
             memberName: activeDirectoryMember.name,
-            billingDay: activeDirectoryMember.billingDay,
           })
-        : null,
+        : [],
     [accountingTransactions, activeDirectoryMember]
   );
-
-  const nextAdvancePeriod = useMemo<BillingPeriodOption>(() => {
-    const options = getBillingPeriodOptions(new Date(), 3);
-    if (activeMemberCoverage?.nextUnpaidPeriod?.isAdvance) {
-      return activeMemberCoverage.nextUnpaidPeriod;
-    }
-    return options[1] ?? options[0];
-  }, [activeMemberCoverage]);
-
-  // Detect if active member already has an active current-month fee payment today (double-charge lock)
-  const activeTodayMemberFeeTx = useMemo<AccountingTransaction | null>(() => {
-    if (!activeDirectoryMember) return null;
-    const todayIso = getLocalDateIso();
-    const currentMonthKey = todayIso.slice(0, 7);
-    const memberTxs = filterTransactionsForMember(accountingTransactions, {
-      memberId: activeDirectoryMember.id,
-      uid: activeDirectoryMember.uid,
-      memberCode: activeDirectoryMember.memberCode,
-      memberName: activeDirectoryMember.name,
-    });
-    return (
-      memberTxs.find(
-        (tx) =>
-          tx.status === 'cobrada' &&
-          tx.dateIso === todayIso &&
-          (tx.category === 'mensualidad' ||
-            tx.category === 'trimestral' ||
-            tx.source === 'renovacion') &&
-          extractBillingPeriodKeyFromTransaction(tx) === currentMonthKey
-      ) ?? null
-    );
-  }, [accountingTransactions, activeDirectoryMember]);
 
   const activeMemberDossier = useMemo(() => {
     if (!activeDirectoryMember) return null;
@@ -708,227 +647,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     [members, selectedRiskMemberId]
   );
 
-  // Manual QR / feeStatus toggling is intentionally disabled: QR status changes ONLY via recorded or voided payments.
+  // Manual QR / feeStatus toggling and charging from the member dossier are disabled: all contracting & payments happen strictly in MEMBRESIAS y TPV.
   void onToggleLiveMemberFee;
-
-  const handleUpdateActiveMemberSettings = async (updates: {
-    tier?: MembershipTier;
-    billingDay?: number;
-    loyaltyPoints?: number;
-    activityPacks?: ActivityPack[];
-  }) => {
-    if (!activeDirectoryMember || !onUpdateMemberReceptionSettings) return;
-    setBusyUserAction(true);
-    try {
-      await onUpdateMemberReceptionSettings(activeDirectoryMember.id, updates);
-      setUserActionNotice(`Ficha de ${activeDirectoryMember.name} actualizada correctamente.`);
-      window.setTimeout(() => setUserActionNotice(null), 3200);
-    } finally {
-      setBusyUserAction(false);
-    }
-  };
-
-  const handleAddToroPackToActiveMember = async (discipline: ClassDiscipline) => {
-    if (!activeMemberDossier) return;
-    const currentPacks = [...activeMemberDossier.activityPacks];
-    const newPack = buildToroActivityPack(discipline, 8);
-    const existingIdx = currentPacks.findIndex((p) => p.discipline === discipline);
-    if (existingIdx >= 0) {
-      currentPacks[existingIdx] = {
-        ...currentPacks[existingIdx],
-        totalClasses: currentPacks[existingIdx].totalClasses + 8,
-        packName: `${TORO_PACK_CATALOG.find((t) => t.discipline === discipline)?.packTitle ?? 'Bono Toro'} (${
-          currentPacks[existingIdx].totalClasses + 8
-        } clases)`,
-      };
-    } else {
-      currentPacks.push(newPack);
-    }
-    await handleUpdateActiveMemberSettings({ activityPacks: currentPacks });
-    const now = new Date();
-    const todayIso = getLocalDateIso(now);
-    await onRecordAccountingSale({
-      id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      receiptNumber: buildNextReceiptNumber(todayIso, accountingTransactions),
-      dateIso: todayIso,
-      timeLabel: formatTimeHHmm(now),
-      memberId: activeDirectoryMember?.id,
-      memberCode: activeDirectoryMember?.memberCode,
-      memberName: activeDirectoryMember?.name ?? 'Socio',
-      concept: `Bono Toro ${discipline} (+8 clases)`,
-      category: 'bono-toro',
-      paymentMethod: 'tarjeta',
-      baseAmountEur: 45,
-      discountPct: 0,
-      finalAmountEur: 45,
-      status: 'cobrada',
-      source: 'bono',
-      recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
-      createdAtMs: now.getTime(),
-    });
-  };
-
-  const handleQuickCollectMemberFee = async (
-    method: PaymentMethod,
-    advancePeriod?: BillingPeriodOption
-  ) => {
-    if (!activeDirectoryMember) return;
-    const now = new Date();
-    const todayIso = getLocalDateIso(now);
-    const defaultPeriod = getBillingPeriodOptions(now, 1)[0];
-    const targetPeriod = advancePeriod ?? defaultPeriod;
-
-    // Double-charge protection: block duplicate charge ONLY for the exact same period today
-    if (!advancePeriod && activeTodayMemberFeeTx) {
-      setUserActionTone('warn');
-      setUserActionNotice(
-        `¡AVISO: Cuota del mes actual ya cobrada hoy! ${activeDirectoryMember.name} ya tiene cobrada la cuota (${formatEur(
-          activeTodayMemberFeeTx.finalAmountEur
-        )} en ${
-          activeTodayMemberFeeTx.paymentMethod === 'efectivo' ? 'Metálico' : 'Tarjeta'
-        } · ${activeTodayMemberFeeTx.receiptNumber}). Si quiere dejar pagado el mes siguiente, usa los botones «Adelantar ${nextAdvancePeriod.monthLabel}».`
-      );
-      return;
-    }
-
-    setBusyUserAction(true);
-    try {
-      const amount =
-        activeDirectoryMember.monthlyFee > 0
-          ? activeDirectoryMember.monthlyFee
-          : getTierBasePriceEur(activeDirectoryMember.tier) || 44;
-      const saleCategory = mapTierToSaleCategory(activeDirectoryMember.tier);
-      const paidUntilDateIso = computePaidUntilDateIsoForBillingPeriod(
-        targetPeriod.key,
-        saleCategory,
-        activeDirectoryMember.billingDay ?? 5,
-        todayIso
-      );
-      const baseConcept = `Cobro ${formatMembershipDisplay(activeDirectoryMember.tier, amount).planLabel}`;
-      const res = await onRecordAccountingSale(
-        {
-          id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          receiptNumber: buildNextReceiptNumber(todayIso, accountingTransactions),
-          dateIso: todayIso,
-          timeLabel: formatTimeHHmm(now),
-          memberId: activeDirectoryMember.id,
-          memberCode: activeDirectoryMember.memberCode,
-          memberName: activeDirectoryMember.name,
-          concept: buildBillingPeriodConcept(baseConcept, targetPeriod),
-          category: saleCategory,
-          paymentMethod: method,
-          baseAmountEur: amount,
-          discountPct: 0,
-          finalAmountEur: amount,
-          status: 'cobrada',
-          source: 'renovacion',
-          recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
-          notes: buildBillingPeriodNote(
-            `${
-              targetPeriod.isAdvance
-                ? 'Pago adelantado antes de fecha de cobro · '
-                : ''
-            }Fin mes pagado / próximo pago: ${formatDateEsFromIso(paidUntilDateIso)}`,
-            targetPeriod
-          ),
-          createdAtMs: now.getTime(),
-        },
-        undefined,
-        {
-          memberId: activeDirectoryMember.id,
-          tier: activeDirectoryMember.tier,
-          monthlyFee: amount,
-          billingDay: activeDirectoryMember.billingDay ?? 5,
-          paidUntilDateIso,
-          activateFeeStatus: true,
-        }
-      );
-      setUserActionTone(res.savedToCloud ? 'ok' : 'warn');
-      setUserActionNotice(
-        `${targetPeriod.isAdvance ? `PAGO ADELANTADO (${targetPeriod.monthLabel}) COBRADO` : 'COBRADO'} ${formatEur(amount)} (${
-          method === 'efectivo' ? 'Metálico' : 'Tarjeta'
-        }) para ${activeDirectoryMember.name} · QR Verde hasta ${formatDateEsFromIso(paidUntilDateIso)}.${
-          res.savedToCloud
-            ? ' Guardado en la nube y ticket enviado a su App Socio.'
-            : ` Guardado local (${res.error || 'conecta Google para sincronizar'}).`
-        }`
-      );
-    } finally {
-      setBusyUserAction(false);
-    }
-  };
-
-  const handleVoidActiveTodayFee = async () => {
-    if (!activeDirectoryMember || !activeTodayMemberFeeTx) return;
-    setBusyUserAction(true);
-    try {
-      await onVoidAccountingSale(
-        activeTodayMemberFeeTx.id,
-        'Borrado por error desde ficha de socio'
-      );
-      setUserActionTone('warn');
-      setUserActionNotice(
-        `Cobro ${activeTodayMemberFeeTx.receiptNumber} (${formatEur(
-          activeTodayMemberFeeTx.finalAmountEur
-        )}) borrado para ${activeDirectoryMember.name}. El QR se ha sincronizado automáticamente con los pagos activos.`
-      );
-    } finally {
-      setBusyUserAction(false);
-    }
-  };
-
-  const handleGrantToroMancuernasPass = async (
-    passType: 'pase-dia' | 'pase-semana',
-    method: PaymentMethod
-  ) => {
-    if (!activeDirectoryMember || !activeMemberDossier) return;
-    setBusyUserAction(true);
-    try {
-      const updatedPacks = mergeOrAddGymAccessToroPack(activeMemberDossier.activityPacks, passType);
-      await handleUpdateActiveMemberSettings({ activityPacks: updatedPacks });
-      const amount = passType === 'pase-semana' ? 25 : 10;
-      const now = new Date();
-      const todayIso = getLocalDateIso(now);
-      await onRecordAccountingSale({
-        id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        receiptNumber: buildNextReceiptNumber(todayIso, accountingTransactions),
-        dateIso: todayIso,
-        timeLabel: formatTimeHHmm(now),
-        memberId: activeDirectoryMember.id,
-        memberCode: activeDirectoryMember.memberCode,
-        memberName: activeDirectoryMember.name,
-        concept:
-          passType === 'pase-semana'
-            ? 'Pase 1 Semana · 7 fichas Toro con Mancuernas'
-            : 'Pase 1 Día · 1 ficha Toro con Mancuernas',
-        category: passType,
-        paymentMethod: method,
-        baseAmountEur: amount,
-        discountPct: 0,
-        finalAmountEur: amount,
-        status: 'cobrada',
-        source: 'bono',
-        recordedByName: authUser?.displayName || 'Dirección FitnessDreams',
-        createdAtMs: now.getTime(),
-      });
-      setUserActionNotice(
-        `Añadido ${passType === 'pase-semana' ? 'Pase 1 Semana (7 Toros)' : 'Pase 1 Día (1 Toro)'} y cobrado ${formatEur(amount)} en Gestión.`
-      );
-      window.setTimeout(() => setUserActionNotice(null), 4000);
-    } finally {
-      setBusyUserAction(false);
-    }
-  };
-
-  const handleAdjustActiveMemberPack = async (packIndex: number, deltaUsed: number) => {
-    if (!activeMemberDossier) return;
-    const updated = activeMemberDossier.activityPacks.map((pack, idx) => {
-      if (idx !== packIndex) return pack;
-      const nextUsed = Math.max(0, Math.min(pack.totalClasses, pack.usedClasses + deltaUsed));
-      return { ...pack, usedClasses: nextUsed };
-    });
-    await handleUpdateActiveMemberSettings({ activityPacks: updated });
-  };
+  void onUpdateMemberReceptionSettings;
 
   const handleConfirmOutreach = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1228,7 +949,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       ).length
                     })`,
                   },
-                  { id: 'bonos', label: 'Con Bonos' },
                 ] as const
               ).map((f) => (
                 <button
@@ -1432,7 +1152,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <CoachMemberDossierCard
                   dossier={activeMemberDossier}
                   accentTheme="gold"
-                  onAdjustPack={handleAdjustActiveMemberPack}
+                  memberTransactions={activeMemberPayments}
                   onRequestChangePhoto={() => setPhotoCaptureMember(activeDirectoryMember)}
                   receptionActions={
                     <div className="space-y-3">
@@ -1446,88 +1166,30 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             activeDirectoryMember.paidUntilDateIso
                           );
                           return (
-                            <>
-                              <span
-                                title="El QR solo se activa o bloquea automáticamente según los cobros registrados en TPV"
-                                className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 ${
-                                  effectiveStatus === 'al-dia'
-                                    ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
-                                    : 'bg-rose-600/20 border-rose-500/50 text-rose-200'
-                                }`}
-                              >
-                                {effectiveStatus === 'al-dia' ? (
-                                  <>
-                                    <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                                    {formattedUntil
-                                      ? `QR Verde · Pagado hasta ${formattedUntil}`
-                                      : 'QR Verde · Pago al día'}
-                                  </>
-                                ) : (
-                                  <>
-                                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                                    QR Rojo · Pendiente de pago (sincronizado con TPV)
-                                  </>
-                                )}
-                              </span>
-                              {effectiveStatus === 'pendiente' && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setPendingPosMemberId(activeDirectoryMember.id);
-                                    setSubtab('gestion');
-                                  }}
-                                  className="min-h-[38px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
-                                >
-                                  <CreditCard className="w-3.5 h-3.5" />
-                                  Cobrar en TPV
-                                </button>
+                            <span
+                              title="El QR solo se activa o bloquea automáticamente según los cobros registrados en TPV"
+                              className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 ${
+                                effectiveStatus === 'al-dia'
+                                  ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                                  : 'bg-rose-600/20 border-rose-500/50 text-rose-200'
+                              }`}
+                            >
+                              {effectiveStatus === 'al-dia' ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                  {formattedUntil
+                                    ? `QR Verde · Pagado hasta ${formattedUntil}`
+                                    : 'QR Verde · Pago al día'}
+                                </>
+                              ) : (
+                                <>
+                                  <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                  QR Rojo · Pendiente de pago (cobros solo desde TPV)
+                                </>
                               )}
-                            </>
+                            </span>
                           );
                         })()}
-
-                        {onUpdateMemberReceptionSettings && (
-                          <>
-                            <select
-                              aria-label="Cambiar plan de membresía"
-                              value={activeDirectoryMember.tier}
-                              disabled={busyUserAction}
-                              onChange={(e) =>
-                                void handleUpdateActiveMemberSettings({
-                                  tier: e.target.value as MembershipTier,
-                                })
-                              }
-                              className="min-h-[38px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs font-semibold text-white focus:outline-none focus:border-amber-400"
-                            >
-                              <option value="Normal">Cuota Mensual (44,00 €)</option>
-                              <option value="Trimestral">Cuota Trimestral (115,00 €)</option>
-                              <option value="Pase 1 Día">Pase 1 Día · 1 Toro Mancuernas (10 €)</option>
-                              <option value="Pase 1 Semana">Pase 1 Semana · 7 Toros Mancuernas (25 €)</option>
-                              <option value="Premium">Premium + 3 clases/sem</option>
-                              <option value="Solo Bonos">Solo Bonos Toro</option>
-                              <option value="Socio Fundador">Socio Fundador (34,90 €)</option>
-                              <option value="Socio Club">Socio Club (46,90 €)</option>
-                            </select>
-
-                            <select
-                              aria-label="Cambiar día de cobro"
-                              value={activeDirectoryMember.billingDay ?? 5}
-                              disabled={busyUserAction}
-                              onChange={(e) =>
-                                void handleUpdateActiveMemberSettings({
-                                  billingDay: Number(e.target.value),
-                                })
-                              }
-                              className="min-h-[38px] rounded-xl bg-[#06080D] border border-white/15 px-3 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
-                            >
-                              {[1, 5, 10, 15, 20, 25].map((d) => (
-                                <option key={d} value={d}>
-                                  Cobro día {d}
-                                </option>
-                              ))}
-                            </select>
-                          </>
-                        )}
 
                         <button
                           type="button"
@@ -1558,7 +1220,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             <span>
                               {editingMemberId === activeDirectoryMember.id
                                 ? 'Cerrar edición'
-                                : 'Editar Ficha'}
+                                : 'Editar Datos'}
                             </span>
                           </button>
                         )}
@@ -1605,16 +1267,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         )}
                       </div>
 
-                      {/* Full Member Editor From Scratch */}
+                      <p className="text-[11px] text-slate-400">
+                        Ficha informativa del socio. Todas las contrataciones de membresías, actividades (Jiu-Jitsu / Boxeo), taquillas, cobros y pagos adelantados se realizan exclusivamente desde <strong className="text-amber-300">MEMBRESIAS y TPV</strong>.
+                      </p>
+
+                      {/* Personal Member Data Editor (no contracting/pricing here — strictly TPV) */}
                       {editingMemberId === activeDirectoryMember.id && onUpdateMemberFullProfile && (
                         <form
                           onSubmit={async (e) => {
                             e.preventDefault();
                             setBusyUserAction(true);
                             try {
-                              const parsedFee = Number.parseFloat(
-                                editDraft.monthlyFee.replace(',', '.')
-                              );
                               const parsedMemberNum = Number.parseInt(
                                 editDraft.memberNumber.trim(),
                                 10
@@ -1636,14 +1299,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 email: editDraft.email.trim(),
                                 goal: editDraft.goal.trim() || 'Sala general',
                                 assignedCoach: editDraft.assignedCoach,
-                                tier: editDraft.tier,
-                                monthlyFee: Number.isFinite(parsedFee) ? parsedFee : 44,
-                                billingDay: editDraft.billingDay,
                               });
                               setEditingMemberId(null);
                               setUserActionTone('ok');
                               setUserActionNotice(
-                                `Ficha actualizada para ${editDraft.name.trim() || activeDirectoryMember.name}${
+                                `Datos personales actualizados para ${editDraft.name.trim() || activeDirectoryMember.name}${
                                   validMemberNum
                                     ? ` (${formatSequentialMemberCode(validMemberNum)})`
                                     : ''
@@ -1664,7 +1324,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           className="rounded-xl bg-[#06080D] border border-amber-400/45 p-4 space-y-3"
                         >
                           <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                            Editar Ficha del Socio (Nombre, Nº de Socio, Correo, Tarifa…)
+                            Editar Datos Personales del Socio (Nombre, Nº de Socio, Contacto)
                           </p>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <label className="block space-y-1">
@@ -1746,7 +1406,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               )}
                             </label>
                             <label className="block space-y-1">
-                              <span className="text-[11px] text-slate-400">Objetivo / Actividad</span>
+                              <span className="text-[11px] text-slate-400">Objetivo / Notas</span>
                               <input
                                 type="text"
                                 value={editDraft.goal}
@@ -1770,64 +1430,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 <option value="Joel">Joel</option>
                               </select>
                             </label>
-                            <label className="block space-y-1">
-                              <span className="text-[11px] text-slate-400">Tarifa / Plan</span>
-                              <select
-                                value={editDraft.tier}
-                                onChange={(e) => {
-                                  const nextTier = e.target.value as MembershipTier;
-                                  setEditDraft((d) => ({
-                                    ...d,
-                                    tier: nextTier,
-                                    monthlyFee: String(getTierBasePriceEur(nextTier)),
-                                  }));
-                                }}
-                                className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
-                              >
-                                <option value="Normal">GYM Mensual (45,00 €)</option>
-                                <option value="Trimestral">GYM Trimestral (115,00 €)</option>
-                                <option value="Semestral">GYM Semestral (205,00 €)</option>
-                                <option value="Anual">GYM Anual (350,00 €)</option>
-                                <option value="Jiu-Jitsu">Jiu-Jitsu Mensual (45,00 €)</option>
-                                <option value="Boxeo">Boxeo Mensual (45,00 €)</option>
-                                <option value="Premium">PREMIUM · Gym + 1 Actividad (75,00 €)</option>
-                                <option value="Pase 1 Día">Pase 1 Día (10,00 €)</option>
-                                <option value="Pase 1 Semana">Pase 1 Semana (25,00 €)</option>
-                                <option value="Socio Fundador">Socio Fundador (34,90 €)</option>
-                                <option value="Socio Club">Socio Club (46,90 €)</option>
-                              </select>
-                            </label>
-                            <div className="grid grid-cols-2 gap-2">
-                              <label className="block space-y-1">
-                                <span className="text-[11px] text-slate-400">Cuota (€)</span>
-                                <input
-                                  type="number"
-                                  step="0.1"
-                                  min="0"
-                                  value={editDraft.monthlyFee}
-                                  onChange={(e) =>
-                                    setEditDraft((d) => ({ ...d, monthlyFee: e.target.value }))
-                                  }
-                                  className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
-                                />
-                              </label>
-                              <label className="block space-y-1">
-                                <span className="text-[11px] text-slate-400">Día cobro</span>
-                                <input
-                                  type="number"
-                                  min="1"
-                                  max="28"
-                                  value={editDraft.billingDay}
-                                  onChange={(e) =>
-                                    setEditDraft((d) => ({
-                                      ...d,
-                                      billingDay: Math.max(1, Math.min(28, Number(e.target.value) || 1)),
-                                    }))
-                                  }
-                                  className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
-                                />
-                              </label>
-                            </div>
                           </div>
                           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                             <button
@@ -1848,182 +1450,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           </div>
                         </form>
                       )}
-
-                      {/* Quick Cobro -> Gestión (with darkened COBRADO lock + Undo button) */}
-                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
-                        <span className="text-[11px] font-semibold text-slate-400 mr-1">
-                          {activeTodayMemberFeeTx ? 'Cuota cobrada hoy:' : 'Cobrar cuota en Gestión:'}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={busyUserAction}
-                          aria-disabled={Boolean(activeTodayMemberFeeTx)}
-                          onClick={() => void handleQuickCollectMemberFee('efectivo')}
-                          className={`min-h-[34px] px-3 rounded-lg border-2 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                            activeTodayMemberFeeTx
-                              ? activeTodayMemberFeeTx.paymentMethod === 'efectivo'
-                                ? 'bg-[#090D14] border-emerald-900/90 text-emerald-500/80'
-                                : 'bg-[#070A10] border-slate-800 text-slate-600'
-                              : 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/60 text-emerald-200'
-                          }`}
-                        >
-                          {activeTodayMemberFeeTx ? (
-                            activeTodayMemberFeeTx.paymentMethod === 'efectivo' ? (
-                              <>
-                                <Check className="w-3.5 h-3.5" />
-                                Cobrado Metálico
-                              </>
-                            ) : (
-                              <>
-                                <Lock className="w-3 h-3" />
-                                Metálico
-                              </>
-                            )
-                          ) : (
-                            <>
-                              <Banknote className="w-3.5 h-3.5" />
-                              Cobrar Metálico
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyUserAction}
-                          aria-disabled={Boolean(activeTodayMemberFeeTx)}
-                          onClick={() => void handleQuickCollectMemberFee('tarjeta')}
-                          className={`min-h-[34px] px-3 rounded-lg border-2 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                            activeTodayMemberFeeTx
-                              ? activeTodayMemberFeeTx.paymentMethod === 'tarjeta'
-                                ? 'bg-[#090D14] border-sky-900/90 text-sky-400/80'
-                                : 'bg-[#070A10] border-slate-800 text-slate-600'
-                              : 'bg-sky-500/20 hover:bg-sky-500/35 border-sky-400/60 text-sky-200'
-                          }`}
-                        >
-                          {activeTodayMemberFeeTx ? (
-                            activeTodayMemberFeeTx.paymentMethod === 'tarjeta' ? (
-                              <>
-                                <Check className="w-3.5 h-3.5" />
-                                Cobrado Tarjeta
-                              </>
-                            ) : (
-                              <>
-                                <Lock className="w-3 h-3" />
-                                Tarjeta
-                              </>
-                            )
-                          ) : (
-                            <>
-                              <CreditCard className="w-3.5 h-3.5" />
-                              Cobrar Tarjeta
-                            </>
-                          )}
-                        </button>
-
-                        {activeTodayMemberFeeTx && (
-                          <button
-                            type="button"
-                            disabled={busyUserAction}
-                            onClick={() => void handleVoidActiveTodayFee()}
-                            className="min-h-[34px] px-3 rounded-lg bg-rose-950/60 hover:bg-rose-900/75 border-2 border-rose-500/70 text-[11px] font-black text-rose-100 inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Borrar cobro
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          disabled={busyUserAction}
-                          onClick={() => void handleGrantToroMancuernasPass('pase-dia', 'efectivo')}
-                          className="min-h-[34px] px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-bold text-amber-200 cursor-pointer"
-                        >
-                          + 1 Día (10 € · 1 Toro)
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyUserAction}
-                          onClick={() =>
-                            void handleGrantToroMancuernasPass('pase-semana', 'efectivo')
-                          }
-                          className="min-h-[34px] px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-bold text-amber-200 cursor-pointer"
-                        >
-                          + 1 Semana (25 € · 7 Toros)
-                        </button>
-                      </div>
-
-                      {/* Pago Adelantado row: allows collecting next month before billingDay even if already al-dia */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-500/8 border border-amber-400/30 px-3 py-2">
-                        <div className="text-[11px] space-y-0.5">
-                          <p className="font-bold text-amber-200">
-                            Pago adelantado ({nextAdvancePeriod.monthLabel})
-                            {activeMemberCoverage?.hasAdvancePayment &&
-                              activeMemberCoverage.latestCoveredMonthLabel && (
-                                <span className="ml-2 text-emerald-300 font-semibold">
-                                  · Ya cubierto hasta {activeMemberCoverage.latestCoveredMonthLabel}
-                                </span>
-                              )}
-                          </p>
-                          <p className="text-slate-400">
-                            Si el socio paga antes de su día de cobro (día {activeDirectoryMember.billingDay ?? 5}), entra en la Caja Z de hoy e imputa al mes siguiente.
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={busyUserAction}
-                            onClick={() =>
-                              void handleQuickCollectMemberFee('efectivo', nextAdvancePeriod)
-                            }
-                            className="min-h-[34px] px-3 rounded-lg bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/60 text-[11px] font-bold text-amber-100 inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Banknote className="w-3.5 h-3.5 text-amber-300" />
-                            Adelantar Metálico ({nextAdvancePeriod.monthLabel})
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyUserAction}
-                            onClick={() =>
-                              void handleQuickCollectMemberFee('tarjeta', nextAdvancePeriod)
-                            }
-                            className="min-h-[34px] px-3 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 text-[11px] font-bold text-sky-100 inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <CreditCard className="w-3.5 h-3.5 text-sky-300" />
-                            Adelantar Tarjeta ({nextAdvancePeriod.monthLabel})
-                          </button>
-                        </div>
-                      </div>
-
-                      {onUpdateMemberReceptionSettings && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[11px] font-semibold text-slate-400 inline-flex items-center gap-1 mr-1">
-                            <Ticket className="w-3.5 h-3.5 text-amber-300" />
-                            Añadir bono (+8 clases):
-                          </span>
-                          {TORO_PACK_CATALOG.map((item) => (
-                            <button
-                              key={item.id}
-                              type="button"
-                              disabled={busyUserAction}
-                              onClick={() => void handleAddToroPackToActiveMember(item.discipline)}
-                              className="min-h-[30px] px-2.5 rounded-lg bg-amber-400/12 hover:bg-amber-400/25 border border-amber-400/35 text-[11px] font-bold text-amber-200 cursor-pointer"
-                            >
-                              + {item.discipline}
-                            </button>
-                          ))}
-                        </div>
-                      )}
                     </div>
                   }
                 />
 
-                {/* Historial de Pagos del Socio seleccionado */}
+                {/* Historial de Pagos del Socio seleccionado (Solo consulta informativa) */}
                 {(() => {
-                  const memberPayments = filterTransactionsForMember(accountingTransactions, {
-                    memberId: activeDirectoryMember.id,
-                    uid: activeDirectoryMember.uid,
-                    memberCode: activeDirectoryMember.memberCode,
-                    memberName: activeDirectoryMember.name,
-                  });
+                  const memberPayments = activeMemberPayments;
                   const memberPaySummary = computeMemberPaymentSummary(memberPayments);
                   return (
                     <section
@@ -2037,7 +1470,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             Historial de Pagos del Socio
                           </p>
                           <p className="text-[11px] text-slate-400">
-                            Control completo de cuotas, bonos y pases abonados por{' '}
+                            Consulta de cuotas, actividades y taquillas abonadas por{' '}
                             {activeDirectoryMember.name}
                           </p>
                         </div>
@@ -2050,8 +1483,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
                       {memberPayments.length === 0 ? (
                         <p className="text-xs text-slate-400 py-3 border-t border-white/8">
-                          Sin cobros registrados todavía para este socio. Al cobrarle en Gestión o
-                          con los botones rápidos superiores aparecerá aquí y en su App Socio.
+                          Sin cobros registrados todavía para este socio. Los cobros y contrataciones
+                          se realizan desde MEMBRESIAS y TPV.
                         </p>
                       ) : (
                         <div className="divide-y divide-white/8 border-t border-white/8 max-h-60 overflow-y-auto">
@@ -2240,20 +1673,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   );
                 })()}
 
-                {/* Chat General de Recepción (Dudas, cuotas, bonos — NO rutinas) */}
+                {/* Chat General de Gestión y Recepción (Solo gestión — NO entrenamientos) */}
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2 px-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                     <p className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
                       <MessageSquare className="w-3.5 h-3.5" />
-                      Chat Directo de Recepción con {activeDirectoryMember.name}
+                      Chat de Gestión y Recepción con {activeDirectoryMember.name}
                     </p>
                     <span className="text-[11px] text-slate-400">
-                      Solo dudas, cuotas, bonos y horarios (rutinas solo en App Coach)
+                      Solo gestión, cuotas, taquillas y avisos (entrenamientos solo desde App Coach)
                     </span>
                   </div>
 
                   <CoachMessageThread
                     viewerRole="coach"
+                    chatContext="reception"
                     coach={RECEPTION_CHAT_PROFILE}
                     memberId={activeDirectoryMember.id}
                     memberName={activeDirectoryMember.name}
@@ -2263,7 +1697,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     isCloudConnected={Boolean(authUser && isLiveAdmin)}
                     cloudStatusHint={
                       authUser && isLiveAdmin
-                        ? `Conectado como ${authUser.email} · Chat de recepción sincronizado.`
+                        ? `Conectado como ${authUser.email} · Chat de gestión sincronizado.`
                         : `Conecta ${primaryGymEmail} para chatear en vivo con socios.`
                     }
                     onConnectGoogle={onSignInGoogle}

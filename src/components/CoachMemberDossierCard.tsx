@@ -15,12 +15,13 @@ import {
   KeyRound,
   ShieldAlert,
   Sparkles,
-  Ticket,
+  Swords,
   Trophy,
 } from 'lucide-react';
-import type { ActivityPack, MuscleGroup } from '../types/gym';
+import type { AccountingTransaction, MuscleGroup } from '../types/gym';
 import type { MemberDossierSummary } from '../utils/coachInsights';
 import { formatMembershipDisplay } from '../utils/direccionLogic';
+import { formatDateEsFromIso } from '../utils/gymLogic';
 import { formatLockerLabel, getLockerZone } from '../utils/lockerLogic';
 import { MemberAvatar, MemberPhotoLightbox } from './MemberPhotoTools';
 
@@ -30,8 +31,8 @@ interface CoachMemberDossierCardProps {
   accentTheme?: 'blue' | 'gold';
   onSelectMuscleGroup?: (muscle: MuscleGroup) => void;
   receptionActions?: React.ReactNode;
-  onAdjustPack?: (packIndex: number, deltaUsed: number) => Promise<void> | void;
   onRequestChangePhoto?: () => void;
+  memberTransactions?: AccountingTransaction[];
 }
 
 export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
@@ -40,8 +41,8 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
   accentTheme = 'blue',
   onSelectMuscleGroup,
   receptionActions,
-  onAdjustPack,
   onRequestChangePhoto,
+  memberTransactions = [],
 }) => {
   const [expanded, setExpanded] = useState(!compact);
   const [photoLightboxOpen, setPhotoLightboxOpen] = useState(false);
@@ -57,7 +58,6 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
     bookedClasses,
     assignedRoutinesCount,
     activityPacks,
-    totalRemainingPackClasses,
     completedChallengesCount,
     monthlyAttendedCount,
     rentedLockers,
@@ -65,6 +65,37 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
 
   const isGold = accentTheme === 'gold';
   const membershipDisplay = formatMembershipDisplay(member.tier, member.monthlyFee);
+  const paidUntilFormatted = formatDateEsFromIso(member.paidUntilDateIso);
+
+  const activePaidTxs = memberTransactions.filter((tx) => tx.status === 'cobrada');
+  const latestPremiumTx = activePaidTxs.find(
+    (tx) => tx.category === 'premium' || tx.concept.toLowerCase().includes('premium')
+  );
+  const latestPremiumText = `${latestPremiumTx?.concept ?? ''} ${latestPremiumTx?.notes ?? ''}`.toLowerCase();
+
+  const hasJiuJitsu =
+    member.tier === 'Jiu-Jitsu' ||
+    (member.tier === 'Premium' && latestPremiumText.includes('jiu')) ||
+    activePaidTxs.some(
+      (tx) =>
+        tx.category === 'jiu-jitsu' ||
+        (tx.category === 'premium' && `${tx.concept} ${tx.notes ?? ''}`.toLowerCase().includes('jiu'))
+    ) ||
+    activityPacks.some(
+      (p) => p.discipline === 'Jiu-Jitsu' && Math.max(0, p.totalClasses - p.usedClasses) > 0
+    );
+
+  const hasBoxeo =
+    member.tier === 'Boxeo' ||
+    (member.tier === 'Premium' && latestPremiumText.includes('boxeo')) ||
+    activePaidTxs.some(
+      (tx) =>
+        tx.category === 'boxeo' ||
+        (tx.category === 'premium' && `${tx.concept} ${tx.notes ?? ''}`.toLowerCase().includes('boxeo'))
+    ) ||
+    activityPacks.some(
+      (p) => p.discipline === 'Boxeo' && Math.max(0, p.totalClasses - p.usedClasses) > 0
+    );
 
   const attendanceToneClass =
     attendanceBadge.status === 'activo'
@@ -170,14 +201,25 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
                   <span>{attendanceBadge.label}</span>
                 </span>
 
-                {/* Remaining Toro Packs */}
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0D121B] border border-amber-400/30 text-xs font-semibold text-amber-200">
-                  <Ticket className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                  <span>
-                    {totalRemainingPackClasses}{' '}
-                    {totalRemainingPackClasses === 1 ? 'bono restante' : 'bonos restantes'}
-                  </span>
+                {/* Membership Plan & Combat Disciplines (Jiu-Jitsu / Boxeo) */}
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0D121B] border border-amber-400/35 text-xs font-bold text-amber-200">
+                  <Dumbbell className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>{membershipDisplay.planLabel}</span>
                 </span>
+
+                {hasJiuJitsu && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-950/60 border border-sky-400/50 text-xs font-bold text-sky-200">
+                    <Swords className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <span>Jiu-Jitsu</span>
+                  </span>
+                )}
+
+                {hasBoxeo && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-950/60 border border-rose-400/50 text-xs font-bold text-rose-200">
+                    <Swords className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                    <span>Boxeo</span>
+                  </span>
+                )}
 
                 {/* Completed Challenges */}
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0D121B] border border-white/12 text-xs font-semibold text-slate-200">
@@ -225,7 +267,7 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
               aria-expanded={expanded}
               className="self-start sm:self-center min-h-[36px] px-3 rounded-xl bg-[#0D121B] hover:border-amber-400 border border-white/15 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer shrink-0"
             >
-              <span>{expanded ? 'Ocultar ficha' : 'Ver historial, bonos y clases'}</span>
+              <span>{expanded ? 'Ocultar ficha' : 'Ver historial, membresía y clases'}</span>
               {expanded ? (
                 <ChevronUp className="w-3.5 h-3.5" />
               ) : (
@@ -457,74 +499,69 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
               </div>
             </div>
 
-            {/* Column 4: Bonos Toro & Completed Challenges */}
+            {/* Column 4: Membresía contratada, Jiu-Jitsu / Boxeo y Retos */}
             <div className="rounded-xl bg-[#0D121B] border border-white/10 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Ticket className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Bonos Toro y Retos</span>
+                  <Swords className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Membresía y Actividades</span>
                 </p>
                 <span className="text-[11px] font-mono text-amber-300 font-bold">
-                  {totalRemainingPackClasses} disp.
+                  {membershipDisplay.priceText}
                 </span>
               </div>
 
-              {activityPacks.length > 0 ? (
-                <ul className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
-                  {activityPacks.map((pack: ActivityPack, idx: number) => {
-                    const remaining = Math.max(0, pack.totalClasses - pack.usedClasses);
-                    return (
-                      <li
-                        key={`${pack.discipline}-${idx}`}
-                        className="rounded-lg bg-[#06080D] border border-white/8 p-2 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <img
-                            src={pack.avatarUrl}
-                            alt={pack.discipline}
-                            className="w-8 h-8 rounded-lg object-cover border border-amber-400/35 shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-white truncate">
-                              {pack.discipline}
-                            </p>
-                            <p className="text-[11px] font-mono text-amber-300">
-                              Quedan {remaining}/{pack.totalClasses}
-                            </p>
-                          </div>
-                        </div>
-
-                        {onAdjustPack && (
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              title="Descontar 1 clase usada"
-                              disabled={remaining <= 0}
-                              onClick={() => void onAdjustPack(idx, 1)}
-                              className="w-6 h-6 rounded bg-amber-400/20 hover:bg-amber-400/35 disabled:opacity-35 text-amber-200 text-xs font-bold cursor-pointer"
-                            >
-                              -1
-                            </button>
-                            <button
-                              type="button"
-                              title="Devolver 1 clase al bono"
-                              disabled={pack.usedClasses <= 0}
-                              onClick={() => void onAdjustPack(idx, -1)}
-                              className="w-6 h-6 rounded bg-white/10 hover:bg-white/20 disabled:opacity-35 text-slate-200 text-xs font-bold cursor-pointer"
-                            >
-                              +1
-                            </button>
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : (
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  Sin bonos Toro contratados (Jiu-Jitsu, Boxeo o Jumping).
+              <div className="rounded-lg bg-[#06080D] border border-amber-400/25 px-3 py-2 space-y-0.5">
+                <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+                  Tipo de membresía
                 </p>
-              )}
+                <p className="text-xs font-black text-white">{membershipDisplay.planLabel}</p>
+                <p className="text-[11px] text-slate-400">
+                  {paidUntilFormatted
+                    ? `Vigente hasta ${paidUntilFormatted}`
+                    : `Día de cobro habitual: día ${member.billingDay ?? 5}`}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div
+                  className={`rounded-lg px-2.5 py-2 border flex items-center justify-between gap-1.5 ${
+                    hasJiuJitsu
+                      ? 'bg-sky-950/45 border-sky-400/50 text-sky-100'
+                      : 'bg-[#06080D] border-white/8 text-slate-400'
+                  }`}
+                >
+                  <span className="text-xs font-bold">Jiu-Jitsu</span>
+                  <span
+                    className={`text-[10px] font-black uppercase px-1.5 py-0.5 rounded ${
+                      hasJiuJitsu
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-white/5 text-slate-500'
+                    }`}
+                  >
+                    {hasJiuJitsu ? 'Sí' : 'No'}
+                  </span>
+                </div>
+
+                <div
+                  className={`rounded-lg px-2.5 py-2 border flex items-center justify-between gap-1.5 ${
+                    hasBoxeo
+                      ? 'bg-rose-950/45 border-rose-400/50 text-rose-100'
+                      : 'bg-[#06080D] border-white/8 text-slate-400'
+                  }`}
+                >
+                  <span className="text-xs font-bold">Boxeo</span>
+                  <span
+                    className={`text-[10px] font-black uppercase px-1.5 py-0.5 rounded ${
+                      hasBoxeo
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-white/5 text-slate-500'
+                    }`}
+                  >
+                    {hasBoxeo ? 'Sí' : 'No'}
+                  </span>
+                </div>
+              </div>
 
               <div className="pt-2 border-t border-white/8 flex items-center justify-between text-[11px]">
                 <span className="text-slate-400 inline-flex items-center gap-1">

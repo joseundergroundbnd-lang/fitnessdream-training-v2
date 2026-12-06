@@ -470,7 +470,10 @@ export type MessageTopicTag =
   | 'Solicitud de rutina'
   | 'Duda técnica'
   | 'Seguimiento'
-  | 'Mensaje directo';
+  | 'Mensaje directo'
+  | 'Gestión / Cuotas'
+  | 'Taquilla / Acceso'
+  | 'Horarios / Club';
 
 export interface DirectMessage {
   id: string;

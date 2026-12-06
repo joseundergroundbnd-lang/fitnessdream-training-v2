@@ -46,6 +46,7 @@ interface CoachMessageThreadProps {
   onRequestNotificationPermission?: () => Promise<void> | void;
   onTestNotification?: () => Promise<void> | void;
   compact?: boolean;
+  chatContext?: 'coach' | 'reception';
 }
 
 const MEMBER_TOPICS: MessageTopicTag[] = [
@@ -59,6 +60,13 @@ const COACH_TOPICS: MessageTopicTag[] = [
   'Seguimiento',
   'Solicitud de rutina',
   'Duda técnica',
+  'Mensaje directo',
+];
+
+const RECEPTION_TOPICS: MessageTopicTag[] = [
+  'Gestión / Cuotas',
+  'Taquilla / Acceso',
+  'Horarios / Club',
   'Mensaje directo',
 ];
 
@@ -79,9 +87,15 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
   onRequestNotificationPermission,
   onTestNotification,
   compact = false,
+  chatContext,
 }) => {
+  const isReceptionChat = chatContext === 'reception' || coach.id === 'coach-recepcion';
   const [topicTag, setTopicTag] = useState<MessageTopicTag>(
-    viewerRole === 'member' ? 'Solicitud de rutina' : 'Seguimiento'
+    isReceptionChat
+      ? 'Gestión / Cuotas'
+      : viewerRole === 'member'
+        ? 'Solicitud de rutina'
+        : 'Seguimiento'
   );
   const [draftText, setDraftText] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -415,7 +429,9 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
     const defaultLabel =
       viewerRole === 'member'
         ? `Nota de voz de ${memberName} · ${topicTag}`
-        : `Nota de voz de Coach ${coach.name} · ${topicTag}`;
+        : isReceptionChat
+          ? `Nota de voz de ${coach.name} · ${topicTag}`
+          : `Nota de voz de Coach ${coach.name} · ${topicTag}`;
     const caption = audioCaption.trim() || defaultLabel;
 
     setIsSending(true);
@@ -504,10 +520,39 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
     }
   };
 
-  const topics = viewerRole === 'member' ? MEMBER_TOPICS : COACH_TOPICS;
+  const topics = isReceptionChat
+    ? RECEPTION_TOPICS
+    : viewerRole === 'member'
+      ? MEMBER_TOPICS
+      : COACH_TOPICS;
 
-  const quickTemplates =
-    viewerRole === 'member'
+  const quickTemplates = isReceptionChat
+    ? viewerRole === 'member'
+      ? [
+          {
+            label: 'Consulta de cuota / taquilla',
+            tag: 'Gestión / Cuotas' as MessageTopicTag,
+            text: `Hola, tengo una consulta sobre mi cuota o taquilla en el club.`,
+          },
+          {
+            label: 'Horarios / Acceso',
+            tag: 'Horarios / Club' as MessageTopicTag,
+            text: `Hola, quería consultar una duda sobre los horarios o el acceso al gimnasio.`,
+          },
+        ]
+      : [
+          {
+            label: 'Aviso de gestión',
+            tag: 'Gestión / Cuotas' as MessageTopicTag,
+            text: `Hola ${memberName.split(' ')[0]}, te escribimos desde Recepción FitnessDreams para comentarte una gestión sobre tu ficha o cuota.`,
+          },
+          {
+            label: 'Info horarios / taquilla',
+            tag: 'Taquilla / Acceso' as MessageTopicTag,
+            text: `Hola ${memberName.split(' ')[0]}, cualquier duda sobre horarios, taquillas o acceso QR nos puedes escribir por aquí.`,
+          },
+        ]
+    : viewerRole === 'member'
       ? [
           {
             label: 'Pedir rutina nueva',
@@ -537,7 +582,13 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
     <div className="rounded-2xl bg-[#0D121B] border border-white/10 overflow-hidden flex flex-col">
       <MemberPhotoLightbox
         isOpen={photoLightboxOpen}
-        name={viewerRole === 'member' ? `Coach ${coach.name}` : memberName}
+        name={
+          viewerRole === 'member'
+            ? isReceptionChat
+              ? coach.name
+              : `Coach ${coach.name}`
+            : memberName
+        }
         subtitle={viewerRole === 'member' ? coach.role : 'Socio FitnessDreams'}
         avatarUrl={viewerRole === 'member' ? coach.avatarUrl : memberAvatar}
         onClose={() => setPhotoLightboxOpen(false)}
@@ -553,7 +604,7 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
               size="md"
               accent="blue"
               onClick={() => setPhotoLightboxOpen(true)}
-              title={`Ver foto de Coach ${coach.name}`}
+              title={`Ver foto de ${isReceptionChat ? coach.name : `Coach ${coach.name}`}`}
             />
           ) : (
             <MemberAvatar
@@ -570,10 +621,16 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
             <p className="text-[11px] font-medium text-[#33C1FF] truncate">
               {viewerRole === 'member'
                 ? `${coach.role} · Canal directo de texto y audio`
-                : `Chat directo · Coach ${coach.name} ↔ Socio`}
+                : isReceptionChat
+                  ? `Chat de gestión · ${coach.name} ↔ Socio`
+                  : `Chat directo · Coach ${coach.name} ↔ Socio`}
             </p>
             <h3 className="text-base sm:text-lg font-bold text-white truncate">
-              {viewerRole === 'member' ? `Coach ${coach.name}` : memberName}
+              {viewerRole === 'member'
+                ? isReceptionChat
+                  ? coach.name
+                  : `Coach ${coach.name}`
+                : memberName}
             </h3>
           </div>
         </div>
@@ -672,9 +729,13 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
           <div className="py-8 text-center space-y-1.5">
             <p className="text-sm font-semibold text-white">Aún no hay mensajes en este canal</p>
             <p className="text-xs text-slate-400 max-w-md mx-auto">
-              {viewerRole === 'member'
-                ? `Escribe a Coach ${coach.name} o graba un audio para solicitar tu rutina o resolver cualquier duda de sala.`
-                : `Envía un mensaje o nota de voz a ${memberName} para hacer seguimiento o confirmar su nueva rutina.`}
+              {isReceptionChat
+                ? viewerRole === 'member'
+                  ? `Escribe a ${coach.name} o graba un audio para resolver dudas de cuotas, taquillas, horarios o gestión del club.`
+                  : `Envía un mensaje o nota de voz a ${memberName} para temas de gestión, cuotas, taquillas o avisos del club.`
+                : viewerRole === 'member'
+                  ? `Escribe a Coach ${coach.name} o graba un audio para solicitar tu rutina o resolver cualquier duda de sala.`
+                  : `Envía un mensaje o nota de voz a ${memberName} para hacer seguimiento o confirmar su nueva rutina.`}
             </p>
           </div>
         ) : (
@@ -710,7 +771,11 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
                     <span className="font-semibold text-[#33C1FF]">
-                      {msg.senderRole === 'coach' ? `Coach ${msg.senderName}` : msg.senderName}
+                      {msg.senderRole === 'coach'
+                        ? isReceptionChat
+                          ? msg.senderName
+                          : `Coach ${msg.senderName}`
+                        : msg.senderName}
                       {msg.topicTag ? ` · ${msg.topicTag}` : ''}
                     </span>
                     <span className="font-mono tabular-nums text-slate-400">
@@ -917,7 +982,11 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
                 value={audioCaption}
                 onChange={(e) => setAudioCaption(e.target.value)}
                 aria-label="Resumen opcional del audio"
-                placeholder="Resumen opcional del audio (ej. Duda sobre peso en Press Banca)"
+                placeholder={
+                  isReceptionChat
+                    ? 'Resumen opcional del audio (ej. Aviso de gestión, cuota o taquilla)'
+                    : 'Resumen opcional del audio (ej. Duda sobre peso en Press Banca)'
+                }
                 className="flex-1 min-h-[40px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
               />
               <button
@@ -965,13 +1034,15 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
             onChange={(e) => setDraftText(e.target.value)}
             aria-label={
               viewerRole === 'member'
-                ? `Mensaje para Coach ${coach.name}`
+                ? `Mensaje para ${isReceptionChat ? coach.name : `Coach ${coach.name}`}`
                 : `Mensaje para ${memberName}`
             }
             placeholder={
               viewerRole === 'member'
-                ? `Escribe a Coach ${coach.name} o graba audio...`
-                : `Responder a ${memberName} por texto o audio...`
+                ? `Escribe a ${isReceptionChat ? coach.name : `Coach ${coach.name}`} o graba audio...`
+                : isReceptionChat
+                  ? `Escribir mensaje de gestión a ${memberName} o grabar audio...`
+                  : `Responder a ${memberName} por texto o audio...`
             }
             className="flex-1 min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
           />
