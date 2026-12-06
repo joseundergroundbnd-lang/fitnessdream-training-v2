@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Camera,
   Check,
+  Copy,
+  ExternalLink,
   Lock,
   ShieldCheck,
   Upload,
@@ -11,6 +13,10 @@ import {
 } from 'lucide-react';
 import { BULL_AVATAR_URL, CHALLENGE_PEDESTAL_IMG, TELJU_LOGO_URL } from '../data/seedData';
 import type { MemberEmailLink, MemberProfile } from '../types/gym';
+import {
+  buildAndroidChromeIntentUrl,
+  detectMobileBrowserAuthContext,
+} from '../utils/mobileBrowserAuth';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallPrompt';
 
@@ -19,6 +25,8 @@ import type { User } from 'firebase/auth';
 interface RegistrationViewProps {
   initialProfile: MemberProfile;
   authUser?: User | null;
+  isSigningIn?: boolean;
+  authNeedsBrowserHelp?: boolean;
   receptionEmailLink?: MemberEmailLink | null;
   checkingReceptionLink?: boolean;
   onSignInGoogle?: () => Promise<void>;
@@ -46,6 +54,8 @@ const GOALS = [
 export const RegistrationView: React.FC<RegistrationViewProps> = ({
   initialProfile,
   authUser,
+  isSigningIn = false,
+  authNeedsBrowserHelp = false,
   receptionEmailLink = null,
   checkingReceptionLink = false,
   onSignInGoogle,
@@ -65,6 +75,27 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
   const [avatarUrl, setAvatarUrl] = useState<string>(BULL_AVATAR_URL);
   const [formError, setFormError] = useState<string | null>(null);
   const [heroVideoVoice, setHeroVideoVoice] = useState<'Enceladus' | 'Erinome'>('Enceladus');
+  const [copiedAppLink, setCopiedAppLink] = useState(false);
+
+  const mobileBrowserCtx = useMemo(() => detectMobileBrowserAuthContext(), []);
+  const androidChromeIntentUrl = useMemo(
+    () =>
+      typeof window !== 'undefined' && mobileBrowserCtx.isAndroid
+        ? buildAndroidChromeIntentUrl(window.location.href)
+        : null,
+    [mobileBrowserCtx.isAndroid]
+  );
+
+  const handleCopyAppLink = async () => {
+    if (typeof window === 'undefined') return;
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopiedAppLink(true);
+      window.setTimeout(() => setCopiedAppLink(false), 3000);
+    } catch {
+      setCopiedAppLink(false);
+    }
+  };
 
   // Auto-populate EVERY field from Dirección's Gmail pre-registration!
   useEffect(() => {
@@ -417,14 +448,64 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                 ) : (
                   <button
                     type="button"
+                    disabled={isSigningIn}
                     onClick={() => {
                       void onSignInGoogle();
                     }}
-                    className="min-h-[40px] px-3.5 rounded-lg bg-white hover:bg-slate-100 text-[#04070D] text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                    className="min-h-[40px] px-3.5 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-60 text-[#04070D] text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
                   >
-                    Entrar con Google (Gmail)
+                    {isSigningIn ? 'Abriendo Google...' : 'Entrar con Google (Gmail)'}
                   </button>
                 )}
+              </div>
+            )}
+
+            {/* Mobile in-app browser / popup-blocked recovery helper (WhatsApp, QR scanner, Custom Tabs) */}
+            {!authUser && (mobileBrowserCtx.isInAppBrowser || authNeedsBrowserHelp) && (
+              <div
+                role="status"
+                className="rounded-xl bg-amber-950/40 border border-amber-400/55 p-3.5 space-y-2.5"
+              >
+                <p className="text-xs font-bold text-amber-200">
+                  {mobileBrowserCtx.inAppName
+                    ? `Has abierto la app desde ${mobileBrowserCtx.inAppName}`
+                    : '¿No se abre la ventana de Google en tu móvil?'}
+                </p>
+                <p className="text-[11px] text-amber-100/90 leading-relaxed">
+                  {mobileBrowserCtx.isAndroid
+                    ? 'Algunos navegadores integrados (WhatsApp, cámara QR o correo) bloquean el acceso de Google. Pulsa «Abrir en Chrome» o toca los 3 puntos (⋮) arriba a la derecha → «Abrir en Chrome».'
+                    : mobileBrowserCtx.isIos
+                      ? 'Para iniciar sesión con Google sin bloqueos en iPhone, abre este enlace directamente en Safari (pulsa compartir/brújula → «Abrir en Safari» o copia el enlace).'
+                      : 'Permite las ventanas emergentes (pop-ups) para esta web o ábrela directamente en Google Chrome / Safari.'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {androidChromeIntentUrl && (
+                    <a
+                      href={androidChromeIntentUrl}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Abrir en Chrome
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAppLink()}
+                    className="min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedAppLink ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ¡Enlace copiado!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copiar enlace
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             )}
 

@@ -280,6 +280,7 @@ import {
   type MemberSaleMembershipUpdate,
 } from './utils/accountingLogic';
 import { parseMobilePhotoCaptureParams } from './utils/photoUtils';
+import { formatFriendlyGoogleAuthError } from './utils/mobileBrowserAuth';
 
 const DEFAULT_CLUB_OPERATIONS_CONFIG: ClubOperationsConfig = {
   configId: 'operations',
@@ -612,6 +613,7 @@ export default function App() {
   const [receptionEmailLink, setReceptionEmailLink] = useState<MemberEmailLink | null>(null);
   const [checkingReceptionLink, setCheckingReceptionLink] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNeedsBrowserHelp, setAuthNeedsBrowserHelp] = useState(false);
   const [authNotice, setAuthNotice] = useState<{
     tone: 'success' | 'warning' | 'info';
     message: string;
@@ -1888,6 +1890,7 @@ export default function App() {
     if (isSigningIn) return;
     setIsSigningIn(true);
     setAuthError(null);
+    setAuthNeedsBrowserHelp(false);
     setAuthNotice(null);
     try {
       const user = await signInWithGoogleAccount(loginHintEmail);
@@ -1973,23 +1976,16 @@ export default function App() {
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code)
           : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      const friendly = formatFriendlyGoogleAuthError(code);
+      if (friendly.tone === 'info') {
         setAuthNotice({
           tone: 'info',
-          message: 'Has cerrado la ventana de Google antes de terminar el inicio de sesión.',
+          message: friendly.message,
         });
         return;
       }
-      if (code === 'auth/unauthorized-domain') {
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'tu dominio';
-        setAuthError(
-          `El dominio «${host}» aún no está autorizado en Firebase Authentication. Añádelo en Firebase Console → Authentication → Settings → Dominios autorizados.`
-        );
-        return;
-      }
-      setAuthError(
-        `No se pudo iniciar sesión con Google (${code || 'error de red'}). Ábrelo desde Chrome o Safari directamente (no dentro de WhatsApp).`
-      );
+      setAuthNeedsBrowserHelp(friendly.needsExternalBrowserHelp);
+      setAuthError(friendly.message);
     } finally {
       setIsSigningIn(false);
     }
@@ -5209,6 +5205,8 @@ export default function App() {
         <RegistrationView
           initialProfile={state.profile}
           authUser={authUser}
+          isSigningIn={isSigningIn}
+          authNeedsBrowserHelp={authNeedsBrowserHelp}
           receptionEmailLink={receptionEmailLink}
           checkingReceptionLink={checkingReceptionLink}
           onSignInGoogle={handleSignInGoogle}

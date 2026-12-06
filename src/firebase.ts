@@ -1,10 +1,10 @@
 import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  browserPopupRedirectResolver,
   getAuth,
   getRedirectResult,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -95,23 +95,12 @@ export async function signInWithGoogleAccount(loginHintEmail?: string): Promise<
       ? { prompt: 'select_account', login_hint: loginHintEmail.trim().toLowerCase() }
       : { prompt: 'select_account' }
   );
-  try {
-    const result = await signInWithPopup(auth, provider);
-    return result.user;
-  } catch (err) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code)
-        : '';
-    if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/operation-not-supported-in-this-environment'
-    ) {
-      await signInWithRedirect(auth, provider);
-      return null;
-    }
-    throw err;
-  }
+  // Always use signInWithPopup with explicit popup resolver.
+  // Never fall back to cross-origin signInWithRedirect(*.firebaseapp.com), which fails with
+  // "Unable to process request due to missing initial state" in storage-partitioned mobile browsers
+  // and WhatsApp/QR Custom Tabs.
+  const result = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
+  return result.user;
 }
 
 export async function completeGoogleRedirectSignIn(): Promise<User | null> {
