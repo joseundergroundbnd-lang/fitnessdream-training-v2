@@ -4,6 +4,12 @@ export interface MobileBrowserAuthContext {
   isIos: boolean;
   isInAppBrowser: boolean;
   inAppName: string | null;
+  isStandalonePwa: boolean;
+  isSamsungBrowser: boolean;
+  isStrictPrivacyBrowser: boolean;
+  isAndroidChrome: boolean;
+  needsChromeBreakout: boolean;
+  browserWarningLabel: string | null;
 }
 
 const IN_APP_PATTERNS: Array<{ regex: RegExp; label: string }> = [
@@ -20,18 +26,41 @@ const IN_APP_PATTERNS: Array<{ regex: RegExp; label: string }> = [
   { regex: /; wv\)/i, label: 'navegador integrado' },
 ];
 
+function detectStandaloneDisplayMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const matchStandalone =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(display-mode: standalone)').matches;
+    const iosStandalone =
+      typeof navigator !== 'undefined' &&
+      Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+    return Boolean(matchStandalone || iosStandalone);
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Detects whether the user opened the app inside an embedded in-app browser (WhatsApp,
- * Instagram, Facebook, Android WebView, etc.) where Google OAuth popups and cross-domain
- * redirects are blocked or lose sessionStorage.
+ * Detects mobile environments where Firebase's cross-origin *.firebaseapp.com auth handler
+ * opens inside a storage-partitioned Custom Tab or loses sessionStorage ("missing initial state"):
+ * - In-app browsers (WhatsApp, Instagram, Facebook, TikTok, QR WebViews)
+ * - Installed PWAs running in standalone mode
+ * - Samsung Internet (Smart Anti-Tracking partitions third-party sessionStorage)
+ * - Strict privacy browsers (Brave, DuckDuckGo, Opera, Firefox)
  */
 export function detectMobileBrowserAuthContext(
-  userAgent: string = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  userAgent: string = typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  isStandaloneOverride?: boolean
 ): MobileBrowserAuthContext {
   const ua = userAgent || '';
   const isAndroid = /Android/i.test(ua);
   const isIos = /iPhone|iPad|iPod/i.test(ua);
   const isMobile = isAndroid || isIos || /Mobile/i.test(ua);
+  const isStandalonePwa =
+    typeof isStandaloneOverride === 'boolean'
+      ? isStandaloneOverride
+      : detectStandaloneDisplayMode();
 
   let inAppName: string | null = null;
   for (const entry of IN_APP_PATTERNS) {
@@ -42,22 +71,59 @@ export function detectMobileBrowserAuthContext(
   }
 
   // Generic iOS embedded WebView (WKWebView) lacks "Safari/" in its UA string
-  if (!inAppName && isIos && /AppleWebKit/i.test(ua) && !/Safari\//i.test(ua) && !/CriOS|FxiOS|EdgiOS/i.test(ua)) {
+  if (
+    !inAppName &&
+    isIos &&
+    /AppleWebKit/i.test(ua) &&
+    !/Safari\//i.test(ua) &&
+    !/CriOS|FxiOS|EdgiOS/i.test(ua)
+  ) {
     inAppName = 'navegador integrado';
+  }
+
+  const isInAppBrowser = Boolean(inAppName);
+  const isSamsungBrowser = /SamsungBrowser/i.test(ua);
+  const isStrictPrivacyBrowser = /Brave|DuckDuckGo|OPR\/|Opera|Firefox|FxiOS/i.test(ua);
+  const isAndroidChrome =
+    isAndroid &&
+    /Chrome\/\d+/i.test(ua) &&
+    !isSamsungBrowser &&
+    !isInAppBrowser &&
+    !isStrictPrivacyBrowser;
+
+  const needsChromeBreakout =
+    isAndroid &&
+    (isInAppBrowser || isStandalonePwa || isSamsungBrowser || isStrictPrivacyBrowser);
+
+  let browserWarningLabel: string | null = null;
+  if (inAppName) {
+    browserWarningLabel = inAppName;
+  } else if (isStandalonePwa) {
+    browserWarningLabel = 'la app instalada (modo pantalla completa)';
+  } else if (isSamsungBrowser) {
+    browserWarningLabel = 'Samsung Internet';
+  } else if (isStrictPrivacyBrowser) {
+    browserWarningLabel = 'un navegador con bloqueo estricto de cookies';
   }
 
   return {
     isMobile,
     isAndroid,
     isIos,
-    isInAppBrowser: Boolean(inAppName),
+    isInAppBrowser,
     inAppName,
+    isStandalonePwa,
+    isSamsungBrowser,
+    isStrictPrivacyBrowser,
+    isAndroidChrome,
+    needsChromeBreakout,
+    browserWarningLabel,
   };
 }
 
 /**
- * Builds an Android Chrome Intent URL that breaks out of WhatsApp / QR scanner / Custom Tabs
- * and opens the exact current HTTPS page in real Google Chrome.
+ * Builds an Android Chrome Intent URL that breaks out of WhatsApp / QR scanner / Samsung Internet /
+ * installed PWA Custom Tabs and opens the exact current HTTPS page in real Google Chrome.
  */
 export function buildAndroidChromeIntentUrl(currentUrl: string): string | null {
   try {
@@ -114,7 +180,7 @@ export function formatFriendlyGoogleAuthError(
       return {
         tone: 'error',
         message:
-          'Este navegador del móvil bloqueó la ventana de acceso de Google (suele ocurrir al abrir el enlace desde WhatsApp, correo o la cámara QR). Pulsa «Abrir en Chrome» abajo o toca los 3 puntos (⋮) arriba a la derecha → «Abrir en Chrome».',
+          'Este navegador del móvil bloqueó la ventana de acceso de Google (suele ocurrir en Samsung Internet, WhatsApp, modo app instalada o con VPN/bloqueador). Pulsa «Abrir en Google Chrome» abajo o toca los 3 puntos (⋮) → «Abrir en Chrome».',
         needsExternalBrowserHelp: true,
       };
     }
@@ -136,7 +202,7 @@ export function formatFriendlyGoogleAuthError(
 
   return {
     tone: 'error',
-    message: `No se pudo iniciar sesión con Google (${code || 'error de red'}). Abre la app directamente en Chrome o Safari (no dentro de WhatsApp) e inténtalo de nuevo.`,
+    message: `No se pudo iniciar sesión con Google (${code || 'error de red'}). Abre la app directamente en Google Chrome o Safari (sin VPN ni pestaña privada) e inténtalo de nuevo.`,
     needsExternalBrowserHelp: ctx.isMobile,
   };
 }

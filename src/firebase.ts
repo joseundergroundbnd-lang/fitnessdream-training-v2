@@ -3,7 +3,7 @@ import {
   GoogleAuthProvider,
   browserPopupRedirectResolver,
   getAuth,
-  getRedirectResult,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type User,
@@ -19,10 +19,26 @@ import {
 
 export { BOOTSTRAPPED_ADMIN_EMAILS, BOOTSTRAPPED_OWNER_EMAIL, OFFICIAL_GYM_EMAIL };
 
-const app = initializeApp(firebaseConfig);
+const useSameOriginAuthProxy =
+  typeof window !== 'undefined' &&
+  import.meta.env.VITE_SAME_ORIGIN_AUTH === 'true' &&
+  window.location.protocol === 'https:';
+
+const resolvedFirebaseConfig = useSameOriginAuthProxy
+  ? {
+      ...firebaseConfig,
+      authDomain: window.location.host,
+    }
+  : firebaseConfig;
+
+const app = initializeApp(resolvedFirebaseConfig);
 const configuredDatabaseId = (
   firebaseConfig as { firestoreDatabaseId?: string }
 ).firestoreDatabaseId;
+const configuredOAuthClientId = (
+  firebaseConfig as { oAuthClientId?: string }
+).oAuthClientId;
+
 export const db = initializeFirestore(
   app,
   { experimentalAutoDetectLongPolling: true },
@@ -88,6 +104,111 @@ export function isOwnerEmail(email: string | null | undefined): boolean {
   return isBootstrappedAdminEmail(email);
 }
 
+interface GoogleIdentityCredentialResponse {
+  credential?: string;
+}
+
+interface GoogleAccountsIdApi {
+  initialize: (config: {
+    client_id: string;
+    callback: (response: GoogleIdentityCredentialResponse) => void;
+    auto_select?: boolean;
+    cancel_on_tap_outside?: boolean;
+    use_fedcm_for_prompt?: boolean;
+    login_hint?: string;
+  }) => void;
+  prompt: () => void;
+  cancel: () => void;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        id?: GoogleAccountsIdApi;
+      };
+    };
+  }
+}
+
+export async function signInWithGoogleIdToken(idToken: string): Promise<User> {
+  const credential = GoogleAuthProvider.credential(idToken);
+  const result = await signInWithCredential(auth, credential);
+  return result.user;
+}
+
+/**
+ * Progressive enhancement: launches Google Identity Services (FedCM One-Tap) using the
+ * project's OAuth client ID and exchanges the ID token via signInWithCredential().
+ * Completely bypasses *.firebaseapp.com/__/auth/handler and sessionStorage partitioning.
+ * Safe no-op if GIS is unavailable or if the current origin is not allowlisted for GIS.
+ */
+export function startGoogleFedCmOneTap(options: {
+  onUser: (user: User) => void | Promise<void>;
+  loginHintEmail?: string;
+}): () => void {
+  if (typeof window === 'undefined' || !configuredOAuthClientId) {
+    return () => {};
+  }
+
+  let cancelled = false;
+  let attempts = 0;
+  let timerId: number | null = null;
+
+  const tryInitialize = () => {
+    if (cancelled || auth.currentUser) return;
+    const gsi = window.google?.accounts?.id;
+    if (!gsi) {
+      attempts += 1;
+      if (attempts <= 6) {
+        timerId = window.setTimeout(tryInitialize, 450);
+      }
+      return;
+    }
+
+    try {
+      gsi.initialize({
+        client_id: configuredOAuthClientId,
+        auto_select: false,
+        cancel_on_tap_outside: false,
+        use_fedcm_for_prompt: true,
+        ...(options.loginHintEmail
+          ? { login_hint: options.loginHintEmail.trim().toLowerCase() }
+          : {}),
+        callback: (response) => {
+          if (cancelled || !response?.credential) return;
+          void signInWithGoogleIdToken(response.credential)
+            .then((user) => {
+              if (!cancelled) {
+                return options.onUser(user);
+              }
+            })
+            .catch(() => {
+              // Silent fallback: user can still tap the manual Google / Chrome login button.
+            });
+        },
+      });
+      gsi.prompt();
+    } catch {
+      // Non-blocking: ignore GIS initialization errors on non-allowlisted origins.
+    }
+  };
+
+  tryInitialize();
+
+  return () => {
+    cancelled = true;
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+    }
+    try {
+      window.google?.accounts?.id?.cancel();
+    } catch {
+      // Ignore cleanup errors
+    }
+  };
+}
+
 export async function signInWithGoogleAccount(loginHintEmail?: string): Promise<User | null> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters(
@@ -101,15 +222,6 @@ export async function signInWithGoogleAccount(loginHintEmail?: string): Promise<
   // and WhatsApp/QR Custom Tabs.
   const result = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
   return result.user;
-}
-
-export async function completeGoogleRedirectSignIn(): Promise<User | null> {
-  try {
-    const result = await getRedirectResult(auth);
-    return result?.user ?? null;
-  } catch {
-    return null;
-  }
 }
 
 export async function signOutGoogleAccount(): Promise<void> {

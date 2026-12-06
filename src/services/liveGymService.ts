@@ -50,6 +50,7 @@ import {
 } from '../utils/lockerLogic';
 import {
   evaluateTurnstileAccess,
+  isMembershipExpiredByDate,
   isValidIsoDate,
   resolveEffectiveFeeStatus,
 } from '../utils/gymLogic';
@@ -683,6 +684,15 @@ export async function upsertSignedInMemberProfile(
         feeStatus: normalizeFeeStatus(data.feeStatus),
         monthlyFee: Number(data.monthlyFee ?? 0),
         billingDay: typeof data.billingDay === 'number' ? data.billingDay : 5,
+        paidUntilDateIso: isValidIsoDate(data.paidUntilDateIso)
+          ? data.paidUntilDateIso.trim()
+          : undefined,
+        lockerNumber:
+          typeof data.lockerNumber === 'number' &&
+          data.lockerNumber >= 1 &&
+          data.lockerNumber <= TOTAL_GYM_LOCKERS
+            ? Math.floor(data.lockerNumber)
+            : undefined,
         loyaltyPoints: typeof data.loyaltyPoints === 'number' ? data.loyaltyPoints : 0,
         activityPacks: parseActivityPacksList(data.activityPacks),
         streakDays: Number(data.streakDays ?? 1),
@@ -772,6 +782,15 @@ export async function upsertSignedInMemberProfile(
       feeStatus: normalizeFeeStatus(data.feeStatus),
       monthlyFee: Number(data.monthlyFee ?? (persistedTier === 'Socio Fundador' ? 34.9 : 46.9)),
       billingDay: typeof data.billingDay === 'number' ? data.billingDay : 5,
+      paidUntilDateIso: isValidIsoDate(data.paidUntilDateIso)
+        ? data.paidUntilDateIso.trim()
+        : undefined,
+      lockerNumber:
+        typeof data.lockerNumber === 'number' &&
+        data.lockerNumber >= 1 &&
+        data.lockerNumber <= TOTAL_GYM_LOCKERS
+          ? Math.floor(data.lockerNumber)
+          : undefined,
       loyaltyPoints: typeof data.loyaltyPoints === 'number' ? data.loyaltyPoints : 0,
       streakDays: Number(data.streakDays ?? 1),
       totalCheckIns: Number(data.totalCheckIns ?? 0),
@@ -1045,10 +1064,37 @@ export async function updateLiveMemberReceptionSettings(
     }));
   }
   try {
-    await withCloudWriteTimeout(
-      updateDoc(doc(db, 'members', cleanId), payload),
-      'actualizar la membresía o puntos del socio'
-    );
+    let targetMemberId = cleanId;
+    try {
+      await withCloudWriteTimeout(
+        updateDoc(doc(db, 'members', cleanId), payload),
+        'actualizar la membresía o puntos del socio'
+      );
+    } catch (primaryErr) {
+      const errCode =
+        typeof primaryErr === 'object' && primaryErr !== null && 'code' in primaryErr
+          ? String((primaryErr as { code?: unknown }).code)
+          : '';
+      const isNotFound =
+        errCode === 'not-found' ||
+        (primaryErr instanceof Error && /no document to update|not-found/i.test(primaryErr.message));
+      if (!isNotFound) {
+        throw primaryErr;
+      }
+      // Fallback: if a pilot_* doc was just superseded by a member's Google UID claim, apply update to the claimed UID doc!
+      const claimedSnap = await getDocs(
+        query(collection(db, 'members'), where('receptionSourceId', '==', cleanId), limit(1))
+      );
+      if (claimedSnap.empty) {
+        throw primaryErr;
+      }
+      targetMemberId = claimedSnap.docs[0].id;
+      await withCloudWriteTimeout(
+        updateDoc(doc(db, 'members', targetMemberId), payload),
+        'actualizar la membresía o puntos del socio'
+      );
+    }
+
     const linkPatch: Record<string, unknown> = {};
     if (payload.tier !== undefined) linkPatch.tier = payload.tier;
     if (payload.feeStatus !== undefined) linkPatch.feeStatus = payload.feeStatus;
@@ -1060,7 +1106,7 @@ export async function updateLiveMemberReceptionSettings(
     if (payload.loyaltyPoints !== undefined) linkPatch.loyaltyPoints = payload.loyaltyPoints;
     if (payload.activityPacks !== undefined) linkPatch.activityPacks = payload.activityPacks;
     if (Object.keys(linkPatch).length > 0) {
-      void syncExistingMemberEmailLinkFromMemberId(cleanId, linkPatch);
+      await syncExistingMemberEmailLinkFromMemberId(targetMemberId, linkPatch);
     }
   } catch (error) {
     throw new Error(formatFirestoreErrorMessage(error, 'actualizar la membresía o puntos del socio'));
@@ -3791,7 +3837,8 @@ async function syncExistingMemberEmailLinkFromMemberId(
   patch: Record<string, unknown>
 ): Promise<void> {
   try {
-    const memberSnap = await getDoc(doc(db, 'members', sanitizeId(memberId)));
+    const cleanMemberId = sanitizeId(memberId);
+    const memberSnap = await getDoc(doc(db, 'members', cleanMemberId));
     if (!memberSnap.exists()) return;
     const lk = memberSnap.data().linkedEmailKey;
     if (typeof lk !== 'string' || !lk.trim()) return;
@@ -3802,6 +3849,24 @@ async function syncExistingMemberEmailLinkFromMemberId(
       ...patch,
       updatedAt: serverTimestamp(),
     });
+    // If the member already claimed this link with their Google UID while Dirección updated the pilot_* doc,
+    // propagate the exact payment / QR activation straight to members/{claimedByUid} as well!
+    const claimedByUid = linkSnap.data().claimedByUid;
+    if (
+      typeof claimedByUid === 'string' &&
+      claimedByUid.trim() &&
+      sanitizeId(claimedByUid) !== cleanMemberId
+    ) {
+      const cleanClaimedUid = sanitizeId(claimedByUid);
+      const claimedMemberRef = doc(db, 'members', cleanClaimedUid);
+      const claimedSnap = await getDoc(claimedMemberRef).catch(() => null);
+      if (claimedSnap && claimedSnap.exists()) {
+        await updateDoc(claimedMemberRef, {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
   } catch {
     // Non-blocking sync
   }
@@ -3833,53 +3898,72 @@ export async function claimReceptionMemberWithGoogle(
   const privateRef = doc(db, 'members', uid, 'private', 'contact');
   const linkRef = doc(db, 'memberEmailLinks', sanitizeId(link.emailKey));
 
+  // Always re-fetch the live link document from Firestore so any TPV payment charged
+  // while the member was on the registration screen is immediately honored (QR green + paidUntilDateIso).
+  const freshLinkSnap = await getDoc(linkRef).catch(() => null);
+  const effectiveLink: MemberEmailLink =
+    freshLinkSnap && freshLinkSnap.exists()
+      ? mapMemberEmailLinkDoc(freshLinkSnap.id, freshLinkSnap.data())
+      : link;
+
   const cleanAvatar =
     chosenAvatarUrl && chosenAvatarUrl.trim().length <= 120000
       ? chosenAvatarUrl.trim()
-      : link.avatarUrl || (user.photoURL && user.photoURL.length <= 120000 ? user.photoURL : '');
+      : effectiveLink.avatarUrl ||
+        (user.photoURL && user.photoURL.length <= 120000 ? user.photoURL : '');
 
   const existingSnap = await getDoc(memberRef).catch(() => null);
+  let resolvedFeeStatus: FeeStatus = normalizeFeeStatus(effectiveLink.feeStatus);
+  let resolvedPaidUntil: string | undefined = isValidIsoDate(effectiveLink.paidUntilDateIso)
+    ? effectiveLink.paidUntilDateIso.trim()
+    : undefined;
+  let resolvedTier: MembershipTier = normalizeMembershipTier(effectiveLink.tier);
+  let resolvedMonthlyFee = Math.max(0, Math.min(2000, roundEur(effectiveLink.monthlyFee)));
+  let resolvedBillingDay = Math.min(28, Math.max(1, Math.round(effectiveLink.billingDay ?? 5)));
+  let resolvedActivityPacks = effectiveLink.activityPacks;
+  let resolvedLockerNumber = effectiveLink.lockerNumber;
+
   if (!existingSnap || !existingSnap.exists()) {
     const createPayload: Record<string, unknown> = {
       uid,
-      memberCode: sanitizeMemberCode(link.memberCode),
-      name: clampText(link.name, 100, 'Socio'),
-      tier: normalizeMembershipTier(link.tier),
-      goal: clampText(link.goal || 'Alta en recepción', 120, 'Alta en recepción'),
-      feeStatus: normalizeFeeStatus(link.feeStatus),
-      monthlyFee: Math.max(0, Math.min(2000, roundEur(link.monthlyFee))),
-      billingDay: Math.min(28, Math.max(1, Math.round(link.billingDay ?? 5))),
-      loyaltyPoints: Math.max(0, Math.min(1000000, Math.round(link.loyaltyPoints ?? 0))),
+      memberCode: sanitizeMemberCode(effectiveLink.memberCode),
+      name: clampText(effectiveLink.name, 100, 'Socio'),
+      tier: resolvedTier,
+      goal: clampText(effectiveLink.goal || 'Alta en recepción', 120, 'Alta en recepción'),
+      feeStatus: resolvedFeeStatus,
+      monthlyFee: resolvedMonthlyFee,
+      billingDay: resolvedBillingDay,
+      loyaltyPoints: Math.max(0, Math.min(1000000, Math.round(effectiveLink.loyaltyPoints ?? 0))),
       streakDays: 1,
       totalCheckIns: 0,
       lastCheckInLabel: 'App vinculada por Gmail',
       daysSinceLastVisit: 0,
       outreachStatus: 'pendiente',
-      assignedCoach: clampText(link.assignedCoach || 'Javi Busta', 60, 'Javi Busta'),
+      assignedCoach: clampText(effectiveLink.assignedCoach || 'Javi Busta', 60, 'Javi Busta'),
       isRealMember: true,
       registeredByReception: true,
-      receptionSourceId: sanitizeId(link.memberId),
-      linkedEmailKey: sanitizeId(link.emailKey),
+      receptionSourceId: sanitizeId(effectiveLink.memberId),
+      linkedEmailKey: sanitizeId(effectiveLink.emailKey),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (typeof link.memberNumber === 'number' && link.memberNumber >= 1) {
-      createPayload.memberNumber = Math.min(999999, Math.floor(link.memberNumber));
+    if (typeof effectiveLink.memberNumber === 'number' && effectiveLink.memberNumber >= 1) {
+      createPayload.memberNumber = Math.min(999999, Math.floor(effectiveLink.memberNumber));
     }
-    if (isValidIsoDate(link.paidUntilDateIso)) {
-      createPayload.paidUntilDateIso = link.paidUntilDateIso.trim();
+    if (resolvedPaidUntil) {
+      createPayload.paidUntilDateIso = resolvedPaidUntil;
     }
     if (
-      typeof link.lockerNumber === 'number' &&
-      link.lockerNumber >= 1 &&
-      link.lockerNumber <= TOTAL_GYM_LOCKERS
+      typeof resolvedLockerNumber === 'number' &&
+      resolvedLockerNumber >= 1 &&
+      resolvedLockerNumber <= TOTAL_GYM_LOCKERS
     ) {
-      createPayload.lockerNumber = Math.floor(link.lockerNumber);
+      createPayload.lockerNumber = Math.floor(resolvedLockerNumber);
     }
-    if (link.alias?.trim()) createPayload.alias = clampText(link.alias, 40);
+    if (effectiveLink.alias?.trim()) createPayload.alias = clampText(effectiveLink.alias, 40);
     if (cleanAvatar) createPayload.avatarUrl = cleanAvatar;
-    if (Array.isArray(link.activityPacks) && link.activityPacks.length > 0) {
-      createPayload.activityPacks = link.activityPacks.slice(0, 6).map((p) => ({
+    if (Array.isArray(resolvedActivityPacks) && resolvedActivityPacks.length > 0) {
+      createPayload.activityPacks = resolvedActivityPacks.slice(0, 6).map((p) => ({
         discipline: p.discipline,
         packName: clampText(p.packName, 80, 'Bono Toro'),
         totalClasses: Math.max(1, Math.min(50, Math.round(p.totalClasses))),
@@ -3896,21 +3980,38 @@ export async function claimReceptionMemberWithGoogle(
     await withCloudWriteTimeout(
       setDoc(privateRef, {
         uid,
-        email: link.email,
-        phone: clampText(link.phone || '', 32),
+        email: effectiveLink.email,
+        phone: clampText(effectiveLink.phone || '', 32),
         updatedAt: serverTimestamp(),
       }),
       'guardar contacto vinculado',
       5000
     ).catch(() => {});
-  } else if (cleanAvatar) {
-    await withCloudWriteTimeout(
-      updateDoc(memberRef, {
-        avatarUrl: cleanAvatar,
-        updatedAt: serverTimestamp(),
-      }),
-      'guardar tu foto de perfil'
-    );
+  } else {
+    const existingData = existingSnap.data();
+    resolvedFeeStatus = normalizeFeeStatus(existingData.feeStatus ?? resolvedFeeStatus);
+    resolvedPaidUntil = isValidIsoDate(existingData.paidUntilDateIso)
+      ? existingData.paidUntilDateIso.trim()
+      : resolvedPaidUntil;
+    resolvedTier = normalizeMembershipTier(existingData.tier ?? resolvedTier);
+    resolvedMonthlyFee =
+      typeof existingData.monthlyFee === 'number' ? existingData.monthlyFee : resolvedMonthlyFee;
+    resolvedBillingDay =
+      typeof existingData.billingDay === 'number' ? existingData.billingDay : resolvedBillingDay;
+    const parsedPacks = parseActivityPacksList(existingData.activityPacks) ?? [];
+    if (parsedPacks.length > 0) resolvedActivityPacks = parsedPacks;
+    if (typeof existingData.lockerNumber === 'number' && existingData.lockerNumber >= 1) {
+      resolvedLockerNumber = Math.floor(existingData.lockerNumber);
+    }
+    if (cleanAvatar) {
+      await withCloudWriteTimeout(
+        updateDoc(memberRef, {
+          avatarUrl: cleanAvatar,
+          updatedAt: serverTimestamp(),
+        }),
+        'guardar tu foto de perfil'
+      );
+    }
   }
 
   // Mark the Gmail invite as claimed by this Google UID (allowed by Firestore rules!)
@@ -3927,38 +4028,75 @@ export async function claimReceptionMemberWithGoogle(
   return {
     id: uid,
     uid,
-    memberCode: link.memberCode,
-    memberNumber: link.memberNumber,
-    name: link.name,
-    alias: link.alias,
+    memberCode: effectiveLink.memberCode,
+    memberNumber: effectiveLink.memberNumber,
+    name: effectiveLink.name,
+    alias: effectiveLink.alias,
     avatarUrl: cleanAvatar || undefined,
-    tier: link.tier,
-    goal: link.goal,
-    feeStatus: link.feeStatus,
-    monthlyFee: link.monthlyFee,
-    billingDay: link.billingDay ?? 5,
-    paidUntilDateIso: link.paidUntilDateIso,
-    lockerNumber: link.lockerNumber,
-    loyaltyPoints: link.loyaltyPoints ?? 0,
-    activityPacks: link.activityPacks,
+    tier: resolvedTier,
+    goal: effectiveLink.goal,
+    feeStatus: resolvedFeeStatus,
+    monthlyFee: resolvedMonthlyFee,
+    billingDay: resolvedBillingDay,
+    paidUntilDateIso: resolvedPaidUntil,
+    lockerNumber: resolvedLockerNumber,
+    loyaltyPoints: effectiveLink.loyaltyPoints ?? 0,
+    activityPacks: resolvedActivityPacks,
     streakDays: 1,
     totalCheckIns: 0,
     lastCheckInLabel: 'App vinculada por Gmail',
     daysSinceLastVisit: 0,
     outreachStatus: 'pendiente',
-    assignedCoach: link.assignedCoach,
+    assignedCoach: effectiveLink.assignedCoach,
     isRealMember: true,
     registeredByReception: true,
-    receptionSourceId: link.memberId,
-    linkedEmailKey: link.emailKey,
-    email: link.email,
-    phone: link.phone,
+    receptionSourceId: effectiveLink.memberId,
+    linkedEmailKey: effectiveLink.emailKey,
+    email: effectiveLink.email,
+    phone: effectiveLink.phone,
   };
 }
 
 /**
+ * Re-links any accounting transactions recorded under a temporary `pilot_*` ID to the member's
+ * real claimed Google UID so the member's own iPhone/Android app sees their receipts & green QR.
+ */
+export async function migratePilotAccountingTransactionsToClaimedUid(
+  pilotMemberId: string,
+  claimedUid: string
+): Promise<number> {
+  const cleanPilotId = sanitizeId(pilotMemberId);
+  const cleanClaimedUid = sanitizeId(claimedUid);
+  if (!cleanPilotId || !cleanClaimedUid || cleanPilotId === cleanClaimedUid) return 0;
+  try {
+    const txSnap = await getDocs(
+      query(
+        collection(db, 'accountingTransactions'),
+        where('memberId', '==', cleanPilotId),
+        limit(50)
+      )
+    );
+    let migrated = 0;
+    for (const txDoc of txSnap.docs) {
+      await updateDoc(txDoc.ref, {
+        memberId: cleanClaimedUid,
+        updatedAt: serverTimestamp(),
+      })
+        .then(() => {
+          migrated += 1;
+        })
+        .catch(() => {});
+    }
+    return migrated;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Called automatically when an admin (Dirección) sees a claimed reception member (`receptionSourceId`),
- * deleting the temporary `pilot_*` placeholder doc so there are zero duplicates in Firestore.
+ * preserving any paid status / paidUntilDateIso / lockers / receipts from the temporary `pilot_*` doc
+ * onto `members/{claimedUid}` BEFORE deleting the placeholder doc so zero payments are ever lost.
  */
 export async function reconcileClaimedReceptionMember(
   pilotMemberId: string,
@@ -3968,9 +4106,77 @@ export async function reconcileClaimedReceptionMember(
   const cleanClaimedUid = sanitizeId(claimedUid);
   if (!cleanPilotId || cleanPilotId === cleanClaimedUid) return;
   try {
+    // Always migrate any TPV receipts recorded under pilot_* to the real Google UID
+    await migratePilotAccountingTransactionsToClaimedUid(cleanPilotId, cleanClaimedUid);
+
     const pilotRef = doc(db, 'members', cleanPilotId);
     const pilotSnap = await getDoc(pilotRef);
     if (!pilotSnap.exists()) return;
+
+    // Copy any paid membership state / paidUntilDateIso / locker / packs from pilot_* onto claimedUid
+    // in case Dirección charged pilot_* right while the member was claiming their profile on their phone.
+    const claimedRef = doc(db, 'members', cleanClaimedUid);
+    const claimedSnap = await getDoc(claimedRef).catch(() => null);
+    if (claimedSnap && claimedSnap.exists()) {
+      const pData = pilotSnap.data();
+      const cData = claimedSnap.data();
+      const mergePatch: Record<string, unknown> = {};
+
+      const pilotPaidUntil = isValidIsoDate(pData.paidUntilDateIso)
+        ? pData.paidUntilDateIso.trim()
+        : undefined;
+      const claimedPaidUntil = isValidIsoDate(cData.paidUntilDateIso)
+        ? cData.paidUntilDateIso.trim()
+        : undefined;
+
+      if (pData.feeStatus === 'al-dia' && cData.feeStatus !== 'al-dia') {
+        mergePatch.feeStatus = 'al-dia';
+      }
+      if (pilotPaidUntil && (!claimedPaidUntil || pilotPaidUntil > claimedPaidUntil)) {
+        mergePatch.paidUntilDateIso = pilotPaidUntil;
+        if (!isMembershipExpiredByDate(pilotPaidUntil)) {
+          mergePatch.feeStatus = 'al-dia';
+        }
+      }
+      if (
+        typeof pData.monthlyFee === 'number' &&
+        pData.monthlyFee > 0 &&
+        (!cData.monthlyFee || Number(cData.monthlyFee) === 0)
+      ) {
+        mergePatch.monthlyFee = pData.monthlyFee;
+        if (typeof pData.tier === 'string') {
+          mergePatch.tier = normalizeMembershipTier(pData.tier);
+        }
+      }
+      if (
+        typeof pData.lockerNumber === 'number' &&
+        pData.lockerNumber >= 1 &&
+        pData.lockerNumber <= TOTAL_GYM_LOCKERS &&
+        !cData.lockerNumber
+      ) {
+        mergePatch.lockerNumber = Math.floor(pData.lockerNumber);
+      }
+      const pilotPacks = parseActivityPacksList(pData.activityPacks) ?? [];
+      const claimedPacks = parseActivityPacksList(cData.activityPacks) ?? [];
+      if (pilotPacks.length > 0 && claimedPacks.length === 0) {
+        mergePatch.activityPacks = pilotPacks.slice(0, 6).map((p) => ({
+          discipline: p.discipline,
+          packName: clampText(p.packName, 80, 'Bono Toro'),
+          totalClasses: Math.max(1, Math.min(50, Math.round(p.totalClasses))),
+          usedClasses: Math.max(0, Math.min(50, Math.round(p.usedClasses))),
+          avatarUrl: clampText(p.avatarUrl, 160, TORO_MANCUERNAS_AVATAR_URL),
+        }));
+      }
+
+      if (Object.keys(mergePatch).length > 0) {
+        await updateDoc(claimedRef, {
+          ...mergePatch,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        await syncExistingMemberEmailLinkFromMemberId(cleanClaimedUid, mergePatch);
+      }
+    }
+
     // Migrate any rented gym lockers from the temporary pilot memberId to the claimed Google UID
     try {
       const lockersSnap = await getDocs(

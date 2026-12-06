@@ -1016,17 +1016,106 @@ function stripAliasFromDisplayName(raw?: string | null): string {
   return (raw ?? '').replace(/\s*\(@[^)]+\)\s*$/g, '').trim();
 }
 
+export function findCanonicalMemberForId<
+  T extends { id: string; uid?: string | null; receptionSourceId?: string | null }
+>(rawMemberId: string | null | undefined, members: T[]): T | null {
+  const clean = rawMemberId?.trim();
+  if (!clean) return null;
+  return (
+    members.find((m) => m.id === clean) ??
+    members.find((m) => m.uid === clean) ??
+    members.find((m) => m.receptionSourceId === clean) ??
+    null
+  );
+}
+
+export function resolvePaidUntilDateForSale(params: {
+  explicitPaidUntilIso?: string | null;
+  derivedFromTxIso?: string | null;
+  existingPaidUntilIso?: string | null;
+  categoryOrTier?: string | null;
+  shouldActivateQr: boolean;
+  todayIso?: string;
+}): string | undefined {
+  const todayIso = isValidIsoDate(params.todayIso)
+    ? params.todayIso.trim()
+    : getTodayLocalDateIso();
+
+  const normalizeCat = (raw?: string | null): string => {
+    const c = (raw || '').trim().toLowerCase();
+    if (c === 'trimestral') return 'trimestral';
+    if (c === 'pase-semana' || c === 'pase 1 semana') return 'pase-semana';
+    if (c === 'pase-dia' || c === 'pase 1 día' || c === 'pase 1 dia') return 'pase-dia';
+    return 'mensualidad';
+  };
+
+  const explicitIso = isValidIsoDate(params.explicitPaidUntilIso)
+    ? params.explicitPaidUntilIso.trim()
+    : undefined;
+  const derivedIso = isValidIsoDate(params.derivedFromTxIso)
+    ? params.derivedFromTxIso.trim()
+    : undefined;
+  const existingIso = isValidIsoDate(params.existingPaidUntilIso)
+    ? params.existingPaidUntilIso.trim()
+    : undefined;
+
+  let resolved: string | undefined;
+
+  // Honor explicit future date picked in TPV; otherwise fall back to transaction-derived period date
+  if (explicitIso && !isMembershipExpiredByDate(explicitIso, todayIso)) {
+    resolved = explicitIso;
+    if (derivedIso && derivedIso > resolved) {
+      // Only extend when an advance billing period exceeds the default picker date
+      resolved = derivedIso;
+    }
+  } else if (derivedIso && !isMembershipExpiredByDate(derivedIso, todayIso)) {
+    resolved = derivedIso;
+  } else if (explicitIso) {
+    resolved = explicitIso;
+  } else if (derivedIso) {
+    resolved = derivedIso;
+  }
+
+  // Never shorten an existing future paid window when renewing or charging
+  if (
+    params.shouldActivateQr &&
+    existingIso &&
+    !isMembershipExpiredByDate(existingIso, todayIso) &&
+    (!resolved || existingIso > resolved)
+  ) {
+    resolved = existingIso;
+  }
+
+  // Guarantee that charging a membership/pass ALWAYS yields a future date (> today)
+  // so the QR turns GREEN immediately and locks automatically when that date arrives.
+  if (
+    params.shouldActivateQr &&
+    (!resolved || isMembershipExpiredByDate(resolved, todayIso))
+  ) {
+    resolved = computeDefaultPaidUntilDateIso(normalizeCat(params.categoryOrTier), {
+      fromDateIso: todayIso,
+      existingPaidUntilDateIso:
+        existingIso && !isMembershipExpiredByDate(existingIso, todayIso)
+          ? existingIso
+          : undefined,
+    });
+  }
+
+  return resolved;
+}
+
 export function filterTransactionsForMember(
   transactions: AccountingTransaction[],
   target: {
     memberId?: string | null;
     uid?: string | null;
+    receptionSourceId?: string | null;
     memberCode?: string | null;
     memberName?: string | null;
   }
 ): AccountingTransaction[] {
   const idCandidates = new Set<string>();
-  for (const id of [target.memberId, target.uid]) {
+  for (const id of [target.memberId, target.uid, target.receptionSourceId]) {
     const clean = id?.trim();
     if (clean && clean !== 'current-user') {
       idCandidates.add(clean);
@@ -1720,6 +1809,7 @@ export function reconcileMemberPaymentQrState(
   member: {
     id?: string | null;
     uid?: string | null;
+    receptionSourceId?: string | null;
     memberCode?: string | null;
     name?: string | null;
     billingDay?: number | null;
@@ -1733,6 +1823,7 @@ export function reconcileMemberPaymentQrState(
   const memberAccessTxs = filterTransactionsForMember(transactions, {
     memberId: member.id,
     uid: member.uid,
+    receptionSourceId: member.receptionSourceId,
     memberCode: member.memberCode,
     memberName: member.name,
   }).filter((tx) => isAccessGrantingTransaction(tx));

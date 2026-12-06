@@ -24,11 +24,13 @@ import {
   extractPaidUntilDateIsoFromTransaction,
   filterInvoicesForMember,
   filterTransactionsForMember,
+  findCanonicalMemberForId,
   getBillingPeriodOptions,
   matchesMemberSearchQuery,
   mergeOrAddGymAccessToroPack,
   mergeOrAddToroClassPacks,
   reconcileMemberPaymentQrState,
+  resolvePaidUntilDateForSale,
   splitGroupQuoteAmongMembers,
 } from './accountingLogic';
 import type { AccountingTransaction, DailyCashClosure, MemberInvoice } from '../types/gym';
@@ -804,3 +806,156 @@ test('reconcileMemberPaymentQrState turns QR green for advance payments (e.g. Jo
   );
   assert.equal(joseExpired.feeStatus, 'pendiente');
 });
+
+test('findCanonicalMemberForId resolves superseded pilot_* reception IDs to the claimed Google UID', () => {
+  const members = [
+    { id: 'google_uid_iphone_1', uid: 'google_uid_iphone_1', receptionSourceId: 'pilot_abc123' },
+    { id: 'google_uid_other', uid: 'google_uid_other', receptionSourceId: 'pilot_xyz999' },
+  ];
+
+  // Charging via stale pilot_* ID transparently resolves to the claimed iPhone Google UID
+  const matchedViaReception = findCanonicalMemberForId('pilot_abc123', members);
+  assert.equal(matchedViaReception?.id, 'google_uid_iphone_1');
+
+  // Direct UID still resolves cleanly
+  const matchedDirect = findCanonicalMemberForId('google_uid_other', members);
+  assert.equal(matchedDirect?.id, 'google_uid_other');
+
+  // Unknown ID returns null
+  assert.equal(findCanonicalMemberForId('pilot_missing', members), null);
+});
+
+test('resolvePaidUntilDateForSale guarantees a strictly future expiration date on membership charge and honors Trimestral / explicit TPV dates', () => {
+  const today = '2026-12-06';
+
+  // Standard monthly charge immediately produces a future date (> today)
+  const monthly = resolvePaidUntilDateForSale({
+    categoryOrTier: 'mensualidad',
+    shouldActivateQr: true,
+    todayIso: today,
+  });
+  assert.ok(monthly && monthly > today);
+  assert.equal(monthly, '2027-01-06');
+
+  // Capitalized tier 'Trimestral' still computes +3 months cleanly
+  const quarterly = resolvePaidUntilDateForSale({
+    categoryOrTier: 'Trimestral',
+    shouldActivateQr: true,
+    todayIso: today,
+  });
+  assert.equal(quarterly, '2027-03-06');
+
+  // Week pass and day pass produce strictly future coverage dates
+  assert.equal(
+    resolvePaidUntilDateForSale({
+      categoryOrTier: 'pase-semana',
+      shouldActivateQr: true,
+      todayIso: today,
+    }),
+    '2026-12-13'
+  );
+  assert.equal(
+    resolvePaidUntilDateForSale({
+      categoryOrTier: 'pase-dia',
+      shouldActivateQr: true,
+      todayIso: today,
+    }),
+    '2026-12-07'
+  );
+
+  // Even if someone accidentally passes today or a past date in the TPV date picker, a membership charge still grants future QR validity
+  const guardedPastExplicit = resolvePaidUntilDateForSale({
+    explicitPaidUntilIso: '2026-12-06',
+    categoryOrTier: 'mensualidad',
+    shouldActivateQr: true,
+    todayIso: today,
+  });
+  assert.ok(guardedPastExplicit && guardedPastExplicit > today);
+
+  // Explicit future date (e.g. paid ahead through March) is preserved and never shortened
+  const explicitFuture = resolvePaidUntilDateForSale({
+    explicitPaidUntilIso: '2027-03-15',
+    derivedFromTxIso: '2027-01-06',
+    existingPaidUntilIso: '2027-01-06',
+    categoryOrTier: 'mensualidad',
+    shouldActivateQr: true,
+    todayIso: today,
+  });
+  assert.equal(explicitFuture, '2027-03-15');
+});
+
+test('reconcileMemberPaymentQrState immediately activates green QR for newly claimed iPhone member whose receipt was recorded on pilot_* receptionSourceId and auto-locks red on expiration', () => {
+  const txs: AccountingTransaction[] = [
+    {
+      id: 'tx_iphone_member',
+      receiptNumber: 'FD-261206-001',
+      dateIso: '2026-12-06',
+      timeLabel: '10:15',
+      memberId: 'pilot_new_iphone_001',
+      memberCode: 'FD-0055',
+      memberName: 'Carlos Nuevo',
+      concept: 'Cuota Mensual · Diciembre 2026',
+      category: 'mensualidad',
+      paymentMethod: 'tarjeta',
+      baseAmountEur: 44,
+      discountPct: 0,
+      finalAmountEur: 44,
+      status: 'cobrada',
+      source: 'tpv',
+      recordedByName: 'Dirección',
+      notes: 'Fin mes pagado / próximo pago: 06/01/2027 · [Periodo:2026-12]',
+      createdAtMs: 1000,
+    },
+  ];
+
+  // Member registered on iPhone with Google UID and different display name/alias, linked via receptionSourceId
+  const activeToday = reconcileMemberPaymentQrState(
+    {
+      id: 'google_uid_carlos_iphone',
+      receptionSourceId: 'pilot_new_iphone_001',
+      memberCode: 'FD-0055',
+      name: 'Carlos G. (iPhone)',
+      billingDay: 6,
+      feeStatus: 'pendiente',
+      paidUntilDateIso: undefined,
+    },
+    txs,
+    '2026-12-06'
+  );
+  assert.equal(activeToday.feeStatus, 'al-dia');
+  assert.equal(activeToday.paidUntilDateIso, '2027-01-06');
+  assert.equal(activeToday.hasActivePaymentRecord, true);
+
+  // Day before expiration: still GREEN
+  const dayBeforeExpiry = reconcileMemberPaymentQrState(
+    {
+      id: 'google_uid_carlos_iphone',
+      receptionSourceId: 'pilot_new_iphone_001',
+      memberCode: 'FD-0055',
+      name: 'Carlos G. (iPhone)',
+      billingDay: 6,
+      feeStatus: 'al-dia',
+      paidUntilDateIso: '2027-01-06',
+    },
+    txs,
+    '2027-01-05'
+  );
+  assert.equal(dayBeforeExpiry.feeStatus, 'al-dia');
+
+  // On expiration date (no renewal paid): automatically locks RED ('pendiente')
+  const onExpiryDate = reconcileMemberPaymentQrState(
+    {
+      id: 'google_uid_carlos_iphone',
+      receptionSourceId: 'pilot_new_iphone_001',
+      memberCode: 'FD-0055',
+      name: 'Carlos G. (iPhone)',
+      billingDay: 6,
+      feeStatus: 'al-dia',
+      paidUntilDateIso: '2027-01-06',
+    },
+    txs,
+    '2027-01-06'
+  );
+  assert.equal(onExpiryDate.feeStatus, 'pendiente');
+});
+

@@ -17,6 +17,7 @@ import {
   buildAndroidChromeIntentUrl,
   detectMobileBrowserAuthContext,
 } from '../utils/mobileBrowserAuth';
+import { startGoogleFedCmOneTap } from '../firebase';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallPrompt';
 
@@ -30,6 +31,7 @@ interface RegistrationViewProps {
   receptionEmailLink?: MemberEmailLink | null;
   checkingReceptionLink?: boolean;
   onSignInGoogle?: () => Promise<void>;
+  onGoogleFedCmUser?: (user: User) => Promise<void>;
   onSignOutGoogle?: () => Promise<void>;
   onCompleteRegistration: (data: {
     name: string;
@@ -59,6 +61,7 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
   receptionEmailLink = null,
   checkingReceptionLink = false,
   onSignInGoogle,
+  onGoogleFedCmUser,
   onSignOutGoogle,
   onCompleteRegistration,
   onQuickDemoEnter,
@@ -96,6 +99,26 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
       setCopiedAppLink(false);
     }
   };
+
+  // Native Google Identity Services (FedCM One-Tap): signs in directly via ID token without
+  // touching *.firebaseapp.com/__/auth/handler or sessionStorage (works inside Android PWAs too).
+  const onGoogleFedCmUserRef = useRef(onGoogleFedCmUser);
+  onGoogleFedCmUserRef.current = onGoogleFedCmUser;
+  useEffect(() => {
+    if (authUser || !onGoogleFedCmUserRef.current) return;
+    return startGoogleFedCmOneTap({
+      onUser: (user) => onGoogleFedCmUserRef.current?.(user),
+    });
+  }, [authUser]);
+
+  const showAndroidPrimaryChromeBreakout = Boolean(
+    !authUser && mobileBrowserCtx.needsChromeBreakout && androidChromeIntentUrl
+  );
+  const showIosExternalBrowserHelp = Boolean(
+    !authUser &&
+      mobileBrowserCtx.isIos &&
+      (mobileBrowserCtx.isInAppBrowser || mobileBrowserCtx.isStandalonePwa || authNeedsBrowserHelp)
+  );
 
   // Auto-populate EVERY field from Dirección's Gmail pre-registration!
   useEffect(() => {
@@ -445,6 +468,14 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                       Cambiar cuenta Google
                     </button>
                   )
+                ) : showAndroidPrimaryChromeBreakout && androidChromeIntentUrl ? (
+                  <a
+                    href={androidChromeIntentUrl}
+                    className="min-h-[40px] px-3.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black whitespace-nowrap inline-flex items-center justify-center gap-1.5 shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Abrir en Google Chrome
+                  </a>
                 ) : (
                   <button
                     type="button"
@@ -460,54 +491,88 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
               </div>
             )}
 
-            {/* Mobile in-app browser / popup-blocked recovery helper (WhatsApp, QR scanner, Custom Tabs) */}
-            {!authUser && (mobileBrowserCtx.isInAppBrowser || authNeedsBrowserHelp) && (
-              <div
-                role="status"
-                className="rounded-xl bg-amber-950/40 border border-amber-400/55 p-3.5 space-y-2.5"
-              >
-                <p className="text-xs font-bold text-amber-200">
-                  {mobileBrowserCtx.inAppName
-                    ? `Has abierto la app desde ${mobileBrowserCtx.inAppName}`
-                    : '¿No se abre la ventana de Google en tu móvil?'}
-                </p>
-                <p className="text-[11px] text-amber-100/90 leading-relaxed">
-                  {mobileBrowserCtx.isAndroid
-                    ? 'Algunos navegadores integrados (WhatsApp, cámara QR o correo) bloquean el acceso de Google. Pulsa «Abrir en Chrome» o toca los 3 puntos (⋮) arriba a la derecha → «Abrir en Chrome».'
-                    : mobileBrowserCtx.isIos
-                      ? 'Para iniciar sesión con Google sin bloqueos en iPhone, abre este enlace directamente en Safari (pulsa compartir/brújula → «Abrir en Safari» o copia el enlace).'
-                      : 'Permite las ventanas emergentes (pop-ups) para esta web o ábrela directamente en Google Chrome / Safari.'}
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  {androidChromeIntentUrl && (
-                    <a
-                      href={androidChromeIntentUrl}
-                      className="min-h-[38px] px-3.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      Abrir en Chrome
-                    </a>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyAppLink()}
-                    className="min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            {/* Mobile browser / PWA / Samsung Internet / WhatsApp Chrome Custom Tab recovery helper */}
+            {!authUser &&
+              (showAndroidPrimaryChromeBreakout ||
+                showIosExternalBrowserHelp ||
+                authNeedsBrowserHelp ||
+                (mobileBrowserCtx.isAndroid && Boolean(androidChromeIntentUrl))) && (
+                <div
+                  role="status"
+                  className={`rounded-xl border p-3.5 space-y-2.5 ${
+                    showAndroidPrimaryChromeBreakout || showIosExternalBrowserHelp || authNeedsBrowserHelp
+                      ? 'bg-amber-950/40 border-amber-400/55'
+                      : 'bg-[#06080D] border-white/12'
+                  }`}
+                >
+                  <p
+                    className={`text-xs font-bold ${
+                      showAndroidPrimaryChromeBreakout || showIosExternalBrowserHelp || authNeedsBrowserHelp
+                        ? 'text-amber-200'
+                        : 'text-slate-200'
+                    }`}
                   >
-                    {copiedAppLink ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        ¡Enlace copiado!
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Copiar enlace
-                      </>
+                    {mobileBrowserCtx.browserWarningLabel
+                      ? `Abierto desde ${mobileBrowserCtx.browserWarningLabel}: entra desde Google Chrome`
+                      : showIosExternalBrowserHelp
+                        ? 'En iPhone: abre el enlace en Safari para entrar con Google'
+                        : '¿Te sale el error «firebaseapp.com» o estás abriendo desde WhatsApp / VPN?'}
+                  </p>
+                  <p
+                    className={`text-[11px] leading-relaxed ${
+                      showAndroidPrimaryChromeBreakout || showIosExternalBrowserHelp || authNeedsBrowserHelp
+                        ? 'text-amber-100/90'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {mobileBrowserCtx.isAndroid
+                      ? 'En Android, abrir Google desde Samsung Internet, WhatsApp, un QR o el icono instalado antes del primer acceso abre una ventana restringida que falla por cookies. Pulsa «Abrir en Google Chrome» (y pausa temporalmente VPN/bloqueador si está activo); una vez dentro, tu sesión quedará guardada.'
+                      : mobileBrowserCtx.isIos
+                        ? 'Para iniciar sesión con Google sin bloqueos en iPhone, abre este enlace directamente en Safari (pulsa compartir/brújula → «Abrir en Safari» o copia el enlace).'
+                        : 'Permite las ventanas emergentes (pop-ups) para esta web o ábrela directamente en Google Chrome / Safari.'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {androidChromeIntentUrl && (
+                      <a
+                        href={androidChromeIntentUrl}
+                        className="min-h-[38px] px-3.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black inline-flex items-center gap-1.5"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Abrir en Google Chrome
+                      </a>
                     )}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyAppLink()}
+                      className="min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedAppLink ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ¡Enlace copiado!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copiar enlace
+                        </>
+                      )}
+                    </button>
+                    {showAndroidPrimaryChromeBreakout && onSignInGoogle && (
+                      <button
+                        type="button"
+                        disabled={isSigningIn}
+                        onClick={() => {
+                          void onSignInGoogle();
+                        }}
+                        className="min-h-[38px] px-3 rounded-lg bg-white/6 hover:bg-white/14 disabled:opacity-60 text-slate-200 text-xs font-medium cursor-pointer"
+                      >
+                        {isSigningIn ? 'Abriendo...' : 'Probar acceso Google aquí'}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
             {isLockedByReception && receptionEmailLink && (
               <div

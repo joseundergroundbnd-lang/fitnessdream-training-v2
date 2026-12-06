@@ -358,7 +358,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   // Pre-select newly registered member handed off from "Recepción y Altas"
   useEffect(() => {
     if (!initialSelectedMemberId) return;
-    const match = directoryMembers.find((m) => m.id === initialSelectedMemberId);
+    const match = directoryMembers.find(
+      (m) => m.id === initialSelectedMemberId || m.receptionSourceId === initialSelectedMemberId
+    );
     if (match) {
       setSelectedMemberId(match.id);
       setPosBillingDay(match.billingDay ?? 5);
@@ -563,9 +565,20 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   }, [directoryMembers, memberSearchQuery]);
 
   const selectedMember = useMemo(
-    () => directoryMembers.find((m) => m.id === selectedMemberId) ?? null,
+    () =>
+      directoryMembers.find(
+        (m) => m.id === selectedMemberId || m.receptionSourceId === selectedMemberId
+      ) ?? null,
     [directoryMembers, selectedMemberId]
   );
+
+  // If the selected pilot_* alta just linked their Google account on their phone,
+  // smoothly upgrade selectedMemberId to their canonical Google UID without losing selection.
+  useEffect(() => {
+    if (selectedMember && selectedMemberId && selectedMember.id !== selectedMemberId) {
+      setSelectedMemberId(selectedMember.id);
+    }
+  }, [selectedMember, selectedMemberId]);
 
   const [lightboxMember, setLightboxMember] = useState<{
     name: string;
@@ -682,7 +695,10 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     return (
       directoryMembers.find(
         (m) =>
-          (tx.memberId && (m.id === tx.memberId || m.uid === tx.memberId)) ||
+          (tx.memberId &&
+            (m.id === tx.memberId ||
+              m.uid === tx.memberId ||
+              m.receptionSourceId === tx.memberId)) ||
           (tx.memberCode && m.memberCode === tx.memberCode) ||
           (cleanName && m.name.trim().toLowerCase() === cleanName)
       ) ?? null
@@ -793,7 +809,10 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         if (t.status !== 'cobrada' || t.category !== posCategory) return false;
         const matchesMember =
           (t.memberId &&
-            (t.memberId === selectedMember.id || t.memberId === selectedMember.uid)) ||
+            (t.memberId === selectedMember.id ||
+              t.memberId === selectedMember.uid ||
+              (selectedMember.receptionSourceId &&
+                t.memberId === selectedMember.receptionSourceId))) ||
           Boolean(selectedMember.memberCode && t.memberCode === selectedMember.memberCode);
         if (!matchesMember) return false;
         if (isMembershipCategory && activeBillingPeriod) {

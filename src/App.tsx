@@ -44,7 +44,6 @@ import {
   BOOTSTRAPPED_OWNER_EMAIL,
   OFFICIAL_GYM_EMAIL,
   auth,
-  completeGoogleRedirectSignIn,
   isOwnerEmail,
   signInWithGoogleAccount,
   signOutGoogleAccount,
@@ -68,6 +67,7 @@ import {
   lookupReceptionMemberByGoogleEmail,
   markLiveClosureEmailSent,
   markLiveMemberInvoiceEmailSent,
+  migratePilotAccountingTransactionsToClaimedUid,
   publishClubAnnouncement,
   publishLiveRoutine,
   reconcileClaimedReceptionMember,
@@ -269,6 +269,7 @@ import {
   extractPaidUntilDateIsoFromTransaction,
   filterInvoicesForMember,
   filterTransactionsForMember,
+  findCanonicalMemberForId,
   formatTimeHHmm,
   getLocalDateIso,
   getTierBasePriceEur,
@@ -277,6 +278,7 @@ import {
   mergeOrAddGymAccessToroPack,
   mergeOrAddToroClassPacks,
   reconcileMemberPaymentQrState,
+  resolvePaidUntilDateForSale,
   type MemberSaleMembershipUpdate,
 } from './utils/accountingLogic';
 import { parseMobilePhotoCaptureParams } from './utils/photoUtils';
@@ -734,73 +736,8 @@ export default function App() {
     return () => window.removeEventListener('storage', handleStorageSync);
   }, []);
 
-  // Listen to Firebase Auth state & finish mobile redirect login if returning from Google
+  // Listen to Firebase Auth state (no getRedirectResult call so no hidden firebaseapp.com iframe is loaded)
   useEffect(() => {
-    void completeGoogleRedirectSignIn().then(async (redirectUser) => {
-      if (!redirectUser) return;
-      try {
-        const currentProfile = profileRef.current;
-        // If not registered yet, check Reception Gmail pre-registration BEFORE creating a generic doc
-        if (!currentProfile.isRegistered && redirectUser.email) {
-          setCheckingReceptionLink(true);
-          const foundLink = await lookupReceptionMemberByGoogleEmail(redirectUser.email).catch(
-            () => null
-          );
-          setCheckingReceptionLink(false);
-          if (foundLink) {
-            setReceptionEmailLink(foundLink);
-            setAuthNotice({
-              tone: 'success',
-              message: `¡Ficha de recepción encontrada para ${foundLink.name} (${foundLink.memberCode})! Tus datos están rellenados: solo añade tu foto de perfil y entra.`,
-            });
-            return;
-          }
-        }
-        const resolvedName = resolveGoogleSyncMemberName({
-          profileName: currentProfile.name,
-          isRegistered: currentProfile.isRegistered,
-          googleDisplayName: redirectUser.displayName,
-          googleEmail: redirectUser.email,
-        });
-        const synced = await upsertSignedInMemberProfile(redirectUser, {
-          name: resolvedName,
-          email: redirectUser.email || currentProfile.email || '',
-          phone: currentProfile.phone || '',
-          goal: currentProfile.goal || 'Hipertrofia y Fuerza',
-          tier: currentProfile.tier || 'Socio Fundador',
-          avatarUrl: currentProfile.avatarUrl || redirectUser.photoURL || undefined,
-        });
-        setState((prev) => ({
-          ...prev,
-          profile: {
-            ...prev.profile,
-            memberId: synced.id,
-            name: synced.name,
-            alias: synced.alias || prev.profile.alias,
-            email: redirectUser.email || prev.profile.email,
-            phone: synced.phone || prev.profile.phone,
-            avatarUrl: synced.avatarUrl || prev.profile.avatarUrl,
-            founderNumber: synced.memberCode,
-            memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
-            feeStatus: synced.feeStatus,
-            tier: synced.tier,
-            monthlyFee: synced.monthlyFee,
-            billingDay: synced.billingDay ?? prev.profile.billingDay,
-            registeredByReception:
-              synced.registeredByReception ?? prev.profile.registeredByReception,
-            receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
-            linkedEmailKey: synced.linkedEmailKey ?? prev.profile.linkedEmailKey,
-          },
-        }));
-      } catch (err) {
-        setAuthError(
-          err instanceof Error
-            ? err.message
-            : 'No se pudo sincronizar tu perfil de socio tras iniciar sesión con Google.'
-        );
-      }
-    });
-
     const unsub = onAuthStateChanged(auth, (user) => {
       setAuthUser(user);
       setAuthReady(true);
@@ -918,6 +855,8 @@ export default function App() {
                   tier: created.tier,
                   monthlyFee: created.monthlyFee,
                   billingDay: created.billingDay ?? prev.profile.billingDay,
+                  paidUntilDateIso: created.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
+                  lockerNumber: created.lockerNumber ?? prev.profile.lockerNumber,
                   registeredByReception:
                     created.registeredByReception ?? prev.profile.registeredByReception,
                   receptionSourceId:
@@ -1515,6 +1454,7 @@ export default function App() {
     const matchedFromAll = filterTransactionsForMember(mergedAccountingTransactions, {
       memberId: state.profile.memberId,
       uid: authUser?.uid,
+      receptionSourceId: state.profile.receptionSourceId,
       memberCode: state.profile.founderNumber,
       memberName: state.profile.name,
     });
@@ -1531,6 +1471,7 @@ export default function App() {
     state.profile.founderNumber,
     state.profile.memberId,
     state.profile.name,
+    state.profile.receptionSourceId,
   ]);
 
   // Single source of truth: QR status & paid-until date always stay synchronized with real payments
@@ -1577,6 +1518,7 @@ export default function App() {
       {
         id: state.profile.memberId || authUser?.uid,
         uid: authUser?.uid,
+        receptionSourceId: state.profile.receptionSourceId,
         memberCode: state.profile.founderNumber,
         name: state.profile.name,
         billingDay: state.profile.billingDay,
@@ -1600,8 +1542,10 @@ export default function App() {
   }, [authUser?.uid, memberPaymentHistory, state.profile]);
 
   // Guarded one-shot cloud self-healing: when Dirección is connected, repair any member doc whose
-  // stored feeStatus / paidUntilDateIso disagrees with their real payments (e.g. advance payments)
+  // stored feeStatus / paidUntilDateIso disagrees with their real payments (e.g. advance payments
+  // or payments originally recorded under a pilot_* ID before the member claimed on their phone)
   const paymentQrRepairSentRef = useRef<Set<string>>(new Set());
+  const migratedPilotTxKeysRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const effectiveAdmin = Boolean(
       authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
@@ -1609,6 +1553,26 @@ export default function App() {
     if (!effectiveAdmin || liveMembers.length === 0 || mergedAccountingTransactions.length === 0) {
       return;
     }
+
+    // 1. Migrate any orphaned pilot_* transactions to the member's real claimed Google UID
+    for (const member of liveMembers) {
+      if (
+        member.receptionSourceId &&
+        member.receptionSourceId !== member.id &&
+        mergedAccountingTransactions.some((tx) => tx.memberId === member.receptionSourceId)
+      ) {
+        const migKey = `${member.receptionSourceId}->${member.id}`;
+        if (!migratedPilotTxKeysRef.current.has(migKey)) {
+          migratedPilotTxKeysRef.current.add(migKey);
+          void migratePilotAccountingTransactionsToClaimedUid(
+            member.receptionSourceId,
+            member.id
+          );
+        }
+      }
+    }
+
+    // 2. Sync feeStatus & paidUntilDateIso whenever real payments disagree with stored member doc
     const candidates = liveMembers
       .map((m) => ({
         member: m,
@@ -1886,6 +1850,96 @@ export default function App() {
     });
   };
 
+  const finishGoogleSignedInUser = async (user: User) => {
+    setAuthError(null);
+    setAuthNeedsBrowserHelp(false);
+    setAuthUser(user);
+    const adminFlag = await checkIsLiveAdmin(user);
+    setIsLiveAdmin(adminFlag);
+    const currentProfile = profileRef.current;
+
+    // Check Gmail pre-registration from Reception BEFORE creating a generic self-profile
+    if (!adminFlag && !currentProfile.isRegistered && user.email) {
+      setCheckingReceptionLink(true);
+      const foundLink = await lookupReceptionMemberByGoogleEmail(user.email).catch(
+        () => null
+      );
+      setCheckingReceptionLink(false);
+      if (foundLink) {
+        setReceptionEmailLink(foundLink);
+        setAuthNotice({
+          tone: 'success',
+          message: `¡Ficha de recepción encontrada para ${foundLink.name} (${foundLink.memberCode})! Todos tus datos se han rellenado solos: solo añade tu foto y pulsa entrar.`,
+        });
+        return;
+      }
+    }
+
+    if (adminFlag || currentProfile.isRegistered) {
+      const resolvedName = resolveGoogleSyncMemberName({
+        profileName: currentProfile.name,
+        isRegistered: currentProfile.isRegistered,
+        googleDisplayName: user.displayName,
+        googleEmail: user.email,
+      });
+      const synced = await upsertSignedInMemberProfile(user, {
+        name: resolvedName,
+        email: user.email || currentProfile.email,
+        phone: currentProfile.phone,
+        goal: currentProfile.goal,
+        tier: currentProfile.tier,
+        avatarUrl: currentProfile.avatarUrl || user.photoURL || undefined,
+      });
+      setLiveMemberSelfReadyId(synced.id);
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          memberId: synced.id,
+          name: synced.name,
+          alias: synced.alias || prev.profile.alias,
+          email: user.email || prev.profile.email,
+          phone: synced.phone || prev.profile.phone,
+          founderNumber: synced.memberCode,
+          memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
+          feeStatus: synced.feeStatus,
+          paidUntilDateIso: synced.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
+          lockerNumber: synced.lockerNumber ?? prev.profile.lockerNumber,
+          tier: synced.tier,
+          monthlyFee: synced.monthlyFee,
+          billingDay: synced.billingDay ?? prev.profile.billingDay,
+          registeredByReception:
+            synced.registeredByReception ?? prev.profile.registeredByReception,
+          receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
+          linkedEmailKey: synced.linkedEmailKey ?? prev.profile.linkedEmailKey,
+        },
+      }));
+    }
+    if (adminFlag) {
+      setAuthNotice({
+        tone: 'success',
+        message: `Conectado con Google como ${user.email}. Acceso total de Dirección y Coaches ACTIVO en la nube (compartido entre ${OFFICIAL_GYM_EMAIL} y ${BOOTSTRAPPED_OWNER_EMAIL}).`,
+      });
+    } else {
+      setAuthNotice({
+        tone: 'info',
+        message: `Conectado con Google como ${user.email}. Completa tu ficha para sincronizar tu perfil de socio.`,
+      });
+    }
+  };
+
+  const handleGoogleFedCmUser = async (user: User) => {
+    try {
+      await finishGoogleSignedInUser(user);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo sincronizar tu perfil tras entrar con Google.'
+      );
+    }
+  };
+
   const handleSignInGoogle = async (loginHintEmail?: string) => {
     if (isSigningIn) return;
     setIsSigningIn(true);
@@ -1895,82 +1949,9 @@ export default function App() {
     try {
       const user = await signInWithGoogleAccount(loginHintEmail);
       if (!user) {
-        setAuthNotice({
-          tone: 'info',
-          message: 'Redirigiendo a Google para iniciar sesión...',
-        });
         return;
       }
-      setAuthUser(user);
-      const adminFlag = await checkIsLiveAdmin(user);
-      setIsLiveAdmin(adminFlag);
-
-      // Check Gmail pre-registration from Reception BEFORE creating a generic self-profile
-      if (!adminFlag && !state.profile.isRegistered && user.email) {
-        setCheckingReceptionLink(true);
-        const foundLink = await lookupReceptionMemberByGoogleEmail(user.email).catch(
-          () => null
-        );
-        setCheckingReceptionLink(false);
-        if (foundLink) {
-          setReceptionEmailLink(foundLink);
-          setAuthNotice({
-            tone: 'success',
-            message: `¡Ficha de recepción encontrada para ${foundLink.name} (${foundLink.memberCode})! Todos tus datos se han rellenado solos: solo añade tu foto y pulsa entrar.`,
-          });
-          return;
-        }
-      }
-
-      if (adminFlag || state.profile.isRegistered) {
-        const resolvedName = resolveGoogleSyncMemberName({
-          profileName: state.profile.name,
-          isRegistered: state.profile.isRegistered,
-          googleDisplayName: user.displayName,
-          googleEmail: user.email,
-        });
-        const synced = await upsertSignedInMemberProfile(user, {
-          name: resolvedName,
-          email: user.email || state.profile.email,
-          phone: state.profile.phone,
-          goal: state.profile.goal,
-          tier: state.profile.tier,
-          avatarUrl: state.profile.avatarUrl || user.photoURL || undefined,
-        });
-        setLiveMemberSelfReadyId(synced.id);
-        setState((prev) => ({
-          ...prev,
-          profile: {
-            ...prev.profile,
-            memberId: synced.id,
-            name: synced.name,
-            alias: synced.alias || prev.profile.alias,
-            email: user.email || prev.profile.email,
-            phone: synced.phone || prev.profile.phone,
-            founderNumber: synced.memberCode,
-            memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
-            feeStatus: synced.feeStatus,
-            tier: synced.tier,
-            monthlyFee: synced.monthlyFee,
-            billingDay: synced.billingDay ?? prev.profile.billingDay,
-            registeredByReception:
-              synced.registeredByReception ?? prev.profile.registeredByReception,
-            receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
-            linkedEmailKey: synced.linkedEmailKey ?? prev.profile.linkedEmailKey,
-          },
-        }));
-      }
-      if (adminFlag) {
-        setAuthNotice({
-          tone: 'success',
-          message: `Conectado con Google como ${user.email}. Acceso total de Dirección y Coaches ACTIVO en la nube (compartido entre ${OFFICIAL_GYM_EMAIL} y ${BOOTSTRAPPED_OWNER_EMAIL}).`,
-        });
-      } else {
-        setAuthNotice({
-          tone: 'info',
-          message: `Conectado con Google como ${user.email}. Completa tu ficha para sincronizar tu perfil de socio.`,
-        });
-      }
+      await finishGoogleSignedInUser(user);
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -2141,14 +2122,21 @@ export default function App() {
           ? getDefaultMonthlyFeeForTier(updates.tier)
           : undefined;
     if (effectiveAdmin) {
-      if (liveMembers.some((m) => m.id === memberId)) {
-        await updateLiveMemberReceptionSettings(memberId, {
+      const canonicalLive = findCanonicalMemberForId(memberId, liveMembers);
+      const resolvedCloudMemberId = canonicalLive?.id ?? memberId;
+      const isLocalOnlyDemo =
+        resolvedCloudMemberId === 'current-user' ||
+        resolvedCloudMemberId.startsWith('local_pilot_') ||
+        (!canonicalLive && localDemoMembers.some((m) => m.id === resolvedCloudMemberId));
+
+      if (!isLocalOnlyDemo) {
+        await updateLiveMemberReceptionSettings(resolvedCloudMemberId, {
           ...updates,
           monthlyFee: nextMonthlyFee,
         });
         setLiveMembers((prev) =>
           prev.map((m) =>
-            m.id === memberId
+            m.id === resolvedCloudMemberId || m.receptionSourceId === memberId
               ? {
                   ...m,
                   tier: updates.tier ?? m.tier,
@@ -2803,8 +2791,20 @@ export default function App() {
   ): Promise<{ savedToCloud: boolean; error?: string }> => {
     let savedToCloud = false;
     let cloudError: string | undefined;
+
+    // Resolve canonical member ID (if a temporary pilot_* alta was already claimed on the member's
+    // iPhone/Android with Google, route BOTH the receipt AND the QR green activation to their real UID!)
+    const rawTargetMemberId = memberUpdate?.memberId || grantGymPass?.memberId || tx.memberId;
+    const allKnownMembers = [...liveMembers, ...localDemoMembers];
+    const canonicalMember =
+      findCanonicalMemberForId(rawTargetMemberId, liveMembers) ??
+      findCanonicalMemberForId(rawTargetMemberId, allKnownMembers);
+    const targetMemberId = canonicalMember?.id ?? rawTargetMemberId;
+
     const enrichedTx: AccountingTransaction = {
       ...tx,
+      memberId: targetMemberId ?? tx.memberId,
+      memberCode: canonicalMember?.memberCode ?? tx.memberCode,
       recordedByName:
         authUser?.displayName || authUser?.email || tx.recordedByName || 'Dirección FitnessDreams',
       createdAtMs: tx.createdAtMs || Date.now(),
@@ -2846,11 +2846,8 @@ export default function App() {
       ],
     }));
 
-    const targetMemberId = memberUpdate?.memberId || grantGymPass?.memberId || enrichedTx.memberId;
     if (targetMemberId) {
-      const memberRecord = [...liveMembers, ...localDemoMembers].find(
-        (m) => m.id === targetMemberId
-      );
+      const memberRecord = canonicalMember;
       let nextPacks = memberRecord?.activityPacks ?? [];
       let packsChanged = false;
 
@@ -2878,36 +2875,25 @@ export default function App() {
       const shouldActivateQr =
         Boolean(grantGymPass) ||
         Boolean(memberUpdate?.activateFeeStatus) ||
-        enrichedTx.category === 'mensualidad' ||
-        enrichedTx.category === 'trimestral' ||
-        enrichedTx.category === 'pase-dia' ||
-        enrichedTx.category === 'pase-semana' ||
-        enrichedTx.category === 'bono-toro';
+        isAccessGrantingTransaction(enrichedTx);
 
       const effectiveBillingDay = memberUpdate?.billingDay ?? memberRecord?.billingDay ?? 5;
       const derivedFromTxIso = extractPaidUntilDateIsoFromTransaction(
         enrichedTx,
         effectiveBillingDay
       );
-      const explicitUpdateIso = memberUpdate?.paidUntilDateIso;
-      const existingMemberPaidUntil = memberRecord?.paidUntilDateIso;
-      let resolvedPaidUntilIso: string | undefined = explicitUpdateIso;
-      if (derivedFromTxIso && (!resolvedPaidUntilIso || derivedFromTxIso > resolvedPaidUntilIso)) {
-        resolvedPaidUntilIso = derivedFromTxIso;
-      }
-      if (
-        shouldActivateQr &&
-        existingMemberPaidUntil &&
-        resolvedPaidUntilIso &&
-        existingMemberPaidUntil > resolvedPaidUntilIso
-      ) {
-        resolvedPaidUntilIso = existingMemberPaidUntil;
-      }
-      if (shouldActivateQr && !resolvedPaidUntilIso) {
-        resolvedPaidUntilIso = computeDefaultPaidUntilDateIso(
-          resolvedTier ?? memberRecord?.tier ?? 'Normal'
-        );
-      }
+      const resolvedPaidUntilIso = resolvePaidUntilDateForSale({
+        explicitPaidUntilIso: memberUpdate?.paidUntilDateIso,
+        derivedFromTxIso,
+        existingPaidUntilIso: memberRecord?.paidUntilDateIso,
+        categoryOrTier:
+          enrichedTx.category !== 'otro' &&
+          enrichedTx.category !== 'taquilla' &&
+          enrichedTx.category !== 'fit-cafe-tienda'
+            ? enrichedTx.category
+            : resolvedTier ?? memberRecord?.tier ?? 'Normal',
+        shouldActivateQr,
+      });
 
       const settingsPayload: {
         tier?: MembershipTier;
@@ -2932,9 +2918,19 @@ export default function App() {
         settingsPayload.activityPacks = nextPacks;
       }
 
-      // Single atomic update (prevents stale-closure overwrites of advance paidUntilDateIso)
+      // Single atomic update (ensures QR turns GREEN immediately in Firestore & on the member's phone)
       if (Object.keys(settingsPayload).length > 0) {
-        await handleUpdateMemberReceptionSettings(targetMemberId, settingsPayload);
+        try {
+          await handleUpdateMemberReceptionSettings(targetMemberId, settingsPayload);
+        } catch (memberErr) {
+          const memberErrMsg =
+            memberErr instanceof Error
+              ? memberErr.message
+              : 'No se pudo activar el QR en la nube.';
+          console.error('[FitnessDreams] Error activando QR del socio tras cobro:', memberErr);
+          if (!cloudError) cloudError = memberErrMsg;
+          setAuthError(`Aviso activando QR del socio: ${memberErrMsg}`);
+        }
       }
     }
 
@@ -3600,6 +3596,8 @@ export default function App() {
             tier: synced.tier,
             monthlyFee: synced.monthlyFee,
             billingDay: synced.billingDay ?? prev.profile.billingDay,
+            paidUntilDateIso: synced.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
+            lockerNumber: synced.lockerNumber ?? prev.profile.lockerNumber,
             registeredByReception:
               synced.registeredByReception ?? prev.profile.registeredByReception,
             receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
@@ -3993,8 +3991,10 @@ export default function App() {
 
   const handleCheckIn = () => {
     if (
-      resolveEffectiveFeeStatus(state.profile.feeStatus, state.profile.paidUntilDateIso) ===
-      'pendiente'
+      resolveEffectiveFeeStatus(
+        reconciledMemberProfile.feeStatus,
+        reconciledMemberProfile.paidUntilDateIso
+      ) === 'pendiente'
     ) {
       return;
     }
@@ -5210,6 +5210,7 @@ export default function App() {
           receptionEmailLink={receptionEmailLink}
           checkingReceptionLink={checkingReceptionLink}
           onSignInGoogle={handleSignInGoogle}
+          onGoogleFedCmUser={handleGoogleFedCmUser}
           onSignOutGoogle={handleSignOutGoogle}
           onCompleteRegistration={handleCompleteRegistration}
           onQuickDemoEnter={handleQuickDemoEnter}

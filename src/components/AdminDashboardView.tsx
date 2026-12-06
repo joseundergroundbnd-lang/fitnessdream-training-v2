@@ -578,8 +578,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   const activeDirectoryMember = useMemo(
     () =>
-      filteredDirectoryMembers.find((m) => m.id === selectedDirectoryMemberId) ??
-      directoryMembers.find((m) => m.id === selectedDirectoryMemberId) ??
+      filteredDirectoryMembers.find(
+        (m) =>
+          m.id === selectedDirectoryMemberId ||
+          m.receptionSourceId === selectedDirectoryMemberId
+      ) ??
+      directoryMembers.find(
+        (m) =>
+          m.id === selectedDirectoryMemberId ||
+          m.receptionSourceId === selectedDirectoryMemberId
+      ) ??
       filteredDirectoryMembers[0] ??
       directoryMembers[0] ??
       null,
