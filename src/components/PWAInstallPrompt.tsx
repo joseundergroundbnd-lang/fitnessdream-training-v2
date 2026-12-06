@@ -22,6 +22,10 @@ import {
   type StandaloneAppId,
 } from '../utils/appIdentity';
 import { getAppTutorialAsset, resolveTutorialAppKey } from '../utils/appTutorials';
+import {
+  buildAndroidChromeIntentUrl,
+  detectMobileBrowserAuthContext,
+} from '../utils/mobileBrowserAuth';
 import { AppTutorialModal, type TutorialModalTab } from './AppTutorialModal';
 
 type InstallPlatformTab = 'desktop' | 'android' | 'ios';
@@ -93,6 +97,9 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
     typeof window !== 'undefined'
       ? buildStandaloneInstallUrl(resolvedAppId, window.location.origin)
       : buildStandaloneInstallUrl(resolvedAppId);
+  const mobileAuthCtx = detectMobileBrowserAuthContext();
+  const androidChromeInstallIntentUrl =
+    mobileAuthCtx.isAndroid ? buildAndroidChromeIntentUrl(directUrl) : null;
 
   const handleNativeInstallClick = async () => {
     setInstalling(true);
@@ -159,17 +166,26 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
           </button>
         </div>
 
-        {/* Warning if inside an embedded browser */}
-        {isInAppBrowser && (
-          <div className="rounded-xl bg-amber-500/12 border border-amber-500/40 p-3 text-xs text-amber-100 space-y-1.5">
+        {/* Warning if inside an embedded browser (WhatsApp, Google App, Instagram, etc.) */}
+        {(isInAppBrowser || mobileAuthCtx.isInAppBrowser) && (
+          <div className="rounded-xl bg-amber-500/12 border border-amber-500/40 p-3 text-xs text-amber-100 space-y-2">
             <p className="font-semibold text-amber-200">
-              Abre primero en Chrome / Edge (PC y Android) o Safari (Mac y iPhone)
+              Abre primero en Chrome (Android) o Safari (iPhone)
             </p>
             <p className="text-[11px] text-amber-100/85 leading-relaxed">
-              Estás dentro de un visor embebido. Pulsa el menú superior y elige{' '}
-              <strong>«Abrir en el navegador»</strong> para que aparezca el botón de instalar el
-              icono en tu escritorio o pantalla de inicio.
+              Estás dentro de{' '}
+              <strong>{mobileAuthCtx.inAppName || 'un visor integrado'}</strong>. Para instalar la
+              app y entrar con Google sin errores, ábrela directamente en el navegador principal.
             </p>
+            {androidChromeInstallIntentUrl && (
+              <a
+                href={androidChromeInstallIntentUrl}
+                className="w-full min-h-[40px] px-3.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black inline-flex items-center justify-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Abrir en Google Chrome para instalar
+              </a>
+            )}
           </div>
         )}
 
@@ -324,6 +340,15 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
                     </span>
                   </li>
                 </ol>
+                {androidChromeInstallIntentUrl && (
+                  <a
+                    href={androidChromeInstallIntentUrl}
+                    className={`w-full min-h-[42px] px-3.5 rounded-lg text-xs font-black inline-flex items-center justify-center gap-1.5 ${accentBtn}`}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Abrir esta app en Google Chrome
+                  </a>
+                )}
               </div>
             )}
           </div>

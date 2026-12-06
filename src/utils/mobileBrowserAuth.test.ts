@@ -78,6 +78,15 @@ test('detectMobileBrowserAuthContext detects WhatsApp, Samsung Internet, Android
   assert.equal(normalIosSafari.isIos, true);
   assert.equal(normalIosSafari.isInAppBrowser, false);
   assert.equal(normalIosSafari.isStandalonePwa, false);
+
+  const androidGoogleSearchApp = detectMobileBrowserAuthContext(
+    'Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+    false,
+    'android-app://com.google.android.googlequicksearchbox/'
+  );
+  assert.equal(androidGoogleSearchApp.isInAppBrowser, true);
+  assert.equal(androidGoogleSearchApp.inAppName, 'App de Google');
+  assert.equal(androidGoogleSearchApp.needsChromeBreakout, true);
 });
 
 test('buildAndroidChromeIntentUrl constructs valid Android Chrome breakout intent URL', () => {

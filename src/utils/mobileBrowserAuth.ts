@@ -22,7 +22,7 @@ const IN_APP_PATTERNS: Array<{ regex: RegExp; label: string }> = [
   { regex: /Line\//i, label: 'LINE' },
   { regex: /Snapchat/i, label: 'Snapchat' },
   { regex: /MicroMessenger/i, label: 'WeChat' },
-  { regex: /GSA\//i, label: 'App de Google' },
+  { regex: /GSA\/|GoogleApp|googlequicksearchbox/i, label: 'App de Google' },
   { regex: /; wv\)/i, label: 'navegador integrado' },
 ];
 
@@ -51,9 +51,16 @@ function detectStandaloneDisplayMode(): boolean {
  */
 export function detectMobileBrowserAuthContext(
   userAgent: string = typeof navigator !== 'undefined' ? navigator.userAgent : '',
-  isStandaloneOverride?: boolean
+  isStandaloneOverride?: boolean,
+  referrerOverride?: string
 ): MobileBrowserAuthContext {
   const ua = userAgent || '';
+  const referrer =
+    typeof referrerOverride === 'string'
+      ? referrerOverride
+      : typeof document !== 'undefined'
+        ? document.referrer || ''
+        : '';
   const isAndroid = /Android/i.test(ua);
   const isIos = /iPhone|iPad|iPod/i.test(ua);
   const isMobile = isAndroid || isIos || /Mobile/i.test(ua);
@@ -68,6 +75,11 @@ export function detectMobileBrowserAuthContext(
       inAppName = entry.label;
       break;
     }
+  }
+
+  // Android Google App / Discover opens links in a restricted Custom Tab with android-app://com.google.android.googlequicksearchbox
+  if (!inAppName && /android-app:\/\/com\.google\.android\.googlequicksearchbox/i.test(referrer)) {
+    inAppName = 'App de Google';
   }
 
   // Generic iOS embedded WebView (WKWebView) lacks "Safari/" in its UA string

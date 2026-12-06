@@ -17,7 +17,6 @@ import {
   buildAndroidChromeIntentUrl,
   detectMobileBrowserAuthContext,
 } from '../utils/mobileBrowserAuth';
-import { startGoogleFedCmOneTap } from '../firebase';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallPrompt';
 
@@ -31,7 +30,6 @@ interface RegistrationViewProps {
   receptionEmailLink?: MemberEmailLink | null;
   checkingReceptionLink?: boolean;
   onSignInGoogle?: () => Promise<void>;
-  onGoogleFedCmUser?: (user: User) => Promise<void>;
   onSignOutGoogle?: () => Promise<void>;
   onCompleteRegistration: (data: {
     name: string;
@@ -61,7 +59,6 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
   receptionEmailLink = null,
   checkingReceptionLink = false,
   onSignInGoogle,
-  onGoogleFedCmUser,
   onSignOutGoogle,
   onCompleteRegistration,
   onQuickDemoEnter,
@@ -99,17 +96,6 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
       setCopiedAppLink(false);
     }
   };
-
-  // Native Google Identity Services (FedCM One-Tap): signs in directly via ID token without
-  // touching *.firebaseapp.com/__/auth/handler or sessionStorage (works inside Android PWAs too).
-  const onGoogleFedCmUserRef = useRef(onGoogleFedCmUser);
-  onGoogleFedCmUserRef.current = onGoogleFedCmUser;
-  useEffect(() => {
-    if (authUser || !onGoogleFedCmUserRef.current) return;
-    return startGoogleFedCmOneTap({
-      onUser: (user) => onGoogleFedCmUserRef.current?.(user),
-    });
-  }, [authUser]);
 
   const showAndroidPrimaryChromeBreakout = Boolean(
     !authUser && mobileBrowserCtx.needsChromeBreakout && androidChromeIntentUrl

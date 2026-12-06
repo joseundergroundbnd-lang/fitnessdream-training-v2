@@ -1928,18 +1928,6 @@ export default function App() {
     }
   };
 
-  const handleGoogleFedCmUser = async (user: User) => {
-    try {
-      await finishGoogleSignedInUser(user);
-    } catch (err) {
-      setAuthError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo sincronizar tu perfil tras entrar con Google.'
-      );
-    }
-  };
-
   const handleSignInGoogle = async (loginHintEmail?: string) => {
     if (isSigningIn) return;
     setIsSigningIn(true);
@@ -5210,7 +5198,6 @@ export default function App() {
           receptionEmailLink={receptionEmailLink}
           checkingReceptionLink={checkingReceptionLink}
           onSignInGoogle={handleSignInGoogle}
-          onGoogleFedCmUser={handleGoogleFedCmUser}
           onSignOutGoogle={handleSignOutGoogle}
           onCompleteRegistration={handleCompleteRegistration}
           onQuickDemoEnter={handleQuickDemoEnter}
