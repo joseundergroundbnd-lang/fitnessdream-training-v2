@@ -10,7 +10,16 @@ import type {
 import { normalizeHardwareQrScan } from './qrScannerHid';
 
 export interface MembershipPlanOption {
-  tier: 'Normal' | 'Trimestral' | 'Pase 1 Día' | 'Pase 1 Semana' | 'Premium' | 'Solo Bonos';
+  tier:
+    | 'Normal'
+    | 'Trimestral'
+    | 'Semestral'
+    | 'Anual'
+    | 'Jiu-Jitsu'
+    | 'Boxeo'
+    | 'Premium'
+    | 'Pase 1 Día'
+    | 'Pase 1 Semana';
   label: string;
   priceLabel: string;
   defaultMonthlyFee: number;
@@ -21,17 +30,52 @@ export interface MembershipPlanOption {
 export const MEMBERSHIP_PLAN_CATALOG: MembershipPlanOption[] = [
   {
     tier: 'Normal',
-    label: 'Cuota Mensual',
-    priceLabel: '44,00 € / mes',
-    defaultMonthlyFee: 44,
-    summary: 'Acceso libre sala Telju, cardio y vestuarios (-10% Pareja/Familia).',
+    label: 'Gym Mensual',
+    priceLabel: '45,00 € / mes',
+    defaultMonthlyFee: 45,
+    summary: 'Acceso libre sala Telju, cardio y vestuarios (Jubilado -10% · C. Seguridad -20%).',
   },
   {
     tier: 'Trimestral',
-    label: 'Cuota Trimestral',
+    label: 'Gym Trimestral',
     priceLabel: '115,00 € / 3 meses',
     defaultMonthlyFee: 115,
-    summary: '3 meses completos con ahorro directo (-10% Pareja/Familia).',
+    summary: '3 meses completos de gimnasio con ahorro directo.',
+  },
+  {
+    tier: 'Semestral',
+    label: 'Gym Semestral',
+    priceLabel: '205,00 € / 6 meses',
+    defaultMonthlyFee: 205,
+    summary: '6 meses completos de gimnasio con ahorro semestral.',
+  },
+  {
+    tier: 'Anual',
+    label: 'Gym Anual',
+    priceLabel: '350,00 € / 12 meses',
+    defaultMonthlyFee: 350,
+    summary: '12 meses completos de gimnasio · mejor tarifa anual.',
+  },
+  {
+    tier: 'Jiu-Jitsu',
+    label: 'Cuota Mensual Jiu-Jitsu',
+    priceLabel: '45,00 € / mes',
+    defaultMonthlyFee: 45,
+    summary: 'Clases mensuales de Jiu-Jitsu · Toro con Kimono.',
+  },
+  {
+    tier: 'Boxeo',
+    label: 'Cuota Mensual Boxeo',
+    priceLabel: '45,00 € / mes',
+    defaultMonthlyFee: 45,
+    summary: 'Clases mensuales de Boxeo · Toro con Guantes.',
+  },
+  {
+    tier: 'Premium',
+    label: 'Membresía PREMIUM',
+    priceLabel: '75,00 € / mes',
+    defaultMonthlyFee: 75,
+    summary: 'Gimnasio completo + 1 actividad a elegir (Jiu-Jitsu o Boxeo) · Toro Campeón.',
   },
   {
     tier: 'Pase 1 Día',
@@ -48,20 +92,6 @@ export const MEMBERSHIP_PLAN_CATALOG: MembershipPlanOption[] = [
     defaultMonthlyFee: 25,
     summary: '7 fichas Toro con Mancuernas · descuenta 1 ficha cada día que entra.',
     grantsToroMancuernasTokens: 7,
-  },
-  {
-    tier: 'Premium',
-    label: 'Membresía Premium',
-    priceLabel: 'Precio por definir',
-    defaultMonthlyFee: 44,
-    summary: 'Acceso total al gym + 3 clases dirigidas a elegir a la semana.',
-  },
-  {
-    tier: 'Solo Bonos',
-    label: 'Solo Bonos Toro',
-    priceLabel: 'Pago por bono',
-    defaultMonthlyFee: 0,
-    summary: 'Sin cuota fija · acceso mediante bonos de clases Toro.',
   },
 ];
 
@@ -265,9 +295,37 @@ export function formatMembershipDisplay(tier: MembershipTier, monthlyFee: number
   const priceText = monthlyFee > 0 ? `${formattedEuro}/mes` : 'Precio por definir';
   if (tier === 'Trimestral') {
     return {
-      planLabel: 'Cuota Trimestral',
+      planLabel: 'Gym Trimestral',
       priceText: monthlyFee > 0 ? `${formattedEuro} / trimestre` : '115,00 € / trimestre',
       includesClassesLabel: '3 meses acceso completo sala Telju y cardio',
+    };
+  }
+  if (tier === 'Semestral') {
+    return {
+      planLabel: 'Gym Semestral',
+      priceText: monthlyFee > 0 ? `${formattedEuro} / semestre` : '205,00 € / 6 meses',
+      includesClassesLabel: '6 meses acceso completo sala Telju y cardio',
+    };
+  }
+  if (tier === 'Anual') {
+    return {
+      planLabel: 'Gym Anual',
+      priceText: monthlyFee > 0 ? `${formattedEuro} / año` : '350,00 € / 12 meses',
+      includesClassesLabel: '12 meses acceso completo sala Telju y cardio',
+    };
+  }
+  if (tier === 'Jiu-Jitsu') {
+    return {
+      planLabel: 'Cuota Jiu-Jitsu',
+      priceText: monthlyFee > 0 ? `${formattedEuro}/mes` : '45,00 €/mes',
+      includesClassesLabel: 'Clases mensuales de Jiu-Jitsu · Toro con Kimono',
+    };
+  }
+  if (tier === 'Boxeo') {
+    return {
+      planLabel: 'Cuota Boxeo',
+      priceText: monthlyFee > 0 ? `${formattedEuro}/mes` : '45,00 €/mes',
+      includesClassesLabel: 'Clases mensuales de Boxeo · Toro con Guantes',
     };
   }
   if (tier === 'Pase 1 Día') {
@@ -286,9 +344,9 @@ export function formatMembershipDisplay(tier: MembershipTier, monthlyFee: number
   }
   if (tier === 'Premium') {
     return {
-      planLabel: 'Membresía Premium',
-      priceText,
-      includesClassesLabel: 'Sala + 3 clases dirigidas/semana a elegir',
+      planLabel: 'Membresía PREMIUM',
+      priceText: monthlyFee > 0 ? `${formattedEuro}/mes` : '75,00 €/mes',
+      includesClassesLabel: 'Gimnasio completo + 1 actividad a elegir (Jiu-Jitsu o Boxeo)',
     };
   }
   if (tier === 'Solo Bonos') {
@@ -300,8 +358,8 @@ export function formatMembershipDisplay(tier: MembershipTier, monthlyFee: number
   }
   if (tier === 'Normal') {
     return {
-      planLabel: 'Cuota Mensual',
-      priceText: monthlyFee > 0 ? priceText : '44,00 €/mes',
+      planLabel: 'Gym Mensual',
+      priceText: monthlyFee > 0 ? priceText : '45,00 €/mes',
       includesClassesLabel: 'Acceso sala Telju y zona cardio',
     };
   }

@@ -319,6 +319,10 @@ export interface ClassCancellationRecord {
 export type MembershipTier =
   | 'Normal'
   | 'Trimestral'
+  | 'Semestral'
+  | 'Anual'
+  | 'Jiu-Jitsu'
+  | 'Boxeo'
   | 'Pase 1 Día'
   | 'Pase 1 Semana'
   | 'Premium'
@@ -607,6 +611,11 @@ export type PaymentMethod = 'efectivo' | 'tarjeta';
 export type AccountingSaleCategory =
   | 'mensualidad'
   | 'trimestral'
+  | 'semestral'
+  | 'anual'
+  | 'jiu-jitsu'
+  | 'boxeo'
+  | 'premium'
   | 'pase-dia'
   | 'pase-semana'
   | 'bono-toro'

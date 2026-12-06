@@ -143,7 +143,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('alias' in data) || (data.alias is string && data.alias.size() <= 40))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 120000))
-        && data.tier in ['Normal', 'Trimestral', 'Pase 1 Día', 'Pase 1 Semana', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club']
+        && data.tier in ['Normal', 'Trimestral', 'Semestral', 'Anual', 'Jiu-Jitsu', 'Boxeo', 'Pase 1 Día', 'Pase 1 Semana', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club']
         && data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 120
         && data.feeStatus in ['al-dia', 'pendiente']
         && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 2000
@@ -822,7 +822,7 @@ service cloud.firestore {
         && (!('memberCode' in data) || (data.memberCode is string && data.memberCode.size() <= 32))
         && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120
         && data.concept is string && data.concept.size() >= 1 && data.concept.size() <= 160
-        && data.category in ['mensualidad', 'trimestral', 'pase-dia', 'pase-semana', 'bono-toro', 'taquilla', 'fit-cafe-tienda', 'otro']
+        && data.category in ['mensualidad', 'trimestral', 'semestral', 'anual', 'jiu-jitsu', 'boxeo', 'premium', 'pase-dia', 'pase-semana', 'bono-toro', 'taquilla', 'fit-cafe-tienda', 'otro']
         && data.paymentMethod in ['efectivo', 'tarjeta']
         && data.baseAmountEur is number && data.baseAmountEur >= 0 && data.baseAmountEur <= 50000
         && data.discountPct is number && data.discountPct >= 0 && data.discountPct <= 100
@@ -998,7 +998,7 @@ service cloud.firestore {
         && (!('alias' in data) || (data.alias is string && data.alias.size() <= 40))
         && data.phone is string && data.phone.size() <= 32
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 120000))
-        && data.tier in ['Normal', 'Trimestral', 'Pase 1 Día', 'Pase 1 Semana', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club']
+        && data.tier in ['Normal', 'Trimestral', 'Semestral', 'Anual', 'Jiu-Jitsu', 'Boxeo', 'Pase 1 Día', 'Pase 1 Semana', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club']
         && data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 120
         && data.feeStatus in ['al-dia', 'pendiente']
         && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 2000

@@ -190,18 +190,30 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
     });
   }, [isLiveAdmin, liveMembers, localDemoMembers]);
 
+  const correlativeIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    displayedMembers.forEach((m, index) => {
+      map.set(m.id, index + 1);
+    });
+    return map;
+  }, [displayedMembers]);
+
   const filteredQuickMembers = useMemo(() => {
     const q = quickMemberSearch.trim().toLowerCase();
     if (!q) return displayedMembers;
-    return displayedMembers.filter(
-      (m) =>
+    return displayedMembers.filter((m) => {
+      const idx = correlativeIndexById.get(m.id) ?? 0;
+      const paddedIdx = String(idx).padStart(2, '0');
+      return (
         m.name.toLowerCase().includes(q) ||
         (m.alias ?? '').toLowerCase().includes(q) ||
         (m.email ?? '').toLowerCase().includes(q) ||
         m.memberCode.toLowerCase().includes(q) ||
-        String(m.memberNumber ?? '').includes(q)
-    );
-  }, [displayedMembers, quickMemberSearch]);
+        String(m.memberNumber ?? '').includes(q) ||
+        paddedIdx.includes(q)
+      );
+    });
+  }, [correlativeIndexById, displayedMembers, quickMemberSearch]);
 
   const nextMemberNumber = useMemo(
     () => computeNextMemberNumber(displayedMembers, clubOperationsConfig.nextMemberNumber),
@@ -213,13 +225,15 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
     [nextMemberNumber]
   );
 
-  const pendingFeesCount = useMemo(
+  const overdueMembers = useMemo(
     () =>
       displayedMembers.filter(
         (m) => resolveEffectiveFeeStatus(m.feeStatus, m.paidUntilDateIso) === 'pendiente'
-      ).length,
+      ),
     [displayedMembers]
   );
+
+  const pendingFeesCount = overdueMembers.length;
 
   const operationalAlerts = useMemo(
     () =>
@@ -805,13 +819,15 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
             <div className="rounded-2xl bg-[#0D121B] border border-amber-400/25 p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                  <h3 className="text-lg font-bold text-white flex flex-wrap items-center gap-2">
                     <UserCheck className="w-5 h-5 text-amber-300" />
-                    Socios Registrados ({displayedMembers.length}) · Editar o Eliminar
+                    <span>Socios Registrados · Editar o Eliminar</span>
+                    <span className="px-2.5 py-0.5 rounded-lg bg-amber-400/15 border border-amber-400/45 text-amber-200 font-mono text-xs font-black tabular-nums">
+                      Total: {String(displayedMembers.length).padStart(2, '0')} socios
+                    </span>
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Números correlativos desde el #1 (José Martínez Cervera = FD-0001). Corrige o
-                    borra un socio aquí para darle de alta de nuevo.
+                    Listado correlativo desde 01 hasta {String(Math.max(1, displayedMembers.length)).padStart(2, '0')} para saber siempre el total exacto de socios del club.
                   </p>
                 </div>
 
@@ -826,7 +842,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                         const res = await onRenumberMembersCorrelatively();
                         setQuickListNotice({
                           tone: 'ok',
-                          text: `Numeración correlativa aplicada (#1 José Martínez Cervera = FD-0001). Próxima alta: ${formatSequentialMemberCode(res.nextMemberNumber)}.`,
+                          text: `Numeración correlativa aplicada (01 = FD-0001). Próxima alta: ${formatSequentialMemberCode(res.nextMemberNumber)}.`,
                         });
                       } catch (err) {
                         setQuickListNotice({
@@ -843,7 +859,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                     className="min-h-[36px] px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-xs font-bold text-amber-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <Hash className="w-3.5 h-3.5" />
-                    {renumberingQuick ? 'Ordenando...' : 'Ordenar #1, #2, #3…'}
+                    {renumberingQuick ? 'Ordenando...' : 'Ordenar 01, 02, 03…'}
                   </button>
                 )}
               </div>
@@ -854,7 +870,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                   type="search"
                   value={quickMemberSearch}
                   onChange={(e) => setQuickMemberSearch(e.target.value)}
-                  placeholder="Buscar socio por nombre, correo o número (ej. 1, FD-0001)..."
+                  placeholder="Buscar socio por nombre, correo o número (ej. 01, FD-0001)..."
                   className="w-full min-h-[40px] pl-9 pr-3 rounded-xl bg-[#06080D] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                 />
               </div>
@@ -882,10 +898,8 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
 
               <div className="divide-y divide-white/8 border-t border-white/8 max-h-80 overflow-y-auto">
                 {filteredQuickMembers.map((m) => {
-                  const num =
-                    typeof m.memberNumber === 'number' && m.memberNumber >= 1
-                      ? m.memberNumber
-                      : extractNumberFromMemberCode(m.memberCode);
+                  const correlativePos = correlativeIndexById.get(m.id) ?? 0;
+                  const paddedPos = String(correlativePos).padStart(2, '0');
                   const confirming = confirmQuickDeleteId === m.id;
                   const busy = deletingQuickId === m.id;
                   return (
@@ -894,8 +908,11 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                       className="py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="min-w-[34px] h-[28px] px-1.5 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-200 font-mono font-black text-xs flex items-center justify-center shrink-0">
-                          #{num ?? '—'}
+                        <span
+                          title={`Socio #${paddedPos} de ${String(displayedMembers.length).padStart(2, '0')}`}
+                          className="min-w-[36px] h-[28px] px-1.5 rounded-lg bg-amber-400/15 border border-amber-400/45 text-amber-200 font-mono font-black text-xs tabular-nums flex items-center justify-center shrink-0"
+                        >
+                          {paddedPos}
                         </span>
                         <MemberAvatar
                           name={m.name}
@@ -1212,16 +1229,19 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                     ? 'text-amber-300'
                     : 'text-[#33C1FF]';
 
+              const isImpagosCard = alert.category === 'impagos';
               return (
                 <div
                   key={alert.id}
-                  className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${toneClass}`}
+                  className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${toneClass} ${
+                    isImpagosCard && overdueMembers.length > 0 ? 'md:col-span-2' : ''
+                  }`}
                 >
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className={`text-[11px] font-bold uppercase tracking-wider ${badgeColor}`}>
                         {alert.category === 'impagos'
-                          ? 'Impago'
+                          ? 'Impago · Pulsa un socio para cobrar en TPV'
                           : alert.category === 'riesgo'
                             ? 'Socios en riesgo'
                             : alert.category === 'clases-llenas'
@@ -1230,22 +1250,79 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                                 ? 'Baja demanda (<20%)'
                                 : 'Control horario legal'}
                       </span>
-                      <span className="text-xs font-mono font-bold text-white/80">
+                      <span className="text-xs font-mono font-bold text-white/80 tabular-nums">
                         {alert.count}
                       </span>
                     </div>
                     <p className="text-sm font-bold text-white">{alert.title}</p>
                     <p className="text-xs text-slate-300 leading-relaxed">{alert.detail}</p>
+
+                    {isImpagosCard && overdueMembers.length > 0 && (
+                      <div className="mt-3 pt-2.5 border-t border-rose-500/30 space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                        {overdueMembers.map((member) => {
+                          const pos = correlativeIndexById.get(member.id) ?? 0;
+                          const paddedPos = String(pos).padStart(2, '0');
+                          const expiredLabel = member.paidUntilDateIso
+                            ? `Venció ${member.paidUntilDateIso.split('-').reverse().join('/')}`
+                            : 'Cuota pendiente de pago';
+                          return (
+                            <button
+                              key={member.id}
+                              type="button"
+                              onClick={() => {
+                                if (onGoToMembershipsPos) {
+                                  onGoToMembershipsPos(member.id);
+                                } else {
+                                  onNavigateTab('gestion');
+                                }
+                              }}
+                              className="w-full rounded-xl bg-[#070A10]/85 hover:bg-rose-950/75 border border-rose-500/30 hover:border-amber-400/70 px-3 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer group"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="min-w-[30px] h-[26px] px-1.5 rounded-md bg-rose-500/20 border border-rose-400/45 text-rose-200 font-mono font-black text-[11px] tabular-nums flex items-center justify-center shrink-0">
+                                  {paddedPos}
+                                </span>
+                                <MemberAvatar
+                                  name={member.name}
+                                  avatarUrl={member.avatarUrl}
+                                  size="xs"
+                                  accent="gold"
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-white truncate">
+                                    {member.name}{' '}
+                                    <span className="font-mono text-[11px] font-normal text-amber-300">
+                                      · {member.memberCode}
+                                    </span>
+                                  </p>
+                                  <p className="text-[11px] text-rose-200/85 truncate">
+                                    {expiredLabel} ·{' '}
+                                    {formatMembershipDisplay(member.tier, member.monthlyFee).planLabel}
+                                  </p>
+                                </div>
+                              </div>
+                              <span className="min-h-[32px] px-3 rounded-lg bg-amber-400 group-hover:bg-amber-300 text-[#04070D] text-[11px] font-black inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
+                                <CreditCard className="w-3.5 h-3.5" />
+                                Cobrar en TPV
+                                <ArrowRight className="w-3 h-3" />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onNavigateTab(alert.actionTab)}
-                    className="self-start min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <span>{alert.actionLabel}</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+                  {!isImpagosCard && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab(alert.actionTab)}
+                      className="self-start min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>{alert.actionLabel}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               );
             })}

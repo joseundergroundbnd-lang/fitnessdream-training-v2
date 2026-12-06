@@ -18,16 +18,32 @@ import {
 } from './gymLogic';
 
 export const FIXED_CASH_FLOAT_EUR = 100;
-export const MEMBERSHIP_PRICE_MONTHLY_EUR = 44;
+export const MEMBERSHIP_PRICE_MONTHLY_EUR = 45;
 export const MEMBERSHIP_PRICE_QUARTERLY_EUR = 115;
+export const MEMBERSHIP_PRICE_SEMIANNUAL_EUR = 205;
+export const MEMBERSHIP_PRICE_ANNUAL_EUR = 350;
+export const MEMBERSHIP_PRICE_JIUJITSU_EUR = 45;
+export const MEMBERSHIP_PRICE_BOXEO_EUR = 45;
+export const MEMBERSHIP_PRICE_PREMIUM_EUR = 75;
 export const DAY_PASS_PRICE_EUR = 10;
 export const WEEK_PASS_PRICE_EUR = 25;
 export const FAMILY_COUPLE_DISCOUNT_PCT = 10;
+export const RETIREE_DISCOUNT_PCT = 10;
+export const SECURITY_FORCES_DISCOUNT_PCT = 20;
 
 export const TORO_MANCUERNAS_AVATAR_URL =
   '/src/assets/images/toro_avatar_mancuernas_1796163008018.jpg';
 
-export type CalculatorPlanId = 'mensual' | 'trimestral' | 'pase-dia' | 'pase-semana';
+export type CalculatorPlanId =
+  | 'mensual'
+  | 'trimestral'
+  | 'semestral'
+  | 'anual'
+  | 'jiu-jitsu'
+  | 'boxeo'
+  | 'premium'
+  | 'pase-dia'
+  | 'pase-semana';
 
 export interface CalculatorPlanSpec {
   id: CalculatorPlanId;
@@ -45,7 +61,7 @@ export const OFFICIAL_GYM_TARIFFS: CalculatorPlanSpec[] = [
     id: 'mensual',
     tier: 'Normal',
     category: 'mensualidad',
-    label: 'Cuota Mensual',
+    label: 'Gym Mensual',
     shortLabel: 'Mensual',
     basePriceEur: MEMBERSHIP_PRICE_MONTHLY_EUR,
     detail: 'Acceso completo mensual · Sala Telju y Cardio',
@@ -55,10 +71,60 @@ export const OFFICIAL_GYM_TARIFFS: CalculatorPlanSpec[] = [
     id: 'trimestral',
     tier: 'Trimestral',
     category: 'trimestral',
-    label: 'Cuota Trimestral',
+    label: 'Gym Trimestral',
     shortLabel: 'Trimestral (3 meses)',
     basePriceEur: MEMBERSHIP_PRICE_QUARTERLY_EUR,
     detail: '3 meses completos (ahorro frente a mensual)',
+    toroMancuernasTokens: 0,
+  },
+  {
+    id: 'semestral',
+    tier: 'Semestral',
+    category: 'semestral',
+    label: 'Gym Semestral',
+    shortLabel: 'Semestral (6 meses)',
+    basePriceEur: MEMBERSHIP_PRICE_SEMIANNUAL_EUR,
+    detail: '6 meses completos de gimnasio',
+    toroMancuernasTokens: 0,
+  },
+  {
+    id: 'anual',
+    tier: 'Anual',
+    category: 'anual',
+    label: 'Gym Anual',
+    shortLabel: 'Anual (12 meses)',
+    basePriceEur: MEMBERSHIP_PRICE_ANNUAL_EUR,
+    detail: '12 meses completos de gimnasio',
+    toroMancuernasTokens: 0,
+  },
+  {
+    id: 'jiu-jitsu',
+    tier: 'Jiu-Jitsu',
+    category: 'jiu-jitsu',
+    label: 'Cuota Mensual Jiu-Jitsu',
+    shortLabel: 'Jiu-Jitsu',
+    basePriceEur: MEMBERSHIP_PRICE_JIUJITSU_EUR,
+    detail: 'Mensualidad de Jiu-Jitsu · Toro con Kimono',
+    toroMancuernasTokens: 0,
+  },
+  {
+    id: 'boxeo',
+    tier: 'Boxeo',
+    category: 'boxeo',
+    label: 'Cuota Mensual Boxeo',
+    shortLabel: 'Boxeo',
+    basePriceEur: MEMBERSHIP_PRICE_BOXEO_EUR,
+    detail: 'Mensualidad de Boxeo · Toro con Guantes',
+    toroMancuernasTokens: 0,
+  },
+  {
+    id: 'premium',
+    tier: 'Premium',
+    category: 'premium',
+    label: 'Membresía PREMIUM',
+    shortLabel: 'Premium (Gym + 1 act.)',
+    basePriceEur: MEMBERSHIP_PRICE_PREMIUM_EUR,
+    detail: 'Gimnasio + 1 actividad a elegir (Jiu-Jitsu o Boxeo)',
     toroMancuernasTokens: 0,
   },
   {
@@ -358,6 +424,11 @@ export function computeDailyCashSummary(
   const byCategory: Record<AccountingSaleCategory, number> = {
     mensualidad: 0,
     trimestral: 0,
+    semestral: 0,
+    anual: 0,
+    'jiu-jitsu': 0,
+    boxeo: 0,
+    premium: 0,
     'pase-dia': 0,
     'pase-semana': 0,
     'bono-toro': 0,
@@ -442,8 +513,13 @@ export interface RevenueChartDataset {
 }
 
 export const SALE_CATEGORY_LABELS: Record<AccountingSaleCategory, string> = {
-  mensualidad: 'Mensualidades (44 €)',
-  trimestral: 'Trimestrales (115 €)',
+  mensualidad: 'Gym Mensual (45 €)',
+  trimestral: 'Gym Trimestral (115 €)',
+  semestral: 'Gym Semestral (205 €)',
+  anual: 'Gym Anual (350 €)',
+  'jiu-jitsu': 'Jiu-Jitsu Mensual (45 €)',
+  boxeo: 'Boxeo Mensual (45 €)',
+  premium: 'Membresía PREMIUM (75 €)',
   'pase-dia': 'Pases 1 Día (10 €)',
   'pase-semana': 'Pases 1 Semana (25 €)',
   'bono-toro': 'Bonos Clases Toro',
@@ -492,6 +568,11 @@ export function buildDailyRevenueChartSeries(
   const catTotals: Record<AccountingSaleCategory, number> = {
     mensualidad: 0,
     trimestral: 0,
+    semestral: 0,
+    anual: 0,
+    'jiu-jitsu': 0,
+    boxeo: 0,
+    premium: 0,
     'pase-dia': 0,
     'pase-semana': 0,
     'bono-toro': 0,
@@ -570,6 +651,16 @@ export function getTierBasePriceEur(tier: MembershipTier): number {
   switch (tier) {
     case 'Trimestral':
       return MEMBERSHIP_PRICE_QUARTERLY_EUR;
+    case 'Semestral':
+      return MEMBERSHIP_PRICE_SEMIANNUAL_EUR;
+    case 'Anual':
+      return MEMBERSHIP_PRICE_ANNUAL_EUR;
+    case 'Jiu-Jitsu':
+      return MEMBERSHIP_PRICE_JIUJITSU_EUR;
+    case 'Boxeo':
+      return MEMBERSHIP_PRICE_BOXEO_EUR;
+    case 'Premium':
+      return MEMBERSHIP_PRICE_PREMIUM_EUR;
     case 'Pase 1 Día':
       return DAY_PASS_PRICE_EUR;
     case 'Pase 1 Semana':
@@ -577,7 +668,6 @@ export function getTierBasePriceEur(tier: MembershipTier): number {
     case 'Solo Bonos':
       return 0;
     case 'Normal':
-    case 'Premium':
     case 'Socio Fundador':
     case 'Socio Club':
     default:
@@ -589,6 +679,16 @@ export function mapTierToSaleCategory(tier: MembershipTier): AccountingSaleCateg
   switch (tier) {
     case 'Trimestral':
       return 'trimestral';
+    case 'Semestral':
+      return 'semestral';
+    case 'Anual':
+      return 'anual';
+    case 'Jiu-Jitsu':
+      return 'jiu-jitsu';
+    case 'Boxeo':
+      return 'boxeo';
+    case 'Premium':
+      return 'premium';
     case 'Pase 1 Día':
       return 'pase-dia';
     case 'Pase 1 Semana':
@@ -1043,7 +1143,12 @@ export function resolvePaidUntilDateForSale(params: {
 
   const normalizeCat = (raw?: string | null): string => {
     const c = (raw || '').trim().toLowerCase();
+    if (c === 'anual') return 'anual';
+    if (c === 'semestral') return 'semestral';
     if (c === 'trimestral') return 'trimestral';
+    if (c === 'jiu-jitsu' || c === 'jiujitsu') return 'jiu-jitsu';
+    if (c === 'boxeo') return 'boxeo';
+    if (c === 'premium') return 'premium';
     if (c === 'pase-semana' || c === 'pase 1 semana') return 'pase-semana';
     if (c === 'pase-dia' || c === 'pase 1 día' || c === 'pase 1 dia') return 'pase-dia';
     return 'mensualidad';
@@ -1562,16 +1667,27 @@ export function computeMemberAdvanceCoverage(
       tx.status === 'cobrada' &&
       (tx.category === 'mensualidad' ||
         tx.category === 'trimestral' ||
+        tx.category === 'semestral' ||
+        tx.category === 'anual' ||
+        tx.category === 'jiu-jitsu' ||
+        tx.category === 'boxeo' ||
+        tx.category === 'premium' ||
         tx.source === 'renovacion')
   );
 
   const coveredSet = new Set<string>();
   for (const tx of memberTxs) {
     const startKey = extractBillingPeriodKeyFromTransaction(tx);
-    coveredSet.add(startKey);
-    if (tx.category === 'trimestral') {
-      coveredSet.add(addMonthsToMonthKey(startKey, 1));
-      coveredSet.add(addMonthsToMonthKey(startKey, 2));
+    const monthsSpan =
+      tx.category === 'anual'
+        ? 12
+        : tx.category === 'semestral'
+          ? 6
+          : tx.category === 'trimestral'
+            ? 3
+            : 1;
+    for (let m = 0; m < monthsSpan; m++) {
+      coveredSet.add(addMonthsToMonthKey(startKey, m));
     }
   }
 
@@ -1630,6 +1746,7 @@ export interface PosCartTotalsInput {
   planAmountEur: number;
   includeLocker: boolean;
   lockerAmountEur: number;
+  lockerCourtesy?: boolean;
   bonosSubtotalEur: number;
   includeFitCafe: boolean;
   fitCafeAmountEur: number;
@@ -1648,13 +1765,14 @@ export interface PosCartTotalsResult {
 }
 
 /**
- * Pure additive TPV cart sum: always adds Cuota/Plan + Taquilla + Bonos Toro + Fit Café/Tienda,
- * then applies the optional percentage discount cleanly rounded to euro cents.
+ * Pure additive TPV cart sum: always adds Cuota/Plan + Taquilla (0 € if Cortesía Taquilla)
+ * + Fit Café/Tienda, then applies the optional percentage discount cleanly rounded to euro cents.
  */
 export function calculatePosCartTotals(input: PosCartTotalsInput): PosCartTotalsResult {
   const safePositive = (v: number) => (Number.isFinite(v) && v > 0 ? roundEur(v) : 0);
   const planEur = input.hasPlan ? safePositive(input.planAmountEur) : 0;
-  const lockerEur = input.includeLocker ? safePositive(input.lockerAmountEur) : 0;
+  const lockerEur =
+    input.includeLocker && !input.lockerCourtesy ? safePositive(input.lockerAmountEur) : 0;
   const bonosEur = safePositive(input.bonosSubtotalEur);
   const fitCafeEur = input.includeFitCafe ? safePositive(input.fitCafeAmountEur) : 0;
   const grossTotalEur = roundEur(planEur + lockerEur + bonosEur + fitCafeEur);
@@ -1681,6 +1799,11 @@ export function isAccessGrantingTransaction(
   if (
     tx.category === 'mensualidad' ||
     tx.category === 'trimestral' ||
+    tx.category === 'semestral' ||
+    tx.category === 'anual' ||
+    tx.category === 'jiu-jitsu' ||
+    tx.category === 'boxeo' ||
+    tx.category === 'premium' ||
     tx.category === 'pase-semana' ||
     tx.category === 'pase-dia' ||
     tx.category === 'bono-toro' ||
@@ -1693,6 +1816,11 @@ export function isAccessGrantingTransaction(
     c.includes('cuota') ||
     c.includes('mensual') ||
     c.includes('trimestral') ||
+    c.includes('semestral') ||
+    c.includes('anual') ||
+    c.includes('jiu-jitsu') ||
+    c.includes('boxeo') ||
+    c.includes('premium') ||
     c.includes('adelanto') ||
     c.includes('pase 1 día') ||
     c.includes('pase 1 dia') ||
@@ -1726,7 +1854,14 @@ export function computePaidUntilDateIsoForBillingPeriod(
     return getTodayLocalDateIso(dt);
   }
 
-  const monthsCovered = category === 'trimestral' ? 3 : 1;
+  const monthsCovered =
+    category === 'anual'
+      ? 12
+      : category === 'semestral'
+        ? 6
+        : category === 'trimestral'
+          ? 3
+          : 1;
   const validPeriodKey = /^\d{4}-\d{2}$/.test(periodKey)
     ? periodKey
     : safePaymentIso.slice(0, 7);
@@ -1740,7 +1875,13 @@ export function computePaidUntilDateIsoForBillingPeriod(
   // Never shorten a member's paid window if they paid the current month after their nominal billingDay
   if (validPeriodKey === safePaymentIso.slice(0, 7)) {
     const rollingDueIso = computeDefaultPaidUntilDateIso(
-      category === 'trimestral' ? 'trimestral' : 'mensualidad',
+      category === 'anual'
+        ? 'anual'
+        : category === 'semestral'
+          ? 'semestral'
+          : category === 'trimestral'
+            ? 'trimestral'
+            : 'mensualidad',
       { fromDateIso: safePaymentIso }
     );
     return rollingDueIso > periodDueIso ? rollingDueIso : periodDueIso;

@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bell,
   BellOff,
+  BicepsFlexed,
   Check,
   Clock,
   Copy,
@@ -23,6 +24,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Swords,
   Trash2,
   UserCheck,
   UserPlus,
@@ -1062,7 +1064,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                   : 'bg-[#06080D] border border-white/12 text-slate-300 hover:text-white hover:border-[#00A8FF]/50'
               }`}
             >
-              <MessageCircle className="w-4 h-4 shrink-0" />
+              <BicepsFlexed className="w-4 h-4 shrink-0" />
               <span>Chat y Audios con Socios</span>
               <span
                 className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums ${
@@ -1089,7 +1091,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 : 'bg-[#06080D] border border-white/12 text-slate-300 hover:text-white hover:border-amber-400/50'
             }`}
           >
-            <BarChart3 className="w-4 h-4 shrink-0" />
+            <Swords className="w-4 h-4 shrink-0" />
             <span>Reservas y Demanda</span>
             <span
               className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums ${
@@ -1112,7 +1114,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 : 'bg-[#06080D] border border-white/12 text-slate-300 hover:text-white hover:border-[#00A8FF]/50'
             }`}
           >
-            <Megaphone className="w-4 h-4 shrink-0" />
+            <Flame className="w-4 h-4 shrink-0" />
             <span>Tablón y Buzón</span>
             <span
               className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums ${

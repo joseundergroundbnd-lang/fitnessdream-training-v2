@@ -35,13 +35,13 @@ import {
 } from './accountingLogic';
 import type { AccountingTransaction, DailyCashClosure, MemberInvoice } from '../types/gym';
 
-test('calculateMembershipQuote applies official 44€, 115€, 10€, 25€ tariffs and 10% family/couple discount accurately', () => {
+test('calculateMembershipQuote applies official 45€, 115€, 205€, 350€, 10€, 25€ tariffs and 10% family/couple discount accurately', () => {
   const monthlySingle = calculateMembershipQuote({
     planId: 'mensual',
     peopleCount: 1,
     isFamilyOrCouple: false,
   });
-  assert.equal(monthlySingle.totalEur, 44);
+  assert.equal(monthlySingle.totalEur, 45);
   assert.equal(monthlySingle.appliedDiscountPct, 0);
 
   const monthlyCouple = calculateMembershipQuote({
@@ -49,10 +49,10 @@ test('calculateMembershipQuote applies official 44€, 115€, 10€, 25€ tari
     peopleCount: 2,
     isFamilyOrCouple: true,
   });
-  assert.equal(monthlyCouple.subtotalEur, 88);
-  assert.equal(monthlyCouple.discountAmountEur, 8.8);
-  assert.equal(monthlyCouple.totalEur, 79.2);
-  assert.equal(monthlyCouple.perPersonEur, 39.6);
+  assert.equal(monthlyCouple.subtotalEur, 90);
+  assert.equal(monthlyCouple.discountAmountEur, 9);
+  assert.equal(monthlyCouple.totalEur, 81);
+  assert.equal(monthlyCouple.perPersonEur, 40.5);
 
   const quarterlyFamily = calculateMembershipQuote({
     planId: 'trimestral',
@@ -958,4 +958,91 @@ test('reconcileMemberPaymentQrState immediately activates green QR for newly cla
   );
   assert.equal(onExpiryDate.feeStatus, 'pendiente');
 });
+
+test('new GYM Semestral/Anual, Jiu-Jitsu, Boxeo, PREMIUM tariffs, discounts (Jubilado -10%, Cuerpos Seguridad -20%), and Cortesía Taquilla 0€ calculate cleanly', () => {
+  const semestral = calculateMembershipQuote({
+    planId: 'semestral',
+    peopleCount: 1,
+    isFamilyOrCouple: false,
+  });
+  assert.equal(semestral.totalEur, 205);
+
+  const anual = calculateMembershipQuote({
+    planId: 'anual',
+    peopleCount: 1,
+    isFamilyOrCouple: false,
+  });
+  assert.equal(anual.totalEur, 350);
+
+  const bjj = calculateMembershipQuote({
+    planId: 'jiu-jitsu',
+    peopleCount: 1,
+    isFamilyOrCouple: false,
+  });
+  assert.equal(bjj.totalEur, 45);
+
+  const boxeo = calculateMembershipQuote({
+    planId: 'boxeo',
+    peopleCount: 1,
+    isFamilyOrCouple: false,
+  });
+  assert.equal(boxeo.totalEur, 45);
+
+  const premium = calculateMembershipQuote({
+    planId: 'premium',
+    peopleCount: 1,
+    isFamilyOrCouple: false,
+  });
+  assert.equal(premium.totalEur, 75);
+
+  // Semestral (+6m) and Anual (+12m) coverage dates
+  assert.equal(
+    resolvePaidUntilDateForSale({
+      categoryOrTier: 'semestral',
+      shouldActivateQr: true,
+      todayIso: '2026-12-06',
+    }),
+    '2027-06-06'
+  );
+  assert.equal(
+    resolvePaidUntilDateForSale({
+      categoryOrTier: 'anual',
+      shouldActivateQr: true,
+      todayIso: '2026-12-06',
+    }),
+    '2027-12-06'
+  );
+
+  // Jubilado -10% on GYM Anual (350 € -> 315 €)
+  const jubiladoAnual = calculatePosCartTotals({
+    hasPlan: true,
+    planAmountEur: 350,
+    includeLocker: false,
+    lockerAmountEur: 5,
+    bonosSubtotalEur: 0,
+    includeFitCafe: false,
+    fitCafeAmountEur: 0,
+    discountPct: 10,
+  });
+  assert.equal(jubiladoAnual.discountAmountEur, 35);
+  assert.equal(jubiladoAnual.finalTotalEur, 315);
+
+  // Cuerpos de Seguridad -20% on GYM Mensual (45 € -> 36 €) + Cortesía Taquilla (0 €)
+  const cuerposConCortesia = calculatePosCartTotals({
+    hasPlan: true,
+    planAmountEur: 45,
+    includeLocker: true,
+    lockerAmountEur: 5,
+    lockerCourtesy: true,
+    bonosSubtotalEur: 0,
+    includeFitCafe: false,
+    fitCafeAmountEur: 0,
+    discountPct: 20,
+  });
+  assert.equal(cuerposConCortesia.lockerEur, 0);
+  assert.equal(cuerposConCortesia.grossTotalEur, 45);
+  assert.equal(cuerposConCortesia.discountAmountEur, 9);
+  assert.equal(cuerposConCortesia.finalTotalEur, 36);
+});
+
 

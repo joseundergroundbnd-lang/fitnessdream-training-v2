@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BellRing,
+  BicepsFlexed,
   CalendarDays,
   Check,
   CheckCircle2,
@@ -27,6 +28,7 @@ import {
   Trophy,
   UserPlus,
   Video,
+  Zap,
 } from 'lucide-react';
 import {
   CAFE_CARTA_ABIERTA_IMG,
@@ -489,65 +491,70 @@ export const ClubView: React.FC<ClubViewProps> = ({
             role="tab"
             aria-selected={subtab === 'challenge'}
             onClick={() => setSubtab('challenge')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
               subtab === 'challenge'
                 ? 'bg-[#00A8FF] text-[#04070D] font-bold'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Challenger
+            <Trophy className="w-3.5 h-3.5 shrink-0" />
+            <span>Challenger</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={subtab === 'amigos'}
             onClick={() => setSubtab('amigos')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
               subtab === 'amigos'
                 ? 'bg-[#00A8FF] text-[#04070D] font-bold'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Gym Bro{pendingSocialCount > 0 ? ` (${pendingSocialCount})` : ''}
+            <BicepsFlexed className="w-3.5 h-3.5 shrink-0" />
+            <span>Gym Bro{pendingSocialCount > 0 ? ` (${pendingSocialCount})` : ''}</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={subtab === 'fundador'}
             onClick={() => setSubtab('fundador')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
               subtab === 'fundador'
                 ? 'bg-[#00A8FF] text-[#04070D] font-bold'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Pase Fundador
+            <Crown className="w-3.5 h-3.5 shrink-0" />
+            <span>Pase Fundador</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={subtab === 'cafeteria'}
             onClick={() => setSubtab('cafeteria')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
               subtab === 'cafeteria'
                 ? 'bg-[#00A8FF] text-[#04070D] font-bold'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Fit Café
+            <Zap className="w-3.5 h-3.5 shrink-0" />
+            <span>Fit Café</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={subtab === 'tablon'}
             onClick={() => setSubtab('tablon')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
               subtab === 'tablon'
                 ? 'bg-[#00A8FF] text-[#04070D] font-bold'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Tablón &amp; Buzón
+            <Flame className="w-3.5 h-3.5 shrink-0" />
+            <span>Tablón &amp; Buzón</span>
           </button>
         </div>
       </div>

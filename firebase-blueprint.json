@@ -62,7 +62,7 @@
         },
         "tier": {
           "type": "string",
-          "enum": ["Normal", "Trimestral", "Pase 1 Día", "Pase 1 Semana", "Premium", "Solo Bonos", "Socio Fundador", "Socio Club"]
+          "enum": ["Normal", "Trimestral", "Semestral", "Anual", "Jiu-Jitsu", "Boxeo", "Pase 1 Día", "Pase 1 Semana", "Premium", "Solo Bonos", "Socio Fundador", "Socio Club"]
         },
         "goal": {
           "type": "string",
@@ -1063,7 +1063,7 @@
         },
         "category": {
           "type": "string",
-          "enum": ["mensualidad", "trimestral", "pase-dia", "pase-semana", "bono-toro", "taquilla", "fit-cafe-tienda", "otro"]
+          "enum": ["mensualidad", "trimestral", "semestral", "anual", "jiu-jitsu", "boxeo", "premium", "pase-dia", "pase-semana", "bono-toro", "taquilla", "fit-cafe-tienda", "otro"]
         },
         "paymentMethod": {
           "type": "string",
@@ -1522,7 +1522,7 @@
         },
         "tier": {
           "type": "string",
-          "enum": ["Normal", "Trimestral", "Pase 1 Día", "Pase 1 Semana", "Premium", "Solo Bonos", "Socio Fundador", "Socio Club"]
+          "enum": ["Normal", "Trimestral", "Semestral", "Anual", "Jiu-Jitsu", "Boxeo", "Pase 1 Día", "Pase 1 Semana", "Premium", "Solo Bonos", "Socio Fundador", "Socio Club"]
         },
         "goal": {
           "type": "string",

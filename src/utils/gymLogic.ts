@@ -82,7 +82,17 @@ export function resolveEffectiveFeeStatus(
  * (paying in advance), extends cleanly from that date instead of losing remaining days.
  */
 export function computeDefaultPaidUntilDateIso(
-  category: 'mensualidad' | 'trimestral' | 'pase-semana' | 'pase-dia' | string,
+  category:
+    | 'mensualidad'
+    | 'trimestral'
+    | 'semestral'
+    | 'anual'
+    | 'jiu-jitsu'
+    | 'boxeo'
+    | 'premium'
+    | 'pase-semana'
+    | 'pase-dia'
+    | string,
   options?: {
     fromDateIso?: string;
     existingPaidUntilDateIso?: string | null;
@@ -92,9 +102,18 @@ export function computeDefaultPaidUntilDateIso(
     ? options!.fromDateIso!.trim()
     : getTodayLocalDateIso();
 
-  // If renewing early (existingPaidUntilDateIso > today), extend from the existing end date for monthly/quarterly
+  const isMultiOrMonthlyPlan =
+    category === 'mensualidad' ||
+    category === 'trimestral' ||
+    category === 'semestral' ||
+    category === 'anual' ||
+    category === 'jiu-jitsu' ||
+    category === 'boxeo' ||
+    category === 'premium';
+
+  // If renewing early (existingPaidUntilDateIso > today), extend from the existing end date so no paid days are lost
   const anchorIso =
-    (category === 'mensualidad' || category === 'trimestral') &&
+    isMultiOrMonthlyPlan &&
     isValidIsoDate(options?.existingPaidUntilDateIso) &&
     options!.existingPaidUntilDateIso!.trim() > baseIso
       ? options!.existingPaidUntilDateIso!.trim()
@@ -103,6 +122,18 @@ export function computeDefaultPaidUntilDateIso(
   const [y, m, d] = anchorIso.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
 
+  if (category === 'anual') {
+    const targetMonth = dt.getMonth() + 12;
+    const lastDay = new Date(dt.getFullYear(), targetMonth + 1, 0).getDate();
+    const next = new Date(dt.getFullYear(), targetMonth, Math.min(d, lastDay));
+    return getTodayLocalDateIso(next);
+  }
+  if (category === 'semestral') {
+    const targetMonth = dt.getMonth() + 6;
+    const lastDay = new Date(dt.getFullYear(), targetMonth + 1, 0).getDate();
+    const next = new Date(dt.getFullYear(), targetMonth, Math.min(d, lastDay));
+    return getTodayLocalDateIso(next);
+  }
   if (category === 'trimestral') {
     const targetMonth = dt.getMonth() + 3;
     const lastDay = new Date(dt.getFullYear(), targetMonth + 1, 0).getDate();
@@ -117,7 +148,7 @@ export function computeDefaultPaidUntilDateIso(
     dt.setDate(dt.getDate() + 1);
     return getTodayLocalDateIso(dt);
   }
-  // Default: +1 calendar month (mensualidad)
+  // Default: +1 calendar month (mensualidad, jiu-jitsu, boxeo, premium)
   const targetMonth = dt.getMonth() + 1;
   const lastDay = new Date(dt.getFullYear(), targetMonth + 1, 0).getDate();
   const next = new Date(dt.getFullYear(), targetMonth, Math.min(d, lastDay));

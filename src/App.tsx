@@ -4,15 +4,15 @@ import {
   ArrowLeft,
   Bell,
   BellOff,
-  CalendarCheck,
+  BicepsFlexed,
   Camera,
   Dumbbell,
   FileText,
-  Home,
-  MapPin,
+  Flame,
   PlayCircle,
   QrCode,
   ShieldCheck,
+  Swords,
   Trophy,
   UserCheck,
 } from 'lucide-react';
@@ -542,10 +542,10 @@ function loadInitialState(): PersistedState {
 }
 
 const NAV_ITEMS: { id: MainTab; label: string; icon: React.FC<{ className?: string }> }[] = [
-  { id: 'inicio', label: 'Inicio', icon: Home },
-  { id: 'entreno', label: 'Entreno', icon: Dumbbell },
-  { id: 'clases', label: 'Clases', icon: CalendarCheck },
-  { id: 'mapa', label: 'Mapa', icon: MapPin },
+  { id: 'inicio', label: 'Inicio', icon: Flame },
+  { id: 'entreno', label: 'Entreno', icon: BicepsFlexed },
+  { id: 'clases', label: 'Clases', icon: Swords },
+  { id: 'mapa', label: 'Mapa', icon: Dumbbell },
   { id: 'club', label: 'Club', icon: Trophy },
 ];
 

@@ -88,6 +88,10 @@ function normalizeMembershipTier(raw: unknown): MembershipTier {
   if (
     raw === 'Normal' ||
     raw === 'Trimestral' ||
+    raw === 'Semestral' ||
+    raw === 'Anual' ||
+    raw === 'Jiu-Jitsu' ||
+    raw === 'Boxeo' ||
     raw === 'Pase 1 Día' ||
     raw === 'Pase 1 Semana' ||
     raw === 'Premium' ||
@@ -2713,6 +2717,11 @@ function normalizeSaleCategory(raw: unknown): AccountingSaleCategory {
   if (
     raw === 'mensualidad' ||
     raw === 'trimestral' ||
+    raw === 'semestral' ||
+    raw === 'anual' ||
+    raw === 'jiu-jitsu' ||
+    raw === 'boxeo' ||
+    raw === 'premium' ||
     raw === 'pase-dia' ||
     raw === 'pase-semana' ||
     raw === 'bono-toro' ||

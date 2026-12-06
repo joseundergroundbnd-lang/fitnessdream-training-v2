@@ -38,6 +38,12 @@ export const TORO_JIUJITSU_AVATAR =
 export const TORO_BOXEO_AVATAR =
   '/src/assets/images/toro_avatar_boxeo_1795893746583.jpg';
 
+export const TORO_MANCUERNAS_AVATAR =
+  '/src/assets/images/toro_avatar_mancuernas_1796163008018.jpg';
+
+export const TORO_PREMIUM_AVATAR =
+  '/src/assets/images/toro_avatar_premium_campeon_1796579486550.jpg';
+
 export const TORO_JUMPING_AVATAR =
   '/src/assets/images/toro_avatar_jumping_1795893747787.jpg';
 

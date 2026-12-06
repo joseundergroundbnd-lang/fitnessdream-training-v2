@@ -1,18 +1,22 @@
 import React, { useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Activity,
   AlertTriangle,
   Banknote,
   BarChart3,
+  BicepsFlexed,
   Camera,
   Check,
   Clock,
   CreditCard,
   Download,
+  Dumbbell,
   Eye,
   FileText,
   Flame,
   Hash,
+  HeartPulse,
   Lock,
   Mail,
   Megaphone,
@@ -26,6 +30,7 @@ import {
   Search,
   Send,
   Ticket,
+  Timer,
   Trash2,
   Trophy,
   UserCheck,
@@ -1010,24 +1015,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       >
         {(
           [
-            { id: 'recepcion', label: 'Recepción y Altas', icon: UserCheck },
-            { id: 'gestion', label: 'MEMBRESIAS y TPV', icon: Receipt },
+            { id: 'recepcion', label: 'Recepción y Altas', icon: BicepsFlexed },
+            { id: 'gestion', label: 'MEMBRESIAS y TPV', icon: Dumbbell },
             {
               id: 'usuarios',
               label: `Usuarios y Chat (${directoryMembers.length})`,
-              icon: Users,
+              icon: HeartPulse,
               badge: receptionUnreadCount > 0 ? receptionUnreadCount : undefined,
             },
-            { id: 'fichajes', label: 'Fichaje Empleados', icon: Clock },
+            { id: 'fichajes', label: 'Fichaje Empleados', icon: Timer },
             {
               id: 'tablon',
               label: `Tablón y Buzón (${memberSuggestions.length})`,
-              icon: Megaphone,
+              icon: Flame,
             },
             {
               id: 'estadisticas',
               label: `Estadísticas y Aforo`,
-              icon: BarChart3,
+              icon: Activity,
               badge: lowDemandClasses.length > 0 ? lowDemandClasses.length : undefined,
             },
             { id: 'retos', label: `Retos y Premios (${activeChallenges.length})`, icon: Trophy },
@@ -1779,12 +1784,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 }}
                                 className="w-full min-h-[38px] rounded-lg bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
                               >
-                                <option value="Normal">Cuota Mensual (44,00 €)</option>
-                                <option value="Trimestral">Cuota Trimestral (115,00 €)</option>
+                                <option value="Normal">GYM Mensual (45,00 €)</option>
+                                <option value="Trimestral">GYM Trimestral (115,00 €)</option>
+                                <option value="Semestral">GYM Semestral (205,00 €)</option>
+                                <option value="Anual">GYM Anual (350,00 €)</option>
+                                <option value="Jiu-Jitsu">Jiu-Jitsu Mensual (45,00 €)</option>
+                                <option value="Boxeo">Boxeo Mensual (45,00 €)</option>
+                                <option value="Premium">PREMIUM · Gym + 1 Actividad (75,00 €)</option>
                                 <option value="Pase 1 Día">Pase 1 Día (10,00 €)</option>
                                 <option value="Pase 1 Semana">Pase 1 Semana (25,00 €)</option>
-                                <option value="Premium">Premium + 3 clases/sem</option>
-                                <option value="Solo Bonos">Solo Bonos Toro</option>
                                 <option value="Socio Fundador">Socio Fundador (34,90 €)</option>
                                 <option value="Socio Club">Socio Club (46,90 €)</option>
                               </select>
