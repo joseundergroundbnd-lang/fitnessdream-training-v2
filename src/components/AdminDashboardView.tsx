@@ -31,9 +31,13 @@ import {
 } from 'lucide-react';
 import {
   INITIAL_HOURLY_OCCUPANCY,
+  PEPE_SENSEI_AVATAR,
   RECEPTION_CHAT_PROFILE,
+  SINEGO_LOGO_URL,
   TELJU_LOGO_URL,
+  TORO_BOXEO_AVATAR,
 } from '../data/seedData';
+import { buildStandaloneInstallUrl } from '../utils/appIdentity';
 import type {
   AccountingTransaction,
   ActivityPack,
@@ -213,6 +217,7 @@ interface AdminDashboardViewProps {
   staffTimeLogs: StaffTimeLog[];
   onStaffClockToggle: (employee: StaffEmployee, source: 'qr' | 'manual') => Promise<void> | void;
   onAddStaffEmployee: (employee: StaffEmployee) => void;
+  onOpenDisciplineCoachApp?: (mode: 'coach-jiujitsu' | 'coach-boxeo') => void;
   clubAnnouncements?: ClubAnnouncement[];
   memberSuggestions?: MemberSuggestion[];
   onPublishAnnouncement?: (input: {
@@ -360,6 +365,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   staffTimeLogs,
   onStaffClockToggle,
   onAddStaffEmployee,
+  onOpenDisciplineCoachApp,
   clubAnnouncements = [],
   memberSuggestions = [],
   onPublishAnnouncement,
@@ -1730,13 +1736,84 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
       {/* TAB 3: CONTROL HORARIO LEGAL OBLIGATORIO — FICHAJE DE EMPLEADOS */}
       {subtab === 'fichajes' && (
-        <StaffTimeClockPanel
-          employees={staffEmployees}
-          timeLogs={staffTimeLogs}
-          onClockToggle={onStaffClockToggle}
-          onAddEmployee={onAddStaffEmployee}
-          onOpenScanner={onOpenTurnstileScanner}
-        />
+        <div className="space-y-5">
+          <section className="rounded-2xl bg-[#0D121B] border border-red-500/35 p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-red-400">Apps Independientes de Disciplinas</p>
+                <h3 className="text-base font-bold text-white">
+                  App Coach Jiu-Jitsu (Sensei Pepe) y App Coach Boxeo
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Acceso simple con QR de entrada, calendario semanal/mensual de reservas, chat automático «OK, let&apos;s fight!!!» y aviso de confirmación.
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="rounded-xl bg-[#07090F] border border-white/10 p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <img
+                    src={PEPE_SENSEI_AVATAR}
+                    alt="Sensei Pepe · SIN EGO Jiu-Jitsu"
+                    referrerPolicy="no-referrer"
+                    className="w-12 h-12 rounded-xl object-cover object-top border border-red-500/60 shrink-0"
+                  />
+                  <img
+                    src={SINEGO_LOGO_URL}
+                    alt="Logo SIN EGO BJJ"
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-10 rounded-full object-cover bg-white border border-red-500/50 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate">Sensei Pepe · Jiu-Jitsu</p>
+                    <p className="text-[11px] text-slate-400 truncate">
+                      {buildStandaloneInstallUrl('coach-jiujitsu')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenDisciplineCoachApp?.('coach-jiujitsu')}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                >
+                  Abrir App
+                </button>
+              </div>
+
+              <div className="rounded-xl bg-[#07090F] border border-white/10 p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <img
+                    src={TORO_BOXEO_AVATAR}
+                    alt="Coach Diego Morales · Boxeo"
+                    referrerPolicy="no-referrer"
+                    className="w-12 h-12 rounded-xl object-cover border border-red-500/60 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate">Coach Diego · Boxeo</p>
+                    <p className="text-[11px] text-slate-400 truncate">
+                      {buildStandaloneInstallUrl('coach-boxeo')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenDisciplineCoachApp?.('coach-boxeo')}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                >
+                  Abrir App
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <StaffTimeClockPanel
+            employees={staffEmployees}
+            timeLogs={staffTimeLogs}
+            onClockToggle={onStaffClockToggle}
+            onAddEmployee={onAddStaffEmployee}
+            onOpenScanner={onOpenTurnstileScanner}
+          />
+        </div>
       )}
 
       {/* TAB 4: TABLÓN DIGITAL & BUZÓN DE SUGERENCIAS (COMPARTIDO CON COACHES) */}

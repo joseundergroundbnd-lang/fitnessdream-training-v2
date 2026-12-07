@@ -331,7 +331,13 @@ export function resolveTutorialAppKey(
   if (appId === 'gestion') {
     return 'gestion';
   }
-  if (appId === 'coach-javi' || appId === 'coach-joel' || appId === 'coach') {
+  if (
+    appId === 'coach-javi' ||
+    appId === 'coach-joel' ||
+    appId === 'coach-jiujitsu' ||
+    appId === 'coach-boxeo' ||
+    appId === 'coach'
+  ) {
     return 'coach';
   }
   if (appId === 'direccion') {

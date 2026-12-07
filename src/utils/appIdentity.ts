@@ -1,12 +1,19 @@
 import type { AppWorkspaceMode } from '../types/gym';
 import { DIRECT_SHARED_APP_URL, resolveDirectPublicUrl } from './pwaUtils';
 
-export type StandaloneAppId = 'socio' | 'coach-javi' | 'coach-joel' | 'direccion' | 'lector';
+export type StandaloneAppId =
+  | 'socio'
+  | 'coach-javi'
+  | 'coach-joel'
+  | 'coach-jiujitsu'
+  | 'coach-boxeo'
+  | 'direccion'
+  | 'lector';
 
 export interface StandaloneAppConfig {
   appId: StandaloneAppId;
   workspaceMode: AppWorkspaceMode;
-  lockedCoachId: 'coach-javi' | 'coach-joel' | null;
+  lockedCoachId: 'coach-javi' | 'coach-joel' | 'coach-jiujitsu' | 'coach-boxeo' | null;
   displayName: string;
   shortName: string;
   documentTitle: string;
@@ -79,6 +86,42 @@ const APP_CONFIGS: Record<StandaloneAppId, StandaloneAppConfig> = {
     isStaffApp: true,
     allowReceptionKit: false,
   },
+  'coach-jiujitsu': {
+    appId: 'coach-jiujitsu',
+    workspaceMode: 'coach-jiujitsu',
+    lockedCoachId: 'coach-jiujitsu',
+    displayName: 'Sensei Pepe · SIN EGO Jiu-Jitsu',
+    shortName: 'Jiu-Jitsu',
+    documentTitle: 'SIN EGO Jiu-Jitsu · Sensei Pepe · FitnessDreams',
+    manifestHref: '/manifest-coach-jiujitsu.webmanifest',
+    appleTouchIconHref: '/assets/aistudio/sinego_d71726c8.jpeg',
+    icon192Href: '/assets/aistudio/sinego_d71726c8.jpeg',
+    icon512Href: '/assets/aistudio/sinego_d71726c8.jpeg',
+    installSubtitle: 'App Coach Jiu-Jitsu · Sensei Pepe · SIN EGO BJJ',
+    installIconLabel: 'el logo SIN EGO Jiu-Jitsu',
+    accentColor: 'amber',
+    queryString: '?mode=coach-jiujitsu',
+    isStaffApp: true,
+    allowReceptionKit: false,
+  },
+  'coach-boxeo': {
+    appId: 'coach-boxeo',
+    workspaceMode: 'coach-boxeo',
+    lockedCoachId: 'coach-boxeo',
+    displayName: 'Coach Boxeo · FitnessDreams',
+    shortName: 'Boxeo Coach',
+    documentTitle: 'Coach Boxeo · FitnessDreams Benidorm',
+    manifestHref: '/manifest-coach-boxeo.webmanifest',
+    appleTouchIconHref: '/src/assets/images/toro_avatar_boxeo_1795893746583.jpg',
+    icon192Href: '/src/assets/images/toro_avatar_boxeo_1795893746583.jpg',
+    icon512Href: '/src/assets/images/toro_avatar_boxeo_1795893746583.jpg',
+    installSubtitle: 'App Coach Boxeo · Clases, Reservas y Fichaje QR',
+    installIconLabel: 'el icono Toro Boxeo',
+    accentColor: 'amber',
+    queryString: '?mode=coach-boxeo',
+    isStaffApp: true,
+    allowReceptionKit: false,
+  },
   direccion: {
     appId: 'direccion',
     workspaceMode: 'direccion',
@@ -118,7 +161,7 @@ const APP_CONFIGS: Record<StandaloneAppId, StandaloneAppConfig> = {
 };
 
 /**
- * Resolves which of the 4 connected standalone apps (plus Turnstile QR scanner) is active
+ * Resolves which standalone app (Socio, Coaches, Jiu-Jitsu, Boxeo, Dirección, Lector QR) is active
  * purely from the URL query string.
  */
 export function resolveStandaloneAppId(search: string): StandaloneAppId {
@@ -126,10 +169,22 @@ export function resolveStandaloneAppId(search: string): StandaloneAppId {
   const mode = (params.get('mode') || '').trim().toLowerCase();
   const coach = (params.get('coach') || '').trim().toLowerCase();
 
+  if (mode === 'coach-jiujitsu' || mode === 'jiujitsu' || mode === 'pepe') {
+    return 'coach-jiujitsu';
+  }
+  if (mode === 'coach-boxeo' || mode === 'boxeo') {
+    return 'coach-boxeo';
+  }
   if (mode === 'coach-javi') return 'coach-javi';
   if (mode === 'coach-joel') return 'coach-joel';
   if (mode === 'coach') {
     if (coach === 'joel' || coach === 'coach-joel') return 'coach-joel';
+    if (coach === 'pepe' || coach === 'jiujitsu' || coach === 'coach-jiujitsu') {
+      return 'coach-jiujitsu';
+    }
+    if (coach === 'boxeo' || coach === 'diego' || coach === 'coach-boxeo') {
+      return 'coach-boxeo';
+    }
     return 'coach-javi';
   }
   if (mode === 'direccion') return 'direccion';

@@ -35,6 +35,8 @@ export default defineConfig(() => {
           'icon-direccion-maskable-512.png',
           'manifest-coach-javi.webmanifest',
           'manifest-coach-joel.webmanifest',
+          'manifest-coach-jiujitsu.webmanifest',
+          'manifest-coach-boxeo.webmanifest',
           'manifest-direccion.webmanifest',
           'apple-touch-icon.png',
           'pwa-192x192.png',

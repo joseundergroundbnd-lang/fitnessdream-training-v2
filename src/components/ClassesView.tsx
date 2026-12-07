@@ -5,11 +5,17 @@ import {
   Check,
   Clock,
   Lock,
+  MessageSquare,
+  Moon,
   ShieldCheck,
+  Sun,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import {
+  PEPE_SENSEI_AVATAR,
+  SINEGO_LOGO_URL,
   TORO_BOXEO_AVATAR,
   TORO_JIUJITSU_AVATAR,
   TORO_JUMPING_AVATAR,
@@ -22,6 +28,12 @@ import type {
   MemberProfile,
 } from '../types/gym';
 import { evaluateMemberClassDisciplineAccess } from '../utils/accountingLogic';
+import {
+  WEEK_DAYS_MON_SAT,
+  getCurrentWeekDatesMonSat,
+  getDayLabelFromDate,
+  isMorningClassTime,
+} from '../utils/disciplineCoachLogic';
 
 interface ClassesViewProps {
   classes: GymClassSession[];
@@ -30,26 +42,35 @@ interface ClassesViewProps {
   cancellationHistory: ClassCancellationRecord[];
   onBookClass: (classId: string) => string | null;
   onCancelClass: (classId: string, reason: string) => string | null;
+  onOpenDisciplineChat?: (coachId: 'coach-jiujitsu' | 'coach-boxeo') => void;
 }
 
 const DISCIPLINE_CARDS: {
   discipline: ClassDiscipline;
   subtitle: string;
+  coachLabel: string;
   avatar: string;
+  coachAvatar?: string;
+  academyLogo?: string;
 }[] = [
   {
     discipline: 'Jiu-Jitsu',
-    subtitle: 'Tatami · Técnica, grappling y sparring',
+    subtitle: 'SIN EGO BJJ · Lun–Sáb (4 mañana + 5 tarde)',
+    coachLabel: 'Sensei Pepe',
     avatar: TORO_JIUJITSU_AVATAR,
+    coachAvatar: PEPE_SENSEI_AVATAR,
+    academyLogo: SINEGO_LOGO_URL,
   },
   {
     discipline: 'Boxeo',
-    subtitle: 'Sacos, manoplas y acondicionamiento',
+    subtitle: 'Ring, sacos y manoplas · Lun–Sáb (9 clases/día)',
+    coachLabel: 'Coach Diego Morales',
     avatar: TORO_BOXEO_AVATAR,
   },
   {
     discipline: 'Jumping Fitness',
-    subtitle: 'Camas elásticas · Cardio sin impacto',
+    subtitle: 'Camas elásticas · Lun–Sáb (9 clases/día)',
+    coachLabel: 'Sofía Herrero',
     avatar: TORO_JUMPING_AVATAR,
   },
 ];
@@ -77,15 +98,26 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
   cancellationHistory,
   onBookClass,
   onCancelClass,
+  onOpenDisciplineChat,
 }) => {
   const [selectedDiscipline, setSelectedDiscipline] = useState<ClassDiscipline>('Jiu-Jitsu');
-  const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [selectedDay, setSelectedDay] = useState<GymClassSession['day'] | 'ALL'>(() => {
+    const today = getDayLabelFromDate(new Date());
+    return today === 'Dom' ? 'Lun' : today;
+  });
+  const [notice, setNotice] = useState<{
+    text: string;
+    isError?: boolean;
+    chatCoachId?: 'coach-jiujitsu' | 'coach-boxeo';
+  } | null>(null);
 
   // Cancellation modal state
   const [cancellingSession, setCancellingSession] = useState<GymClassSession | null>(null);
   const [selectedReason, setSelectedReason] = useState<string>(CANCEL_REASON_PRESETS[0]);
   const [customReasonNote, setCustomReasonNote] = useState<string>('');
   const [cancelError, setCancelError] = useState<string | null>(null);
+
+  const weekDates = useMemo(() => getCurrentWeekDatesMonSat(new Date()), []);
 
   const disciplineAccessMap = useMemo(() => {
     return {
@@ -108,6 +140,8 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
   }, [profile, paymentHistory]);
 
   const activeAccess = disciplineAccessMap[selectedDiscipline];
+  const activeDisciplineCard =
+    DISCIPLINE_CARDS.find((c) => c.discipline === selectedDiscipline) ?? DISCIPLINE_CARDS[0];
 
   const weeklyClassesForActivity = useMemo(() => {
     return classes
@@ -115,14 +149,33 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
       .sort((a, b) => DAY_ORDER[a.day] - DAY_ORDER[b.day] || a.time.localeCompare(b.time));
   }, [classes, selectedDiscipline]);
 
+  const filteredSessions = useMemo(() => {
+    if (selectedDay === 'ALL') return weeklyClassesForActivity;
+    return weeklyClassesForActivity.filter((c) => c.day === selectedDay);
+  }, [weeklyClassesForActivity, selectedDay]);
+
+  const morningSessions = useMemo(
+    () => filteredSessions.filter((s) => isMorningClassTime(s.time)),
+    [filteredSessions]
+  );
+
+  const afternoonSessions = useMemo(
+    () => filteredSessions.filter((s) => !isMorningClassTime(s.time)),
+    [filteredSessions]
+  );
+
   const myBookedCount = useMemo(
     () => classes.filter((c) => c.isBookedByUser).length,
     [classes]
   );
 
-  const showNotice = (text: string, isError?: boolean) => {
-    setNotice({ text, isError });
-    window.setTimeout(() => setNotice(null), 5000);
+  const showNotice = (
+    text: string,
+    isError?: boolean,
+    chatCoachId?: 'coach-jiujitsu' | 'coach-boxeo'
+  ) => {
+    setNotice({ text, isError, chatCoachId });
+    window.setTimeout(() => setNotice(null), 6500);
   };
 
   const handleBook = (session: GymClassSession) => {
@@ -134,6 +187,18 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
     const err = onBookClass(session.id);
     if (err) {
       showNotice(err, true);
+    } else if (session.discipline === 'Jiu-Jitsu') {
+      showNotice(
+        `¡Plaza confirmada en ${session.title} (${session.day} ${session.time})! Aviso enviado a Sensei Pepe y respuesta automática «OK, let's fight!!!» en tu chat.`,
+        false,
+        'coach-jiujitsu'
+      );
+    } else if (session.discipline === 'Boxeo') {
+      showNotice(
+        `¡Plaza confirmada en ${session.title} (${session.day} ${session.time})! Aviso enviado a Coach Diego y respuesta automática «OK, let's fight!!!» en tu chat.`,
+        false,
+        'coach-boxeo'
+      );
     } else {
       showNotice(
         `Plaza confirmada: ${session.title} (${session.day} ${session.time}). Ya aparece en tu Inicio.`
@@ -162,19 +227,160 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
     setCancelError(null);
   };
 
+  const renderSessionCard = (session: GymClassSession) => {
+    const spotsLeft = Math.max(0, session.capacity - session.bookedCount);
+    const isFull = spotsLeft === 0 && !session.isBookedByUser;
+    const isLocked = !activeAccess.allowed && !session.isBookedByUser;
+    const fillPct = Math.round((session.bookedCount / session.capacity) * 100);
+    const isJiuJitsu = session.discipline === 'Jiu-Jitsu';
+
+    return (
+      <article
+        key={session.id}
+        className={`rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-opacity ${
+          isLocked
+            ? 'bg-[#070A10] border-white/8 opacity-55'
+            : session.isBookedByUser
+              ? 'bg-[#0D121B] border-emerald-500/55'
+              : 'bg-[#0D121B] border-white/10'
+        }`}
+      >
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span
+              className={`font-bold flex items-center gap-1.5 font-mono ${
+                isLocked ? 'text-slate-400' : 'text-[#33C1FF]'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              {session.day} · {session.time} ({session.durationMin} min)
+            </span>
+            <span className="text-slate-400">{session.level}</span>
+          </div>
+
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className={`text-lg sm:text-xl font-bold ${isLocked ? 'text-slate-300' : 'text-white'}`}>
+                {session.title}
+              </h3>
+              <p className="text-xs text-slate-300 mt-1 flex items-center gap-1.5">
+                <UserCheck className="w-3.5 h-3.5 text-[#33C1FF] shrink-0" />
+                <span>
+                  Monitor: <strong className="text-white">{session.instructor}</strong>
+                </span>
+              </p>
+            </div>
+            {isJiuJitsu && (
+              <img
+                src={PEPE_SENSEI_AVATAR}
+                alt="Sensei Pepe con kimono de Jiu-Jitsu"
+                referrerPolicy="no-referrer"
+                className="w-11 h-11 rounded-xl object-cover object-top border border-red-500/45 shrink-0"
+              />
+            )}
+          </div>
+
+          <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">{session.description}</p>
+        </div>
+
+        <div className="space-y-3 pt-3 border-t border-white/8">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-400 flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5" />
+                Plazas
+              </span>
+              <span className="font-mono tabular-nums text-slate-200">
+                {session.bookedCount}/{session.capacity} (
+                {isFull ? 'Completa' : `${spotsLeft} libres`})
+              </span>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-[#131B28] overflow-hidden">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  isLocked
+                    ? 'bg-slate-600'
+                    : isFull
+                      ? 'bg-amber-400'
+                      : session.isBookedByUser
+                        ? 'bg-emerald-400'
+                        : 'bg-[#00A8FF]'
+                }`}
+                style={{ width: `${fillPct}%` }}
+              />
+            </div>
+          </div>
+
+          {session.isBookedByUser ? (
+            <div className="flex items-center gap-2">
+              <div className="flex-1 min-h-[44px] px-3 rounded-xl bg-emerald-950/45 border border-emerald-500/45 text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5">
+                <Check className="w-4 h-4" />
+                Plaza reservada
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCancellingSession(session);
+                  setSelectedReason(CANCEL_REASON_PRESETS[0]);
+                  setCustomReasonNote('');
+                  setCancelError(null);
+                }}
+                aria-label={`Anular clase ${session.title} del ${session.day} ${session.time}`}
+                className="min-h-[44px] px-3.5 rounded-xl bg-rose-600/18 hover:bg-rose-600/30 border border-rose-500/45 text-rose-200 text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                Anular
+              </button>
+            </div>
+          ) : isLocked ? (
+            <button
+              type="button"
+              onClick={() => handleBook(session)}
+              aria-label={`Plan requerido para reservar ${session.title}`}
+              className="w-full min-h-[46px] rounded-xl bg-[#111622] hover:bg-[#171E2E] border border-amber-400/40 text-amber-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Lock className="w-4 h-4 text-amber-300 shrink-0" />
+              Requiere plan {selectedDiscipline} o PREMIUM
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={isFull}
+              onClick={() => handleBook(session)}
+              aria-label={`Reservar plaza en ${session.title} (${session.day} ${session.time})`}
+              className={`w-full min-h-[46px] rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-colors ${
+                isFull
+                  ? 'bg-[#131B28] text-slate-500 border border-white/10 cursor-not-allowed'
+                  : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] cursor-pointer'
+              }`}
+            >
+              {isFull ? (
+                'Clase completa'
+              ) : (
+                <>
+                  <ShieldCheck className="w-4 h-4" />
+                  Reservar plaza
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      </article>
+    );
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold text-[#33C1FF]">
-            Sala Multifunción · Reservas semanales con mensualidad activa
+            Lunes a Sábado · 09:00–13:00 (4 mañana) y 16:00–22:00 (5 tarde)
           </p>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-[0.01em] text-white mt-1">
             Clases Dirigidas
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Reserva tus clases de Jiu-Jitsu, Boxeo o Jumping Fitness según tu mensualidad o plan PREMIUM.
+            Elige disciplina y día de la semana para reservar plaza con tu monitor.
           </p>
         </div>
 
@@ -189,7 +395,7 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
         </div>
       </div>
 
-      {/* Step 1: Activity Selector Cards (Darkened & Locked when not contracted) */}
+      {/* Step 1: Activity Selector Cards */}
       <div
         className="grid grid-cols-1 md:grid-cols-3 gap-4"
         role="tablist"
@@ -229,9 +435,7 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
                   alt={`Avatar Toro ${card.discipline}`}
                   referrerPolicy="no-referrer"
                   className={`w-16 h-16 rounded-xl object-cover border ${
-                    isLocked
-                      ? 'grayscale opacity-50 border-white/15'
-                      : 'border-[#00A8FF]/45'
+                    isLocked ? 'grayscale opacity-50 border-white/15' : 'border-[#00A8FF]/45'
                   }`}
                 />
                 {isLocked && (
@@ -250,16 +454,14 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
                   </p>
                   {isLocked && <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
                 </div>
-                <p className="text-xs text-slate-400 truncate">{card.subtitle}</p>
-                <div className="flex items-center justify-between gap-2 pt-1 text-[11px] font-mono">
+                <p className="text-xs text-slate-300 font-medium truncate">
+                  Monitor: {card.coachLabel}
+                </p>
+                <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] font-mono">
                   <span className={isLocked ? 'text-slate-500 font-semibold' : 'text-[#33C1FF] font-bold'}>
-                    {weeklyCount} clases/sem
+                    {weeklyCount} sesiones/sem
                   </span>
-                  <span
-                    className={`font-semibold ${
-                      isLocked ? 'text-amber-300' : 'text-emerald-400'
-                    }`}
-                  >
+                  <span className={`font-semibold ${isLocked ? 'text-amber-300' : 'text-emerald-400'}`}>
                     {access.badgeText}
                   </span>
                 </div>
@@ -269,7 +471,60 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
         })}
       </div>
 
-      {/* Discipline Access Banner (Locked or Included) */}
+      {/* Instructor & Academy Highlight Strip */}
+      <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
+          <img
+            src={activeDisciplineCard.coachAvatar ?? activeDisciplineCard.avatar}
+            alt={`Monitor ${activeDisciplineCard.coachLabel}`}
+            referrerPolicy="no-referrer"
+            className="w-14 h-14 rounded-xl object-cover object-top border border-white/20 shrink-0"
+          />
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-[#33C1FF]">
+              {selectedDiscipline === 'Jiu-Jitsu'
+                ? 'SIN EGO Brazilian Jiu-Jitsu · FitnessDreams Benidorm'
+                : selectedDiscipline === 'Boxeo'
+                  ? 'FitnessDreams Boxing Club · Ring & Sacos'
+                  : 'Sala Multifunción · Camas Elásticas'}
+            </p>
+            <h2 className="text-lg font-bold text-white leading-tight mt-0.5">
+              Monitor: {activeDisciplineCard.coachLabel}
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              4 clases por la mañana (09:00–13:00) y 5 clases por la tarde (16:00–22:00) de Lunes a Sábado.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          {selectedDiscipline === 'Jiu-Jitsu' && (
+            <img
+              src={SINEGO_LOGO_URL}
+              alt="Logo SIN EGO Brazilian Jiu-Jitsu"
+              referrerPolicy="no-referrer"
+              className="w-12 h-12 rounded-full object-cover border border-red-500/50 bg-white shrink-0"
+            />
+          )}
+          {onOpenDisciplineChat &&
+            (selectedDiscipline === 'Jiu-Jitsu' || selectedDiscipline === 'Boxeo') && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenDisciplineChat(
+                    selectedDiscipline === 'Jiu-Jitsu' ? 'coach-jiujitsu' : 'coach-boxeo'
+                  )
+                }
+                className="min-h-[44px] px-4 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-xs font-bold text-white flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <MessageSquare className="w-4 h-4 text-[#33C1FF]" />
+                Chat con {selectedDiscipline === 'Jiu-Jitsu' ? 'Sensei Pepe' : 'Coach Diego'}
+              </button>
+            )}
+        </div>
+      </div>
+
+      {/* Discipline Access Banner */}
       {!activeAccess.allowed ? (
         <div
           role="alert"
@@ -280,173 +535,146 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
             <p className="text-sm font-bold text-amber-200">
               Acceso restringido a {selectedDiscipline} · Plan mensual requerido
             </p>
-            <p className="text-xs text-amber-100/90 leading-relaxed">
-              {activeAccess.reason}
-            </p>
+            <p className="text-xs text-amber-100/90 leading-relaxed">{activeAccess.reason}</p>
           </div>
         </div>
       ) : (
-        <div className="rounded-2xl bg-[#0D121B] border border-emerald-500/30 px-4 py-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-xs">
-            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span className="text-slate-200">
-              <strong className="text-emerald-300">{activeAccess.badgeText}</strong> · Puedes reservar libremente las sesiones de {selectedDiscipline} mientras tu mensualidad esté al día.
-            </span>
-          </div>
+        <div className="rounded-2xl bg-[#0D121B] border border-emerald-500/30 px-4 py-3 flex items-center gap-2.5 text-xs">
+          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span className="text-slate-200">
+            <strong className="text-emerald-300">{activeAccess.badgeText}</strong> · Reserva cualquiera de las 9 clases diarias de {selectedDiscipline} (Lun–Sáb).
+          </span>
         </div>
       )}
 
       {notice && (
         <div
           role={notice.isError ? 'alert' : 'status'}
-          className={`rounded-xl px-4 py-3 text-sm border ${
+          className={`rounded-xl px-4 py-3 text-sm border flex flex-wrap items-center justify-between gap-3 ${
             notice.isError
               ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
               : 'bg-[#00A8FF]/15 border-[#00A8FF]/40 text-white'
           }`}
         >
-          {notice.text}
+          <span>{notice.text}</span>
+          {notice.chatCoachId && onOpenDisciplineChat && (
+            <button
+              type="button"
+              onClick={() => onOpenDisciplineChat(notice.chatCoachId!)}
+              className="min-h-[38px] px-3.5 rounded-lg bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Abrir chat
+            </button>
+          )}
         </div>
       )}
 
-      {/* Step 2: All Weekly Sessions of the Selected Activity */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xl font-bold text-white">
-            Horario semanal de {selectedDiscipline} ({weeklyClassesForActivity.length} sesiones)
+      {/* Mon–Sat Day Selector Bar */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-bold text-white">
+            Horario semanal · {selectedDiscipline}
           </h2>
-          <span className="text-xs text-slate-400">Lunes a Sábado</span>
+          <span className="text-xs text-slate-400 font-mono">
+            {filteredSessions.length} clases mostradas
+          </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {weeklyClassesForActivity.map((session) => {
-            const spotsLeft = Math.max(0, session.capacity - session.bookedCount);
-            const isFull = spotsLeft === 0 && !session.isBookedByUser;
-            const isLocked = !activeAccess.allowed && !session.isBookedByUser;
-            const fillPct = Math.round((session.bookedCount / session.capacity) * 100);
-
+        <div
+          className="grid grid-cols-4 sm:grid-cols-7 gap-2"
+          role="tablist"
+          aria-label="Filtrar clases por día de la semana"
+        >
+          {WEEK_DAYS_MON_SAT.map((day) => {
+            const info = weekDates[day];
+            const active = selectedDay === day;
+            const dayBookedByMe = weeklyClassesForActivity.some(
+              (s) => s.day === day && s.isBookedByUser
+            );
             return (
-              <article
-                key={session.id}
-                className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 transition-opacity ${
-                  isLocked
-                    ? 'bg-[#070A10] border-white/8 opacity-55'
-                    : session.isBookedByUser
-                      ? 'bg-[#0D121B] border-[#00A8FF]/60'
-                      : 'bg-[#0D121B] border-white/10'
+              <button
+                key={day}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSelectedDay(day)}
+                className={`min-h-[58px] rounded-xl border px-2 py-2 flex flex-col items-center justify-center transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#00A8FF] border-[#00A8FF] text-[#04070D]'
+                    : 'bg-[#0D121B] border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
                 }`}
               >
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span
-                      className={`font-bold flex items-center gap-1.5 font-mono ${
-                        isLocked ? 'text-slate-400' : 'text-[#33C1FF]'
-                      }`}
-                    >
-                      <Clock className="w-3.5 h-3.5" />
-                      {session.day} · {session.time} ({session.durationMin} min)
-                    </span>
-                    <span className="text-slate-400">{session.level}</span>
-                  </div>
-
-                  <div>
-                    <h3 className={`text-xl font-bold ${isLocked ? 'text-slate-300' : 'text-white'}`}>
-                      {session.title}
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Coach {session.instructor} · Sala Multifunción
-                    </p>
-                  </div>
-
-                  <p className="text-sm text-slate-300 leading-relaxed">{session.description}</p>
-                </div>
-
-                <div className="space-y-3 pt-3 border-t border-white/8">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-400 flex items-center gap-1.5">
-                        <Users className="w-3.5 h-3.5" />
-                        Plazas
-                      </span>
-                      <span className="font-mono tabular-nums text-slate-200">
-                        {session.bookedCount}/{session.capacity} (
-                        {isFull ? 'Completa' : `${spotsLeft} libres`})
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 rounded-full bg-[#131B28] overflow-hidden">
-                      <div
-                        className={`h-full transition-all duration-300 ${
-                          isLocked
-                            ? 'bg-slate-600'
-                            : isFull
-                              ? 'bg-amber-400'
-                              : 'bg-[#00A8FF]'
-                        }`}
-                        style={{ width: `${fillPct}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  {session.isBookedByUser ? (
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1 min-h-[44px] px-3 rounded-xl bg-emerald-950/45 border border-emerald-500/45 text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5">
-                        <Check className="w-4 h-4" />
-                        Plaza reservada
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCancellingSession(session);
-                          setSelectedReason(CANCEL_REASON_PRESETS[0]);
-                          setCustomReasonNote('');
-                          setCancelError(null);
-                        }}
-                        aria-label={`Anular clase ${session.title} del ${session.day} ${session.time}`}
-                        className="min-h-[44px] px-3.5 rounded-xl bg-rose-600/18 hover:bg-rose-600/30 border border-rose-500/45 text-rose-200 text-xs font-bold cursor-pointer whitespace-nowrap"
-                      >
-                        Anular clase
-                      </button>
-                    </div>
-                  ) : isLocked ? (
-                    <button
-                      type="button"
-                      onClick={() => handleBook(session)}
-                      aria-label={`Plan requerido para reservar ${session.title}`}
-                      className="w-full min-h-[46px] rounded-xl bg-[#111622] hover:bg-[#171E2E] border border-amber-400/40 text-amber-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <Lock className="w-4 h-4 text-amber-300 shrink-0" />
-                      Requiere plan {selectedDiscipline} o PREMIUM
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={isFull}
-                      onClick={() => handleBook(session)}
-                      aria-label={`Reservar plaza en ${session.title} (${session.day} ${session.time})`}
-                      className={`w-full min-h-[46px] rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-colors ${
-                        isFull
-                          ? 'bg-[#131B28] text-slate-500 border border-white/10 cursor-not-allowed'
-                          : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] cursor-pointer'
-                      }`}
-                    >
-                      {isFull ? (
-                        'Clase completa'
-                      ) : (
-                        <>
-                          <ShieldCheck className="w-4 h-4" />
-                          Reservar plaza
-                        </>
-                      )}
-                    </button>
-                  )}
-                </div>
-              </article>
+                <span className={`text-[11px] font-bold ${active ? 'text-[#04070D]' : 'text-slate-400'}`}>
+                  {day}
+                </span>
+                <span className="text-base font-black font-mono leading-tight">
+                  {info.dateNum}
+                </span>
+                {dayBookedByMe && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full mt-0.5 ${
+                      active ? 'bg-[#04070D]' : 'bg-emerald-400'
+                    }`}
+                  />
+                )}
+              </button>
             );
           })}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedDay === 'ALL'}
+            onClick={() => setSelectedDay('ALL')}
+            className={`min-h-[58px] rounded-xl border px-2 py-2 flex flex-col items-center justify-center transition-colors cursor-pointer ${
+              selectedDay === 'ALL'
+                ? 'bg-[#00A8FF] border-[#00A8FF] text-[#04070D]'
+                : 'bg-[#0D121B] border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
+            }`}
+          >
+            <span className="text-[11px] font-bold">Semana</span>
+            <span className="text-sm font-black font-mono leading-tight">Lun–Sáb</span>
+          </button>
         </div>
       </div>
 
-      {/* Recent Cancellations Log (if any) */}
+      {/* Morning Block: 09:00–13:00 (4 clases) */}
+      {morningSessions.length > 0 && (
+        <section className="space-y-3" aria-label="Clases de mañana">
+          <div className="flex items-center justify-between border-b border-white/10 pb-2">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Sun className="w-4 h-4 text-amber-300" />
+              Turno Mañana · 09:00 a 13:00
+            </h3>
+            <span className="text-xs font-mono text-slate-400">
+              {morningSessions.length} {morningSessions.length === 1 ? 'clase' : 'clases'}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {morningSessions.map(renderSessionCard)}
+          </div>
+        </section>
+      )}
+
+      {/* Afternoon Block: 16:00–22:00 (5 clases) */}
+      {afternoonSessions.length > 0 && (
+        <section className="space-y-3" aria-label="Clases de tarde">
+          <div className="flex items-center justify-between border-b border-white/10 pb-2">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Moon className="w-4 h-4 text-[#33C1FF]" />
+              Turno Tarde · 16:00 a 22:00
+            </h3>
+            <span className="text-xs font-mono text-slate-400">
+              {afternoonSessions.length} {afternoonSessions.length === 1 ? 'clase' : 'clases'}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {afternoonSessions.map(renderSessionCard)}
+          </div>
+        </section>
+      )}
+
+      {/* Recent Cancellations Log */}
       {cancellationHistory.length > 0 && (
         <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-3">
           <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -488,14 +716,14 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
                   {cancellingSession.title} ({cancellingSession.day} {cancellingSession.time})
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Indica el motivo para liberar tu plaza y avisar al instructor.
+                  Indica el motivo para liberar tu plaza y avisar al monitor.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setCancellingSession(null)}
                 aria-label="Cerrar diálogo de anulación"
-                className="min-h-[38px] min-w-[38px] rounded-lg bg-white/6 hover:bg-white/12 text-slate-300 flex items-center justify-center cursor-pointer"
+                className="min-h-[44px] min-w-[44px] rounded-lg bg-white/6 hover:bg-white/12 text-slate-300 flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -512,7 +740,7 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
                       type="button"
                       onClick={() => setSelectedReason(reason)}
                       aria-pressed={active}
-                      className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold border text-left cursor-pointer ${
+                      className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold border text-left cursor-pointer ${
                         active
                           ? 'bg-rose-500/20 border-rose-400 text-white'
                           : 'bg-[#06080D] border-white/10 text-slate-300 hover:text-white'
@@ -535,7 +763,7 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
                 value={customReasonNote}
                 onChange={(e) => setCustomReasonNote(e.target.value)}
                 placeholder="Ej. Salgo tarde del trabajo, me apunto al jueves"
-                className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-rose-400"
+                className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-rose-400"
               />
             </div>
 
@@ -549,13 +777,13 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
               <button
                 type="button"
                 onClick={() => setCancellingSession(null)}
-                className="min-h-[42px] px-4 rounded-xl bg-white/8 text-slate-200 text-xs font-semibold cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-white/8 text-slate-200 text-xs font-semibold cursor-pointer"
               >
                 Mantener plaza
               </button>
               <button
                 type="submit"
-                className="min-h-[42px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
               >
                 Confirmar anulación
               </button>

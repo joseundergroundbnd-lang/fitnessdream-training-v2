@@ -413,7 +413,14 @@ export interface MemberProfile {
 
 export type MainTab = 'inicio' | 'entreno' | 'clases' | 'mapa' | 'club';
 
-export type AppWorkspaceMode = 'socio' | 'coach' | 'direccion' | 'lector' | 'foto';
+export type AppWorkspaceMode =
+  | 'socio'
+  | 'coach'
+  | 'coach-jiujitsu'
+  | 'coach-boxeo'
+  | 'direccion'
+  | 'lector'
+  | 'foto';
 
 export interface ClubMemberRecord {
   id: string;

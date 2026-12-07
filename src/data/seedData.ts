@@ -26,11 +26,25 @@ import type {
   StrengthLiftAttempt,
 } from '../types/gym';
 
+import { generateFullWeeklyClassSchedule } from '../utils/disciplineCoachLogic';
+
 export const COACH_JAVI_AVATAR =
   '/src/assets/images/javi_coach_uniform_1795535654213.jpg';
 
 export const COACH_JOEL_AVATAR =
   '/src/assets/images/joel_coach_uniform_1795613383080.jpg';
+
+export const PEPE_SENSEI_AVATAR =
+  '/src/assets/images/pepe_sensei_kimono_1796645103866.jpg';
+
+export const SINEGO_LOGO_URL =
+  '/assets/aistudio/sinego_d71726c8.jpeg';
+
+export const JIUJITSU_BANNER_URL =
+  '/src/assets/images/jiujitsu_class_banner_1796645100611.jpg';
+
+export const BOXEO_BANNER_URL =
+  '/src/assets/images/boxeo_class_banner_1796645101661.jpg';
 
 export const TORO_JIUJITSU_AVATAR =
   '/src/assets/images/toro_avatar_jiujitsu_1795893745555.jpg';
@@ -90,6 +104,25 @@ export const COACH_TEAM: CoachProfile[] = [
   },
 ];
 
+export const DISCIPLINE_COACH_PROFILES: Record<'coach-jiujitsu' | 'coach-boxeo', CoachProfile> = {
+  'coach-jiujitsu': {
+    id: 'coach-jiujitsu',
+    name: 'Sensei Pepe',
+    role: 'Head Coach · SIN EGO Brazilian Jiu-Jitsu',
+    specialty: 'Brazilian Jiu-Jitsu (Gi & No-Gi) · Tatami FitnessDreams',
+    avatarUrl: PEPE_SENSEI_AVATAR,
+    accessLevel: 'App Coach Jiu-Jitsu · Clases y Alumnos',
+  },
+  'coach-boxeo': {
+    id: 'coach-boxeo',
+    name: 'Coach Diego Morales',
+    role: 'Head Coach · FitnessDreams Boxeo',
+    specialty: 'Boxeo Técnico · Saco · Manoplas · Sparring Controlado',
+    avatarUrl: TORO_BOXEO_AVATAR,
+    accessLevel: 'App Coach Boxeo · Clases y Alumnos',
+  },
+};
+
 export const RECEPTION_CHAT_PROFILE: CoachProfile = {
   id: 'recepcion',
   name: 'Recepción y Dirección',
@@ -122,22 +155,25 @@ export const INITIAL_STAFF_EMPLOYEES: StaffEmployee[] = [
     defaultShiftLabel: '08:00 - 16:00',
   },
   {
-    id: 'emp-tiago',
-    name: 'Prof. Tiago Silva',
-    role: 'Instructor Toro Jiu-Jitsu',
-    defaultShiftLabel: '18:00 - 21:30',
+    id: 'emp-pepe',
+    name: 'Sensei Pepe',
+    role: 'Instructor SIN EGO Jiu-Jitsu',
+    avatarUrl: PEPE_SENSEI_AVATAR,
+    defaultShiftLabel: '09:00 - 13:00 / 16:00 - 22:00',
   },
   {
     id: 'emp-diego',
     name: 'Diego Morales',
     role: 'Instructor Toro Boxeo',
-    defaultShiftLabel: '18:30 - 21:00',
+    avatarUrl: TORO_BOXEO_AVATAR,
+    defaultShiftLabel: '09:00 - 13:00 / 16:00 - 22:00',
   },
   {
     id: 'emp-sofia',
     name: 'Sofía Herrero',
     role: 'Instructora Toro Jumping',
-    defaultShiftLabel: '18:00 - 21:15',
+    avatarUrl: TORO_JUMPING_AVATAR,
+    defaultShiftLabel: '09:00 - 13:00 / 16:00 - 22:00',
   },
 ];
 
@@ -730,209 +766,7 @@ export const INITIAL_ACTIVE_WORKOUT: ActiveExercise[] = [
   },
 ];
 
-export const INITIAL_CLASSES: GymClassSession[] = [
-  // Jiu-Jitsu (semana completa)
-  {
-    id: 'cls-jj-1',
-    discipline: 'Jiu-Jitsu',
-    title: 'Brazilian Jiu-Jitsu Fundamentos (Gi)',
-    instructor: 'Prof. Tiago Silva',
-    day: 'Lun',
-    time: '18:30',
-    durationMin: 75,
-    capacity: 18,
-    bookedCount: 12,
-    isBookedByUser: false,
-    level: 'Todos los niveles',
-    description: 'Guardia, control posicional y técnica base con kimono en el tatami multifunción.',
-  },
-  {
-    id: 'cls-3',
-    discipline: 'Jiu-Jitsu',
-    title: 'Brazilian Jiu-Jitsu (Gi)',
-    instructor: 'Prof. Tiago Silva',
-    day: 'Mar',
-    time: '18:30',
-    durationMin: 75,
-    capacity: 18,
-    bookedCount: 13,
-    isBookedByUser: false,
-    level: 'Todos los niveles',
-    description: 'Fundamentos de control posicional, escapes y técnica de suelo en el tatami multifunción.',
-  },
-  {
-    id: 'cls-6',
-    discipline: 'Jiu-Jitsu',
-    title: 'Jiu-Jitsu No-Gi Grappling',
-    instructor: 'Prof. Tiago Silva',
-    day: 'Jue',
-    time: '19:30',
-    durationMin: 75,
-    capacity: 18,
-    bookedCount: 12,
-    isBookedByUser: false,
-    level: 'Intermedio / Avanzado',
-    description: 'Transiciones rápidas, derribos seguros y estrategia de sumisión sin kimono.',
-  },
-  {
-    id: 'cls-jj-4',
-    discipline: 'Jiu-Jitsu',
-    title: 'Open Mat & Técnica Guiada',
-    instructor: 'Prof. Tiago Silva',
-    day: 'Sáb',
-    time: '10:00',
-    durationMin: 75,
-    capacity: 20,
-    bookedCount: 9,
-    isBookedByUser: false,
-    level: 'Todos los niveles',
-    description: 'Rondas controladas y resolución de dudas técnicas en grupo.',
-  },
-
-  // Boxeo (semana completa)
-  {
-    id: 'cls-1',
-    discipline: 'Boxeo',
-    title: 'Boxeo Técnico & Saco',
-    instructor: 'Diego Morales',
-    day: 'Lun',
-    time: '19:00',
-    durationMin: 60,
-    capacity: 14,
-    bookedCount: 11,
-    isBookedByUser: false,
-    level: 'Todos los niveles',
-    description: 'Trabajo de guardia, desplazamientos, combinaciones en saco pesado y acondicionamiento.',
-  },
-  {
-    id: 'cls-5',
-    discipline: 'Boxeo',
-    title: 'Boxing Fit Funcional',
-    instructor: 'Diego Morales',
-    day: 'Mié',
-    time: '19:00',
-    durationMin: 60,
-    capacity: 14,
-    bookedCount: 9,
-    isBookedByUser: false,
-    level: 'Iniciación',
-    description: 'Sin contacto directo: técnica limpia, coordinación y descarga total de estrés.',
-  },
-  {
-    id: 'cls-bx-3',
-    discipline: 'Boxeo',
-    title: 'Boxeo Combinaciones & Manoplas',
-    instructor: 'Diego Morales',
-    day: 'Vie',
-    time: '19:30',
-    durationMin: 60,
-    capacity: 14,
-    bookedCount: 10,
-    isBookedByUser: false,
-    level: 'Todos los niveles',
-    description: 'Ritmo de asaltos, defensa activa y trabajo por parejas con manoplas.',
-  },
-  {
-    id: 'cls-8',
-    discipline: 'Boxeo',
-    title: 'Sparring Controlado & Técnica',
-    instructor: 'Diego Morales',
-    day: 'Sáb',
-    time: '11:00',
-    durationMin: 60,
-    capacity: 12,
-    bookedCount: 7,
-    isBookedByUser: false,
-    level: 'Intermedio / Avanzado',
-    description: 'Defensa, lectura de distancia y asaltos guiados bajo supervisión técnica.',
-  },
-
-  // Jumping Fitness (semana completa)
-  {
-    id: 'cls-2',
-    discipline: 'Jumping Fitness',
-    title: 'Body Jump Power',
-    instructor: 'Sofía Herrero',
-    day: 'Lun',
-    time: '20:15',
-    durationMin: 50,
-    capacity: 16,
-    bookedCount: 14,
-    isBookedByUser: true,
-    level: 'Todos los niveles',
-    description: 'Entrenamiento cardiovascular explosivo en cama elástica protegiendo rodillas y espalda.',
-  },
-  {
-    id: 'cls-4',
-    discipline: 'Jumping Fitness',
-    title: 'Jumping Core & Glúteo',
-    instructor: 'Sofía Herrero',
-    day: 'Mar',
-    time: '20:00',
-    durationMin: 50,
-    capacity: 16,
-    bookedCount: 16,
-    isBookedByUser: false,
-    level: 'Todos los niveles',
-    description: 'Intervalos de alta energía en trampolín combinados con bloque final de core.',
-  },
-  {
-    id: 'cls-jp-3',
-    discipline: 'Jumping Fitness',
-    title: 'Jumping Cardio Burn',
-    instructor: 'Sofía Herrero',
-    day: 'Jue',
-    time: '18:30',
-    durationMin: 50,
-    capacity: 16,
-    bookedCount: 11,
-    isBookedByUser: false,
-    level: 'Todos los niveles',
-    description: 'Coreografías en cama elástica de alta quema calórica con música electrónica.',
-  },
-  {
-    id: 'cls-7',
-    discipline: 'Jumping Fitness',
-    title: 'Body Jump Neon Friday',
-    instructor: 'Sofía Herrero',
-    day: 'Vie',
-    time: '18:30',
-    durationMin: 55,
-    capacity: 16,
-    bookedCount: 10,
-    isBookedByUser: false,
-    level: 'Todos los niveles',
-    description: 'Sesión especial con iluminación azul eléctrica y coreografías de resistencia total.',
-  },
-  {
-    id: 'cls-jj-low',
-    discipline: 'Jiu-Jitsu',
-    title: 'Toro Jiu-Jitsu Mediodía',
-    instructor: 'Prof. Tiago Silva',
-    day: 'Mar',
-    time: '13:30',
-    durationMin: 60,
-    capacity: 16,
-    bookedCount: 2,
-    isBookedByUser: false,
-    level: 'Todos los niveles',
-    description: 'Sesión técnica de mediodía (baja ocupación: revisar horario o reforzar difusión).',
-  },
-  {
-    id: 'cls-jp-low',
-    discipline: 'Jumping Fitness',
-    title: 'Toro Jumping Mañana',
-    instructor: 'Sofía Herrero',
-    day: 'Jue',
-    time: '08:30',
-    durationMin: 50,
-    capacity: 18,
-    bookedCount: 3,
-    isBookedByUser: false,
-    level: 'Todos los niveles',
-    description: 'Sesión matutina en cama elástica (baja ocupación: valorar cambio de franja).',
-  },
-];
+export const INITIAL_CLASSES: GymClassSession[] = generateFullWeeklyClassSchedule();
 
 export const INITIAL_CHALLENGE_LEADERBOARD: ChallengeAttempt[] = [
   {

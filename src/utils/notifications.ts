@@ -18,7 +18,7 @@ export function getNotificationPermissionState(): NotificationPermissionState {
 }
 
 export function shouldNotifyIncomingMessage(params: {
-  viewerMode: 'socio' | 'coach' | 'direccion' | 'lector' | 'foto';
+  viewerMode: 'socio' | 'coach' | 'coach-jiujitsu' | 'coach-boxeo' | 'direccion' | 'lector' | 'foto';
   message: {
     id: string;
     senderRole: 'socio' | 'coach';
@@ -83,7 +83,7 @@ export function formatIncomingRoutineNotification(routine: {
 }
 
 export function shouldNotifyNewMember(params: {
-  viewerMode: 'socio' | 'coach' | 'direccion' | 'lector' | 'foto';
+  viewerMode: 'socio' | 'coach' | 'coach-jiujitsu' | 'coach-boxeo' | 'direccion' | 'lector' | 'foto';
   member: { id: string; uid?: string };
   currentUid?: string | null;
   seenIds: Set<string>;

@@ -18,7 +18,14 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { COACH_TEAM, RECEPTION_CHAT_PROFILE, TELJU_LOGO_URL } from '../data/seedData';
+import {
+  COACH_TEAM,
+  DISCIPLINE_COACH_PROFILES,
+  RECEPTION_CHAT_PROFILE,
+  SINEGO_LOGO_URL,
+  TELJU_LOGO_URL,
+} from '../data/seedData';
+import { buildStudentConfirmAttendanceReply } from '../utils/disciplineCoachLogic';
 import { getMachineByCode, TELJU_MACHINES } from '../data/teljuCatalog';
 import type {
   ActiveExercise,
@@ -82,6 +89,8 @@ interface WorkoutViewProps {
   onTestNotification?: () => Promise<void>;
   requestedSubtab?: 'activo' | 'coach' | 'mensajes' | 'catalogo' | null;
   onConsumeRequestedSubtab?: () => void;
+  requestedDisciplineChatId?: 'coach-jiujitsu' | 'coach-boxeo' | null;
+  onConsumeRequestedDisciplineChat?: () => void;
   clubOperationsConfig?: ClubOperationsConfig;
 }
 
@@ -108,15 +117,35 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
   onTestNotification,
   requestedSubtab,
   onConsumeRequestedSubtab,
+  requestedDisciplineChatId,
+  onConsumeRequestedDisciplineChat,
   clubOperationsConfig,
 }) => {
   const [mode, setMode] = useState<'libre' | 'coach'>(
-    requestedSubtab === 'coach' || requestedSubtab === 'mensajes' ? 'coach' : 'libre'
+    requestedSubtab === 'coach' ||
+      requestedSubtab === 'mensajes' ||
+      Boolean(requestedDisciplineChatId)
+      ? 'coach'
+      : 'libre'
   );
-  const [coachWindowTab, setCoachWindowTab] = useState<'chat' | 'rutinas' | 'recepcion'>(
-    requestedSubtab === 'mensajes' ? 'chat' : 'rutinas'
+  const [coachWindowTab, setCoachWindowTab] = useState<
+    'chat' | 'rutinas' | 'recepcion' | 'coach-jiujitsu' | 'coach-boxeo'
+  >(
+    requestedDisciplineChatId
+      ? requestedDisciplineChatId
+      : requestedSubtab === 'mensajes'
+        ? 'chat'
+        : 'rutinas'
   );
   const [selectedCoachWindowOpen, setSelectedCoachWindowOpen] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (!requestedDisciplineChatId) return;
+    setMode('coach');
+    setCoachWindowTab(requestedDisciplineChatId);
+    setSelectedCoachWindowOpen(true);
+    onConsumeRequestedDisciplineChat?.();
+  }, [requestedDisciplineChatId, onConsumeRequestedDisciplineChat]);
 
   useEffect(() => {
     if (!requestedSubtab) return;
@@ -1162,7 +1191,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                 </div>
 
                 <div
-                  className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0D121B] border border-white/10 self-start"
+                  className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#0D121B] border border-white/10 self-start"
                   role="tablist"
                   aria-label="Opciones con el Coach seleccionado"
                 >
@@ -1171,20 +1200,20 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                     role="tab"
                     aria-selected={coachWindowTab === 'rutinas'}
                     onClick={() => setCoachWindowTab('rutinas')}
-                    className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
                       coachWindowTab === 'rutinas'
                         ? 'bg-[#00A8FF] text-[#04070D]'
                         : 'text-slate-300 hover:text-white'
                     }`}
                   >
-                    Todas las rutinas ({coachRoutines.length})
+                    Rutinas ({coachRoutines.length})
                   </button>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={coachWindowTab === 'chat'}
                     onClick={() => setCoachWindowTab('chat')}
-                    className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
                       coachWindowTab === 'chat'
                         ? 'bg-[#00A8FF] text-[#04070D]'
                         : 'text-slate-300 hover:text-white'
@@ -1195,15 +1224,41 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                   <button
                     type="button"
                     role="tab"
+                    aria-selected={coachWindowTab === 'coach-jiujitsu'}
+                    onClick={() => setCoachWindowTab('coach-jiujitsu')}
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
+                      coachWindowTab === 'coach-jiujitsu'
+                        ? 'bg-red-600 text-white'
+                        : 'text-red-300 hover:text-white'
+                    }`}
+                  >
+                    Sensei Pepe (BJJ)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={coachWindowTab === 'coach-boxeo'}
+                    onClick={() => setCoachWindowTab('coach-boxeo')}
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
+                      coachWindowTab === 'coach-boxeo'
+                        ? 'bg-red-600 text-white'
+                        : 'text-rose-200 hover:text-white'
+                    }`}
+                  >
+                    Coach Boxeo
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
                     aria-selected={coachWindowTab === 'recepcion'}
                     onClick={() => setCoachWindowTab('recepcion')}
-                    className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
                       coachWindowTab === 'recepcion'
                         ? 'bg-amber-400 text-[#04070D]'
                         : 'text-amber-200/90 hover:text-white'
                     }`}
                   >
-                    Chat Recepción (dudas)
+                    Recepción
                   </button>
                 </div>
               </div>
@@ -1278,17 +1333,81 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                   />
                 )}
 
-                {/* Tab A2: General Reception Chat (Dudas, cuotas, bonos — NO rutinas) */}
+                {/* Tab A2: General Reception Chat (Dudas, cuotas, pases — NO rutinas) */}
                 {coachWindowTab === 'recepcion' && (
                   <div className="space-y-3">
                     <div className="rounded-xl bg-amber-950/30 border border-amber-400/35 px-4 py-3 text-xs text-amber-100">
                       <strong className="text-amber-300">Recepción FitnessDreams:</strong> escríbenos
-                      aquí para dudas de cuotas, bonos Toro, horarios o reservas. Para rutinas usa la
+                      aquí para dudas de cuotas, pases de cortesía, horarios o taquillas. Para rutinas usa la
                       pestaña de tu Coach.
                     </div>
                     <CoachMessageThread
                       viewerRole="member"
                       coach={RECEPTION_CHAT_PROFILE}
+                      memberId="current-user"
+                      memberName={profile.name}
+                      memberAvatar={profile.avatarUrl}
+                      messages={directMessages}
+                      onSendMessage={onSendDirectMessage}
+                      isCloudConnected={Boolean(authUser)}
+                      onConnectGoogle={onSignInGoogle}
+                      notificationPermission={notificationPermission}
+                      onRequestNotificationPermission={onRequestNotificationPermission}
+                      onTestNotification={onTestNotification}
+                    />
+                  </div>
+                )}
+
+                {/* Tab A3: Sensei Pepe (SIN EGO Jiu-Jitsu) & Coach Diego (Boxeo) Direct Chats */}
+                {(coachWindowTab === 'coach-jiujitsu' || coachWindowTab === 'coach-boxeo') && (
+                  <div className="space-y-3">
+                    <div className="rounded-xl bg-red-950/35 border border-red-500/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {coachWindowTab === 'coach-jiujitsu' && (
+                          <img
+                            src={SINEGO_LOGO_URL}
+                            alt="Logo SIN EGO Jiu-Jitsu"
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-full object-cover bg-white border border-red-500/60 shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-red-300">
+                            {coachWindowTab === 'coach-jiujitsu'
+                              ? 'Sensei Pepe · SIN EGO Brazilian Jiu-Jitsu'
+                              : 'Coach Diego Morales · FitnessDreams Boxeo'}
+                          </p>
+                          <p className="text-[11px] text-slate-300">
+                            Aquí recibes la respuesta «OK, let&apos;s fight!!!» al reservar y los avisos de confirmación antes de clase.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const disc =
+                            coachWindowTab === 'coach-jiujitsu' ? 'Jiu-Jitsu' : 'Boxeo';
+                          void onSendDirectMessage({
+                            coachId: coachWindowTab,
+                            memberId: 'current-user',
+                            senderRole: 'member',
+                            senderName: profile.name,
+                            senderAvatar: profile.avatarUrl,
+                            kind: 'text',
+                            text: buildStudentConfirmAttendanceReply(disc),
+                            topicTag: 'Seguimiento',
+                          });
+                          showToast('¡Asistencia confirmada con tu monitor!');
+                        }}
+                        className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        Confirmo asistencia ✅
+                      </button>
+                    </div>
+                    <CoachMessageThread
+                      viewerRole="member"
+                      coach={DISCIPLINE_COACH_PROFILES[coachWindowTab]}
                       memberId="current-user"
                       memberName={profile.name}
                       memberAvatar={profile.avatarUrl}

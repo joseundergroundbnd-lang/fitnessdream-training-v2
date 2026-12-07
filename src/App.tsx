@@ -24,6 +24,7 @@ import { ClassesView } from './components/ClassesView';
 import { ClubView } from './components/ClubView';
 import type { SendDirectMessageResult } from './components/CoachMessageThread';
 import { CoachRoutineBuilder } from './components/CoachRoutineBuilder';
+import { DisciplineCoachAppView } from './components/DisciplineCoachAppView';
 import { GymMapView } from './components/GymMapView';
 import { HomeView } from './components/HomeView';
 import { MemberProfileModal } from './components/MemberProfileModal';
@@ -167,6 +168,7 @@ import {
   INITIAL_COMPLETED_WORKOUTS,
   INITIAL_DIRECT_MESSAGES,
   INITIAL_GUEST_PASSES,
+  DISCIPLINE_COACH_PROFILES,
   INITIAL_GYM_BRO_MESSAGES,
   INITIAL_HABITS,
   INITIAL_MEMBER_PROFILE,
@@ -177,7 +179,15 @@ import {
   INITIAL_STAFF_EMPLOYEES,
   INITIAL_STAFF_TIME_LOGS,
   INITIAL_STRENGTH_LEADERBOARD,
+  PEPE_SENSEI_AVATAR,
+  TORO_BOXEO_AVATAR,
 } from './data/seedData';
+import {
+  buildCoachAutoReplyMessage,
+  buildStudentBookingMartialMessage,
+  getDisciplineCoachId,
+  loadDisciplineCoachSettings,
+} from './utils/disciplineCoachLogic';
 import { getMachineByCode } from './data/teljuCatalog';
 import type {
   AccountingTransaction,
@@ -355,6 +365,12 @@ function getInitialWorkspaceMode(): AppWorkspaceMode {
   const mode = new URLSearchParams(window.location.search).get('mode');
   if (mode === 'lector') return 'lector';
   if (mode === 'direccion') return 'direccion';
+  if (mode === 'coach-jiujitsu' || mode === 'jiujitsu' || mode === 'pepe') {
+    return 'coach-jiujitsu';
+  }
+  if (mode === 'coach-boxeo' || mode === 'boxeo') {
+    return 'coach-boxeo';
+  }
   if (mode === 'coach' || mode === 'coach-javi' || mode === 'coach-joel') return 'coach';
   return 'socio';
 }
@@ -381,7 +397,9 @@ function loadInitialState(): PersistedState {
     modeParam === 'lector' ||
     modeParam === 'coach' ||
     modeParam === 'coach-javi' ||
-    modeParam === 'coach-joel';
+    modeParam === 'coach-joel' ||
+    modeParam === 'coach-jiujitsu' ||
+    modeParam === 'coach-boxeo';
 
   const defaults: PersistedState = {
     activeCoachId: urlCoachId ?? COACH_TEAM[0].id,
@@ -478,7 +496,9 @@ function loadInitialState(): PersistedState {
       coachRoutines: mergedRoutines,
       profile: mergedProfile,
       classes:
-        Array.isArray(parsed.classes) && parsed.classes.length >= 14
+        Array.isArray(parsed.classes) &&
+        parsed.classes.length >= 150 &&
+        parsed.classes.some((c) => c.instructor.includes('Sensei Pepe'))
           ? parsed.classes
           : defaults.classes,
       classCancellations: Array.isArray(parsed.classCancellations)
@@ -515,7 +535,17 @@ function loadInitialState(): PersistedState {
           : defaults.clubOperationsConfig,
       staffEmployees:
         Array.isArray(parsed.staffEmployees) && parsed.staffEmployees.length > 0
-          ? parsed.staffEmployees
+          ? parsed.staffEmployees.map((emp) =>
+              emp.id === 'emp-tiago'
+                ? {
+                    id: 'emp-pepe',
+                    name: 'Sensei Pepe',
+                    role: 'Instructor SIN EGO Jiu-Jitsu',
+                    avatarUrl: PEPE_SENSEI_AVATAR,
+                    defaultShiftLabel: '09:00 - 13:00 / 16:00 - 22:00',
+                  }
+                : emp
+            )
           : defaults.staffEmployees,
       staffTimeLogs:
         Array.isArray(parsed.staffTimeLogs) && parsed.staffTimeLogs.length > 0
@@ -650,6 +680,9 @@ export default function App() {
   } | null>(null);
   const [requestedWorkoutSubtab, setRequestedWorkoutSubtab] = useState<
     'activo' | 'coach' | 'mensajes' | 'catalogo' | null
+  >(null);
+  const [requestedDisciplineChatId, setRequestedDisciplineChatId] = useState<
+    'coach-jiujitsu' | 'coach-boxeo' | null
   >(null);
   const [requestedRingDateIso, setRequestedRingDateIso] = useState<string | null>(null);
   const workspaceModeRef = useRef<AppWorkspaceMode>(workspaceMode);
@@ -4492,6 +4525,67 @@ export default function App() {
         // Keep local booking intact if offline
       });
     }
+
+    // Automatic martial-arts booking message to Sensei Pepe / Coach Diego + instant "OK, let's fight!!!" reply
+    const disciplineCoachId = getDisciplineCoachId(target.discipline);
+    if (
+      disciplineCoachId &&
+      (target.discipline === 'Jiu-Jitsu' || target.discipline === 'Boxeo')
+    ) {
+      const martialDiscipline = target.discipline;
+      const coachProfile = DISCIPLINE_COACH_PROFILES[disciplineCoachId];
+      const coachSettings = loadDisciplineCoachSettings(martialDiscipline);
+      const studentBookingMsg = buildStudentBookingMartialMessage(martialDiscipline, target);
+      const autoReplyMsg = buildCoachAutoReplyMessage(
+        martialDiscipline,
+        state.profile.name,
+        coachSettings.autoReplyText
+      );
+
+      void handleSendDirectMessage({
+        coachId: disciplineCoachId,
+        memberId: 'current-user',
+        senderRole: 'member',
+        senderName: state.profile.name,
+        senderAvatar: state.profile.avatarUrl,
+        kind: 'text',
+        text: studentBookingMsg,
+        topicTag: 'Seguimiento',
+      }).then(() => {
+        if (!coachSettings.autoReplyEnabled) return;
+        const now = new Date();
+        const timeLabel = `Hoy, ${String(now.getHours()).padStart(2, '0')}:${String(
+          now.getMinutes()
+        ).padStart(2, '0')}`;
+        const replyPayload: Omit<DirectMessage, 'id' | 'timestampLabel'> = {
+          coachId: disciplineCoachId,
+          memberId: 'current-user',
+          senderRole: 'coach',
+          senderName: coachProfile.name,
+          senderAvatar:
+            disciplineCoachId === 'coach-jiujitsu' ? PEPE_SENSEI_AVATAR : TORO_BOXEO_AVATAR,
+          kind: 'text',
+          text: autoReplyMsg,
+          topicTag: 'Seguimiento',
+        };
+        if (authUser && isLiveAdmin) {
+          void handleSendDirectMessage(replyPayload);
+        } else {
+          setState((prev) => ({
+            ...prev,
+            directMessages: [
+              ...prev.directMessages,
+              {
+                ...replyPayload,
+                id: `auto_reply_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                timestampLabel: timeLabel,
+              },
+            ],
+          }));
+        }
+      });
+    }
+
     return null;
   };
 
@@ -4854,16 +4948,24 @@ export default function App() {
         ? '/'
         : isReceptionThread
           ? '/?mode=direccion'
-          : msg.coachId === 'coach-joel'
-            ? '/?mode=coach-joel'
-            : '/?mode=coach-javi';
+          : msg.coachId === 'coach-jiujitsu'
+            ? '/?mode=coach-jiujitsu'
+            : msg.coachId === 'coach-boxeo'
+              ? '/?mode=coach-boxeo'
+              : msg.coachId === 'coach-joel'
+                ? '/?mode=coach-joel'
+                : '/?mode=coach-javi';
       const targetIcon = isCoachSender
         ? '/icon-pedestal-192.png'
         : isReceptionThread
           ? '/icon-direccion-192.png'
-          : msg.coachId === 'coach-joel'
-            ? '/icon-coach-joel-192.png'
-            : '/icon-coach-javi-192.png';
+          : msg.coachId === 'coach-jiujitsu'
+            ? '/assets/aistudio/sinego_d71726c8.jpeg'
+            : msg.coachId === 'coach-boxeo'
+              ? TORO_BOXEO_AVATAR
+              : msg.coachId === 'coach-joel'
+                ? '/icon-coach-joel-192.png'
+                : '/icon-coach-javi-192.png';
 
       void dispatchBackgroundPush({
         user: authUser,
@@ -5349,6 +5451,39 @@ export default function App() {
           initialTab={appTutorialModal?.tab ?? 'video'}
           onClose={() => setAppTutorialModal(null)}
         />
+      </>
+    );
+  }
+
+  // Dedicated Simple Discipline Coach Apps (?mode=coach-jiujitsu & ?mode=coach-boxeo)
+  if (workspaceMode === 'coach-jiujitsu' || workspaceMode === 'coach-boxeo') {
+    const activeDiscipline = workspaceMode === 'coach-jiujitsu' ? 'Jiu-Jitsu' : 'Boxeo';
+    return (
+      <>
+        <DisciplineCoachAppView
+          discipline={activeDiscipline}
+          classes={state.classes}
+          liveClassBookings={liveClassBookings}
+          liveMembers={reconciledLiveMembers}
+          localDemoMembers={state.clubMembers}
+          currentMemberProfile={{
+            id: authUser?.uid || state.profile.memberId || 'current-user',
+            name: state.profile.name,
+            avatarUrl: state.profile.avatarUrl,
+            memberCode: sanitizeMemberCode(state.profile.founderNumber),
+          }}
+          directMessages={mergedDirectMessages}
+          onSendDirectMessage={handleSendDirectMessage}
+          staffEmployees={state.staffEmployees}
+          staffTimeLogs={mergedStaffTimeLogs}
+          onManualStaffClock={(emp) => handleStaffClockToggle(emp, 'manual')}
+          authUser={authUser}
+          isLiveAdmin={isLiveAdmin}
+          isSigningIn={isSigningIn}
+          onSignInGoogle={handleSignInGoogle}
+          onOpenDireccion={() => setWorkspaceMode('direccion')}
+        />
+        <PWAEntryManager appId={workspaceMode} />
       </>
     );
   }
@@ -5929,7 +6064,11 @@ export default function App() {
         {workspaceMode === 'coach' ? (
           <CoachRoutineBuilder
             isStandaloneCoachPortal
-            lockedCoachId={appConfig.lockedCoachId}
+            lockedCoachId={
+              appConfig.lockedCoachId === 'coach-javi' || appConfig.lockedCoachId === 'coach-joel'
+                ? appConfig.lockedCoachId
+                : null
+            }
             activeCoach={activeCoach}
             onSelectCoach={handleSelectCoach}
             authUser={authUser}
@@ -6025,6 +6164,7 @@ export default function App() {
             staffTimeLogs={mergedStaffTimeLogs}
             onStaffClockToggle={handleStaffClockToggle}
             onAddStaffEmployee={handleAddStaffEmployee}
+            onOpenDisciplineCoachApp={(mode) => setWorkspaceMode(mode)}
             clubAnnouncements={mergedClubAnnouncements}
             memberSuggestions={mergedMemberSuggestions}
             onPublishAnnouncement={handlePublishAnnouncement}
@@ -6121,6 +6261,8 @@ export default function App() {
                 onTestNotification={handleTestNotification}
                 requestedSubtab={requestedWorkoutSubtab}
                 onConsumeRequestedSubtab={() => setRequestedWorkoutSubtab(null)}
+                requestedDisciplineChatId={requestedDisciplineChatId}
+                onConsumeRequestedDisciplineChat={() => setRequestedDisciplineChatId(null)}
                 clubOperationsConfig={effectiveOperationsConfig}
               />
             )}
@@ -6133,6 +6275,10 @@ export default function App() {
                 cancellationHistory={state.classCancellations}
                 onBookClass={handleBookClass}
                 onCancelClass={handleCancelClass}
+                onOpenDisciplineChat={(targetCoachId) => {
+                  setRequestedDisciplineChatId(targetCoachId);
+                  setActiveTab('entreno');
+                }}
               />
             )}
 
