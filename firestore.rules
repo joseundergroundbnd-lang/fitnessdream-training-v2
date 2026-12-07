@@ -1167,6 +1167,76 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGuestPass(data) {
+      return data.keys().hasAll([
+          'passId',
+          'code',
+          'qrPayload',
+          'guestName',
+          'guestEmail',
+          'inviterUid',
+          'inviterName',
+          'inviterCode',
+          'monthKey',
+          'status',
+          'emailSent',
+          'pointsAwarded',
+          'pointsAwardedAmount',
+          'createdAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'passId',
+          'code',
+          'qrPayload',
+          'guestName',
+          'guestEmail',
+          'inviterUid',
+          'inviterName',
+          'inviterCode',
+          'monthKey',
+          'status',
+          'emailSent',
+          'emailSentAtIso',
+          'usedAtIso',
+          'usedByUid',
+          'convertedMemberId',
+          'convertedMemberName',
+          'convertedAtIso',
+          'pointsAwarded',
+          'pointsAwardedAmount',
+          'createdAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.passId)
+        && data.code is string && data.code.size() >= 6 && data.code.size() <= 32
+        && data.code.matches('^FD-COR-[A-Z0-9]{4,16}$')
+        && data.qrPayload is string && data.qrPayload.size() >= 10 && data.qrPayload.size() <= 64
+        && data.qrPayload.matches('^FD:GUEST:FD-COR-[A-Z0-9]{4,16}$')
+        && data.guestName is string && data.guestName.size() >= 2 && data.guestName.size() <= 100
+        && data.guestEmail is string && data.guestEmail.size() >= 5 && data.guestEmail.size() <= 160
+        && data.guestEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && isValidId(data.inviterUid)
+        && data.inviterName is string && data.inviterName.size() >= 1 && data.inviterName.size() <= 100
+        && data.inviterCode is string && data.inviterCode.size() >= 2 && data.inviterCode.size() <= 32
+        && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.status in ['activo', 'usado', 'convertido', 'anulado']
+        && data.emailSent is bool
+        && (!('emailSentAtIso' in data) || (data.emailSentAtIso is string && data.emailSentAtIso.size() <= 40))
+        && (!('usedAtIso' in data) || (data.usedAtIso is string && data.usedAtIso.size() <= 40))
+        && (!('usedByUid' in data) || isValidId(data.usedByUid))
+        && (!('convertedMemberId' in data) || isValidId(data.convertedMemberId))
+        && (!('convertedMemberName' in data) || (data.convertedMemberName is string && data.convertedMemberName.size() <= 100))
+        && (!('convertedAtIso' in data) || (data.convertedAtIso is string && data.convertedAtIso.size() <= 40))
+        && data.pointsAwarded is bool
+        && data.pointsAwardedAmount is number && data.pointsAwardedAmount >= 0 && data.pointsAwardedAmount <= 5000
+        && data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // 1. Authorized Staff & Scanner Operators (/admins/{adminUid})
     // ---------------------------------------------------------
@@ -1416,7 +1486,10 @@ service cloud.firestore {
         && isValidAccessLog(incoming())
         && incoming().scannedByUid == request.auth.uid
         && incoming().createdAt == request.time
-        && exists(/databases/$(database)/documents/members/$(incoming().memberId))
+        && (
+          exists(/databases/$(database)/documents/members/$(incoming().memberId))
+          || exists(/databases/$(database)/documents/guestPasses/$(incoming().memberId))
+        )
         && isAdmin();
       allow update, delete: if false;
     }
@@ -1918,6 +1991,55 @@ service cloud.firestore {
           'resolutionNote',
           'resolvedByName',
           'resolvedAtIso',
+          'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 19. Single-Use Courtesy Guest QR Passes (/guestPasses/{passId})
+    // ---------------------------------------------------------
+    match /guestPasses/{passId} {
+      allow get: if isValidId(passId)
+        && (isAdmin() || (isSignedIn() && existing().inviterUid == request.auth.uid));
+      allow list: if isAdmin()
+        || (isSignedIn() && existing().inviterUid == request.auth.uid);
+      allow create: if isValidId(passId)
+        && isVerified()
+        && isValidGuestPass(incoming())
+        && incoming().passId == passId
+        && incoming().status == 'activo'
+        && incoming().emailSent == false
+        && incoming().pointsAwarded == false
+        && incoming().pointsAwardedAmount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().inviterUid == request.auth.uid);
+      allow update: if isValidId(passId)
+        && isVerified()
+        && isValidGuestPass(incoming())
+        && incoming().passId == existing().passId
+        && incoming().code == existing().code
+        && incoming().qrPayload == existing().qrPayload
+        && incoming().guestName == existing().guestName
+        && incoming().guestEmail == existing().guestEmail
+        && incoming().inviterUid == existing().inviterUid
+        && incoming().monthKey == existing().monthKey
+        && incoming().createdAtIso == existing().createdAtIso
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'emailSent',
+          'emailSentAtIso',
+          'usedAtIso',
+          'usedByUid',
+          'convertedMemberId',
+          'convertedMemberName',
+          'convertedAtIso',
+          'pointsAwarded',
+          'pointsAwardedAmount',
           'updatedAt'
         ])
         && isAdmin();

@@ -70,6 +70,47 @@ export const BULL_AVATAR_URL =
 export const PEKE_GYM_LOGO_URL =
   '/src/assets/images/toro_cachorro_peke_gym_1796635228444.jpg';
 
+export const TORO_ZONA_CARDIO_AVATAR =
+  '/src/assets/images/toro_zona_cardio_1796659143083.jpg';
+
+export const TORO_ZONA_PIERNAS_AVATAR =
+  '/src/assets/images/toro_zona_piernas_1796659144179.jpg';
+
+export const TORO_ZONA_FUNCIONAL_AVATAR =
+  '/src/assets/images/toro_zona_funcional_1796659143845.jpg';
+
+export const TORO_ZONA_CAFETERIA_AVATAR =
+  '/src/assets/images/toro_zona_cafeteria_1796659146207.jpg';
+
+export const TORO_ZONA_RECEPCION_AVATAR =
+  '/src/assets/images/toro_zona_recepcion_1796659148553.jpg';
+
+export const TORO_ZONA_VESTUARIOS_AVATAR =
+  '/src/assets/images/toro_zona_vestuarios_1796659148721.jpg';
+
+export const GYM_ZONE_AVATARS: Record<
+  | 'cardio'
+  | 'fuerza-telju'
+  | 'peso-libre'
+  | 'funcional'
+  | 'multifuncion'
+  | 'cafeteria'
+  | 'peke-gym'
+  | 'recepcion'
+  | 'vestuarios',
+  string
+> = {
+  cardio: TORO_ZONA_CARDIO_AVATAR,
+  'fuerza-telju': TORO_ZONA_PIERNAS_AVATAR,
+  'peso-libre': TORO_MANCUERNAS_AVATAR,
+  funcional: TORO_ZONA_FUNCIONAL_AVATAR,
+  multifuncion: TORO_JIUJITSU_AVATAR,
+  cafeteria: TORO_ZONA_CAFETERIA_AVATAR,
+  'peke-gym': PEKE_GYM_LOGO_URL,
+  recepcion: TORO_ZONA_RECEPCION_AVATAR,
+  vestuarios: TORO_ZONA_VESTUARIOS_AVATAR,
+};
+
 export const TELJU_LOGO_URL =
   '/assets/aistudio/logotelju_6eae3fa1.jpg';
 

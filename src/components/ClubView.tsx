@@ -15,6 +15,7 @@ import {
   FileText,
   Flame,
   Gift,
+  Mail,
   Megaphone,
   MessageSquarePlus,
   Play,
@@ -69,7 +70,17 @@ import {
   isNewDumbbellChallengeLeader,
   isNewStrengthLiftLeader,
 } from '../utils/memberExperience';
+import {
+  MAX_MONTHLY_GUEST_PASSES,
+  REFERRAL_CONVERSION_POINTS,
+  buildGuestPassQrPayload,
+  countGuestPassesInMonth,
+  getGuestPassMonthKey,
+  normalizeGuestPassStatus,
+  validateGuestPassRequest,
+} from '../utils/guestPassLogic';
 import { CommunitySocialPanel } from './CommunitySocialPanel';
+import { RealQrCode } from './RealQrCode';
 
 interface ClubViewProps {
   profile: MemberProfile;
@@ -86,7 +97,10 @@ interface ClubViewProps {
   monthlyChallenges: MonthlyClubChallenge[];
   onToggleJoinMonthlyChallenge: (challengeId: string) => void;
   guestPasses: GuestPass[];
-  onCreateGuestPass: (guestName: string) => Promise<{ sentToReception: boolean } | void> | void;
+  onCreateGuestPass: (input: {
+    guestName: string;
+    guestEmail: string;
+  }) => Promise<{ sentToReception: boolean; savedToCloud?: boolean; pass?: GuestPass } | void> | void;
   friends: ClubFriendProfile[];
   peerChallenges: PeerWorkoutChallenge[];
   gymBroMessages: GymBroMessage[];
@@ -263,6 +277,8 @@ export const ClubView: React.FC<ClubViewProps> = ({
 
   // Courtesy guest pass (Pase Cortesía)
   const [guestName, setGuestName] = useState('');
+  const [guestEmail, setGuestEmail] = useState('');
+  const [isSendingGuest, setIsSendingGuest] = useState(false);
   const [guestError, setGuestError] = useState<string | null>(null);
   const [guestSuccess, setGuestSuccess] = useState<string | null>(null);
 
@@ -424,26 +440,40 @@ export const ClubView: React.FC<ClubViewProps> = ({
     window.setTimeout(() => setLiftSavedMsg(null), 4000);
   };
 
+  const currentMonthKey = getGuestPassMonthKey();
+  const usedPassesThisMonth = countGuestPassesInMonth(guestPasses, currentMonthKey);
+  const remainingPassesThisMonth = Math.max(0, MAX_MONTHLY_GUEST_PASSES - usedPassesThisMonth);
+
   const handleCreateGuest = async (e: React.FormEvent) => {
     e.preventDefault();
     setGuestSuccess(null);
-    if (remainingGuestPasses <= 0) {
-      setGuestError('Ya has utilizado tus 2 pases de cortesía gratuitos de este mes.');
-      return;
-    }
-    const cleanFullName = guestName.trim().replace(/\s+/g, ' ');
-    const nameWords = cleanFullName.split(' ').filter((w) => w.length >= 2);
-    if (!cleanFullName || nameWords.length < 2) {
-      setGuestError('Introduce el nombre completo (nombre y apellidos) de tu invitado para control de aforo.');
+    const validation = validateGuestPassRequest({
+      guestName,
+      guestEmail,
+      existingPasses: guestPasses,
+      monthKey: currentMonthKey,
+      maxPerMonth: MAX_MONTHLY_GUEST_PASSES,
+    });
+    if (!validation.ok || !validation.cleanGuestName || !validation.cleanGuestEmail) {
+      setGuestError(validation.error || 'Revisa el nombre y correo electrónico del invitado.');
       return;
     }
     setGuestError(null);
-    await onCreateGuestPass(cleanFullName);
-    setGuestName('');
-    setGuestSuccess(
-      `Pase de cortesía generado para ${cleanFullName} y enviado automáticamente al chat de Dirección para su registro y control de aforo.`
-    );
-    window.setTimeout(() => setGuestSuccess(null), 6000);
+    setIsSendingGuest(true);
+    try {
+      await onCreateGuestPass({
+        guestName: validation.cleanGuestName,
+        guestEmail: validation.cleanGuestEmail,
+      });
+      setGuestName('');
+      setGuestEmail('');
+      setGuestSuccess(
+        `¡Invitación enviada! Recepción te ha respondido automáticamente en el chat y ya tiene listo el QR de 1 uso para ${validation.cleanGuestEmail}. Si ${validation.cleanGuestName} se hace socio, sumarás +${REFERRAL_CONVERSION_POINTS} pts en tu panel de Puntos.`
+      );
+      window.setTimeout(() => setGuestSuccess(null), 9000);
+    } finally {
+      setIsSendingGuest(false);
+    }
   };
 
   const handleOrderCafe = (itemName: string, standardPrice: number) => {
@@ -1099,60 +1129,85 @@ export const ClubView: React.FC<ClubViewProps> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* SUBTAB 3: PASE CORTESÍA · 2 INVITACIONES AL MES -> CHAT DIRECCIÓN     */}
+      {/* SUBTAB 3: PASE CORTESÍA · QR 1 USO POR EMAIL + PUNTOS REFERIDO        */}
       {/* ===================================================================== */}
       {subtab === 'fundador' && (
         <div className="max-w-3xl mx-auto rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-6 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-white/8">
             <div className="space-y-1">
               <p className="text-xs font-bold uppercase tracking-wider text-[#33C1FF]">
-                Invitaciones Mensuales · Control de Aforo
+                Invitaciones Mensuales · QR de 1 Solo Uso · Puntos Referido
               </p>
               <h2 className="text-2xl font-bold text-white">Pase Cortesía</h2>
               <p className="text-sm text-slate-300 leading-relaxed">
                 Dispones de <strong className="text-white">2 invitaciones gratuitas al mes</strong>{' '}
-                para traer a quien quieras a entrenar contigo. Te quedan{' '}
-                <strong className="text-[#33C1FF] font-mono">{remainingGuestPasses} de 2</strong>{' '}
+                para traer a un amigo 1 día gratis. Te quedan{' '}
+                <strong className="text-[#33C1FF] font-mono">
+                  {remainingPassesThisMonth} de {MAX_MONTHLY_GUEST_PASSES}
+                </strong>{' '}
                 este mes.
               </p>
             </div>
             <div className="rounded-xl bg-[#06080D] border border-[#00A8FF]/30 px-4 py-2.5 text-center shrink-0">
               <p className="text-[10px] uppercase tracking-wider text-slate-400">Disponibles</p>
               <p className="text-2xl font-mono font-black text-[#33C1FF]">
-                {remainingGuestPasses}/2
+                {remainingPassesThisMonth}/{MAX_MONTHLY_GUEST_PASSES}
               </p>
             </div>
           </div>
 
-          <div className="rounded-xl bg-[#06080D] border border-white/10 p-3.5 flex items-start gap-2.5 text-xs text-slate-300 leading-relaxed">
-            <Send className="w-4 h-4 text-[#33C1FF] shrink-0 mt-0.5" />
-            <p>
-              Introduce el <strong className="text-white">nombre completo</strong> (nombre y
-              apellidos) de tu invitado. Al generar el pase, se enviará automáticamente un mensaje
-              al <strong className="text-white">chat de Dirección</strong> para emitir su pase de
-              cortesía y registrar el control de aforo.
-            </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="rounded-xl bg-[#06080D] border border-white/10 p-3.5 flex items-start gap-2.5 text-xs text-slate-300 leading-relaxed">
+              <Mail className="w-4 h-4 text-[#33C1FF] shrink-0 mt-0.5" />
+              <p>
+                Escribe el <strong className="text-white">nombre completo</strong> y el{' '}
+                <strong className="text-white">correo electrónico</strong> de tu invitado. Recepción te responderá al instante en el chat y enviará un{' '}
+                <strong className="text-white">QR válido para 1 única entrada</strong> al correo de tu invitado.
+              </p>
+            </div>
+            <div className="rounded-xl bg-amber-950/25 border border-amber-400/35 p-3.5 flex items-start gap-2.5 text-xs text-amber-100 leading-relaxed">
+              <Gift className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+              <p>
+                <strong className="text-amber-200">
+                  +{REFERRAL_CONVERSION_POINTS} puntos canjeables:
+                </strong>{' '}
+                si tu invitado acaba haciéndose socio del club, recibirás automáticamente{' '}
+                <strong className="text-white">+{REFERRAL_CONVERSION_POINTS} pts</strong> en tu panel de Puntos para canjear por productos del gym y Fit Café.
+              </p>
+            </div>
           </div>
 
           <form onSubmit={(e) => void handleCreateGuest(e)} className="space-y-3">
-            <div className="flex flex-col sm:flex-row gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
-                placeholder="Nombre completo del invitado (ej. María López García)"
+                placeholder="Nombre completo (ej. María López García)"
                 aria-label="Nombre completo del invitado"
                 value={guestName}
                 onChange={(e) => setGuestName(e.target.value)}
-                className="flex-1 min-h-[46px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
+                className="w-full min-h-[46px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
               />
-              <button
-                type="submit"
-                disabled={remainingGuestPasses <= 0}
-                className="min-h-[46px] px-5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-40 text-[#04070D] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-              >
-                <UserPlus className="w-4 h-4" />
-                Solicitar Pase Cortesía
-              </button>
+              <input
+                type="email"
+                placeholder="Correo electrónico del invitado"
+                aria-label="Correo electrónico del invitado"
+                value={guestEmail}
+                onChange={(e) => setGuestEmail(e.target.value)}
+                className="w-full min-h-[46px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
+              />
             </div>
+
+            <button
+              type="submit"
+              disabled={remainingPassesThisMonth <= 0 || isSendingGuest}
+              className="w-full sm:w-auto min-h-[46px] px-5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-40 text-[#04070D] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <UserPlus className="w-4 h-4" />
+              {isSendingGuest
+                ? 'Generando Pase QR de 1 uso...'
+                : 'Solicitar Pase Cortesía y Enviar QR'}
+            </button>
+
             {guestError && (
               <p role="alert" className="text-xs text-rose-400 font-medium">
                 {guestError}
@@ -1169,30 +1224,82 @@ export const ClubView: React.FC<ClubViewProps> = ({
             )}
           </form>
 
-          <div className="space-y-2 border-t border-white/8 pt-4">
+          <div className="space-y-3 border-t border-white/8 pt-4">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Pases de cortesía emitidos este mes ({guestPasses.length})
+              Tus pases de cortesía emitidos ({guestPasses.length})
             </h3>
             {guestPasses.length === 0 ? (
               <p className="text-xs text-slate-400 py-2">
                 Todavía no has solicitado ningún pase de cortesía este mes.
               </p>
             ) : (
-              <div className="divide-y divide-white/8">
-                {guestPasses.map((pass) => (
-                  <div key={pass.id} className="py-3 flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-white">{pass.guestName}</p>
-                      <p className="text-xs text-slate-400">
-                        Enviado a Dirección · {pass.createdAt} · {pass.status}
-                      </p>
+              <div className="space-y-3">
+                {guestPasses.map((pass) => {
+                  const normalizedStatus = normalizeGuestPassStatus(pass.status);
+                  const qrValue = pass.qrPayload || buildGuestPassQrPayload(pass.code);
+                  return (
+                    <div
+                      key={pass.id}
+                      className="rounded-xl bg-[#06080D] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-bold text-white">{pass.guestName}</p>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${
+                              normalizedStatus === 'convertido'
+                                ? 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
+                                : normalizedStatus === 'usado'
+                                  ? 'bg-slate-700/60 text-slate-300 border border-white/10'
+                                  : normalizedStatus === 'anulado'
+                                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                                    : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            }`}
+                          >
+                            {normalizedStatus === 'convertido'
+                              ? `¡Se hizo socio! +${pass.pointsAwardedAmount || REFERRAL_CONVERSION_POINTS} pts`
+                              : normalizedStatus === 'usado'
+                                ? 'QR usado (1 acceso)'
+                                : normalizedStatus === 'anulado'
+                                  ? 'Anulado'
+                                  : 'QR Activo · 1 solo uso'}
+                          </span>
+                        </div>
+                        {pass.guestEmail && (
+                          <p className="text-xs text-slate-300 flex items-center gap-1.5">
+                            <Mail className="w-3.5 h-3.5 text-[#33C1FF] shrink-0" />
+                            <span className="truncate">{pass.guestEmail}</span>
+                            {pass.emailSent && (
+                              <span className="text-[10px] font-semibold text-emerald-300">
+                                · Email enviado ✓
+                              </span>
+                            )}
+                          </p>
+                        )}
+                        <p className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5">
+                          <Ticket className="w-3.5 h-3.5 text-[#33C1FF]" />
+                          {pass.code} · {pass.createdAt}
+                        </p>
+                      </div>
+
+                      {normalizedStatus === 'activo' ? (
+                        <div className="flex items-center gap-3 shrink-0">
+                          <div className="p-1.5 rounded-xl bg-white border border-[#00A8FF]/50">
+                            <RealQrCode
+                              value={qrValue}
+                              size={76}
+                              label={`Pase QR de un solo uso ${pass.code}`}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-xs font-mono text-slate-500 shrink-0">
+                          {normalizedStatus === 'convertido' ? 'Puntos acreditados ✓' : 'Código consumido'}
+                        </div>
+                      )}
                     </div>
-                    <span className="text-xs font-mono font-bold text-[#33C1FF] flex items-center gap-1.5 shrink-0">
-                      <Ticket className="w-3.5 h-3.5" />
-                      {pass.code}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

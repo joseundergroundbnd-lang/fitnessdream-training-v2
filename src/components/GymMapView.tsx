@@ -9,13 +9,158 @@ import {
   Layers,
   Plus,
 } from 'lucide-react';
-import { PEKE_GYM_LOGO_URL, TELJU_LOGO_URL } from '../data/seedData';
+import {
+  GYM_ZONE_AVATARS,
+  PEKE_GYM_LOGO_URL,
+  TELJU_LOGO_URL,
+  TORO_BOXEO_AVATAR,
+  TORO_JIUJITSU_AVATAR,
+  TORO_JUMPING_AVATAR,
+} from '../data/seedData';
 import { GYM_ZONES, TELJU_MACHINES } from '../data/teljuCatalog';
-import type { GymZoneId, MainTab, TeljuMachine } from '../types/gym';
+import type { GymZone, GymZoneId, MainTab, TeljuMachine } from '../types/gym';
 
 interface GymMapViewProps {
   onAddMachineToWorkout: (machine: TeljuMachine) => void;
   onNavigate: (tab: MainTab) => void;
+}
+
+const ZONE_SUBTITLES: Record<GymZoneId, string> = {
+  multifuncion: 'Jiu-Jitsu · Boxeo · Jump',
+  cafeteria: 'Fit Café',
+  'peke-gym': 'Mini Gym Telju',
+  'fuerza-telju': 'Piernas · Telju Shock',
+  cardio: 'Bici · Cintas · Elípt.',
+  'peso-libre': 'Mancuernas & Bancos',
+  funcional: 'TRX · Plyo · Ropes',
+  recepcion: 'Torno QR / NFC',
+  vestuarios: 'Duchas & Taquillas',
+};
+
+const ZONE_TORO_CAPTION: Record<GymZoneId, string> = {
+  cardio: 'Toro Cardio · Ciclo Indoor & Resistencia',
+  'fuerza-telju': 'Toro Piernas & Fuerza · Sentadilla & Telju',
+  'peso-libre': 'Toro Hierro · Mancuernas & Pedestal 70 kg',
+  funcional: 'Toro Funcional · Battle Ropes & Híbrido',
+  multifuncion: 'Toro Combate · Tatami Jiu-Jitsu & Boxeo',
+  cafeteria: 'Toro Barista · Fit Café & Batidos Proteína',
+  'peke-gym': 'Toro Cachorro · Peke Gym Infantil Telju',
+  recepcion: 'Toro Recepción · Control QR & Bienvenida',
+  vestuarios: 'Toro Blue Edition · Taquillas & Duchas',
+};
+
+function getMapZoneLayout(zone: GymZone): {
+  avatarX: number;
+  avatarY: number;
+  avatarSize: number;
+  avatarRadius: number;
+  textX: number;
+  titleY: number;
+  subtitleY: number | null;
+  titleSize: string;
+} {
+  const r = zone.mapRegion;
+  switch (zone.id) {
+    case 'cardio':
+      return {
+        avatarX: r.x + Math.round((r.w - 64) / 2),
+        avatarY: r.y + 66,
+        avatarSize: 64,
+        avatarRadius: 12,
+        textX: r.labelX,
+        titleY: r.y + 154,
+        subtitleY: r.y + 172,
+        titleSize: '16',
+      };
+    case 'peso-libre':
+      return {
+        avatarX: r.x + 18,
+        avatarY: r.y + 24,
+        avatarSize: 74,
+        avatarRadius: 14,
+        textX: r.x + 190,
+        titleY: r.y + 58,
+        subtitleY: r.y + 78,
+        titleSize: '16',
+      };
+    case 'funcional':
+      return {
+        avatarX: r.x + Math.round((r.w - 62) / 2),
+        avatarY: r.y + 18,
+        avatarSize: 62,
+        avatarRadius: 12,
+        textX: r.labelX,
+        titleY: r.y + 104,
+        subtitleY: r.y + 122,
+        titleSize: '15',
+      };
+    case 'fuerza-telju':
+      return {
+        avatarX: r.x + 20,
+        avatarY: r.y + 22,
+        avatarSize: 76,
+        avatarRadius: 14,
+        textX: r.x + 206,
+        titleY: r.y + 56,
+        subtitleY: r.y + 76,
+        titleSize: '16',
+      };
+    case 'recepcion':
+      return {
+        avatarX: r.x + 10,
+        avatarY: r.y + 13,
+        avatarSize: 52,
+        avatarRadius: 10,
+        textX: r.x + 114,
+        titleY: r.y + 38,
+        subtitleY: r.y + 54,
+        titleSize: '14',
+      };
+    case 'cafeteria':
+      return {
+        avatarX: r.x + Math.round((r.w - 38) / 2),
+        avatarY: r.y + 6,
+        avatarSize: 38,
+        avatarRadius: 9,
+        textX: r.labelX,
+        titleY: r.y + 58,
+        subtitleY: null,
+        titleSize: '12',
+      };
+    case 'peke-gym':
+      return {
+        avatarX: r.x + 11,
+        avatarY: r.y + 5,
+        avatarSize: 40,
+        avatarRadius: 8,
+        textX: r.labelX,
+        titleY: r.y + 57,
+        subtitleY: null,
+        titleSize: '11',
+      };
+    case 'vestuarios':
+      return {
+        avatarX: r.x + 26,
+        avatarY: r.y + 41,
+        avatarSize: 84,
+        avatarRadius: 15,
+        textX: r.x + 188,
+        titleY: r.y + 79,
+        subtitleY: r.y + 99,
+        titleSize: '16',
+      };
+    case 'multifuncion':
+      return {
+        avatarX: r.x + Math.round((r.w - 86) / 2),
+        avatarY: r.y + 54,
+        avatarSize: 86,
+        avatarRadius: 16,
+        textX: r.labelX,
+        titleY: r.y + 168,
+        subtitleY: r.y + 188,
+        titleSize: '16',
+      };
+  }
 }
 
 export const GymMapView: React.FC<GymMapViewProps> = ({
@@ -27,6 +172,7 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
   const [addedNotice, setAddedNotice] = useState<string | null>(null);
 
   const selectedZone = GYM_ZONES.find((z) => z.id === selectedZoneId) ?? GYM_ZONES[0];
+  const selectedZoneAvatar = GYM_ZONE_AVATARS[selectedZone.id];
   const zoneMachines = TELJU_MACHINES.filter((m) => m.zoneId === selectedZone.id);
 
   const handleAddMachine = (machine: TeljuMachine) => {
@@ -53,7 +199,7 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
               Mapa del Gimnasio y Maquinaria
             </h1>
             <p className="text-sm text-slate-400 mt-1">
-              Toca cualquier zona para ver las máquinas Telju exactas, mancuernas, Sala Multifunción, Cafetería Fit Café o el Peke Gym infantil 3×3 m.
+              Toca cualquier zona o su avatar Toro FitnessDreams para ver las máquinas Telju, Sala Multifunción, Fit Café o el Peke Gym infantil 3×3 m.
             </p>
           </div>
         </div>
@@ -115,6 +261,23 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
                     role="img"
                     aria-label="Plano interactivo del club FitnessDreams Benidorm"
                   >
+                    <defs>
+                      {GYM_ZONES.map((zone) => {
+                        const layout = getMapZoneLayout(zone);
+                        return (
+                          <clipPath key={`clip-${zone.id}`} id={`zone-toro-clip-${zone.id}`}>
+                            <rect
+                              x={layout.avatarX}
+                              y={layout.avatarY}
+                              width={layout.avatarSize}
+                              height={layout.avatarSize}
+                              rx={layout.avatarRadius}
+                            />
+                          </clipPath>
+                        );
+                      })}
+                    </defs>
+
                     {/* Outer architectural silhouette faithful to benidormfd2.0.pdf */}
                     <path
                       d="M 24 120 Q 24 468 180 486 L 490 486 L 490 330 L 775 330 L 775 390 L 982 390 L 982 82 L 775 82 L 775 138 L 490 138 L 490 34 L 155 34 L 155 112 L 24 112 Z"
@@ -130,10 +293,12 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
                       <line x1="775" y1="82" x2="775" y2="390" />
                     </g>
 
-                    {/* Clickable Zones */}
+                    {/* Clickable Zones — Each with its own custom Toro FitnessDreams zone avatar */}
                     {GYM_ZONES.map((zone) => {
                       const isActive = zone.id === selectedZoneId;
                       const r = zone.mapRegion;
+                      const layout = getMapZoneLayout(zone);
+                      const avatarHref = GYM_ZONE_AVATARS[zone.id];
                       return (
                         <g
                           key={zone.id}
@@ -156,104 +321,84 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
                             height={r.h}
                             rx="14"
                             fill={isActive ? zone.accentHex : '#111827'}
-                            fillOpacity={isActive ? 0.24 : 0.72}
+                            fillOpacity={isActive ? 0.24 : 0.74}
                             stroke={isActive ? zone.accentHex : '#334155'}
                             strokeWidth={isActive ? 3 : 1.5}
                           />
                           {/* Yellow tatami detail in Sala Multifunción matching real plan */}
                           {zone.id === 'multifuncion' && (
                             <rect
-                              x={r.x + 28}
-                              y={r.y + 30}
-                              width={r.w - 56}
-                              height={r.h - 80}
-                              rx="8"
+                              x={r.x + 22}
+                              y={r.y + 24}
+                              width={r.w - 44}
+                              height={r.h - 48}
+                              rx="10"
                               fill="#EAB308"
-                              fillOpacity={isActive ? 0.42 : 0.22}
+                              fillOpacity={isActive ? 0.28 : 0.14}
                               stroke="#FACC15"
-                              strokeOpacity="0.5"
+                              strokeOpacity="0.45"
                               strokeWidth="1.5"
                             />
                           )}
                           {/* Blue locker bays matching real plan */}
                           {zone.id === 'vestuarios' && (
                             <rect
-                              x={r.x + 14}
-                              y={r.y + 18}
-                              width={r.w - 28}
-                              height={r.h - 36}
-                              rx="8"
+                              x={r.x + 12}
+                              y={r.y + 14}
+                              width={r.w - 24}
+                              height={r.h - 28}
+                              rx="10"
                               fill="#2563EB"
-                              fillOpacity={isActive ? 0.35 : 0.18}
+                              fillOpacity={isActive ? 0.3 : 0.16}
                             />
                           )}
-                          {/* Peke Gym 3x3m baby bull corner badge beside Cafetería */}
-                          {zone.id === 'peke-gym' ? (
-                            <>
-                              <clipPath id="peke-gym-logo-clip">
-                                <rect x={r.x + 11} y={r.y + 5} width="40" height="40" rx="8" />
-                              </clipPath>
-                              <image
-                                href={PEKE_GYM_LOGO_URL}
-                                x={r.x + 11}
-                                y={r.y + 5}
-                                width="40"
-                                height="40"
-                                preserveAspectRatio="xMidYMid slice"
-                                clipPath="url(#peke-gym-logo-clip)"
-                              />
-                              <text
-                                x={r.labelX}
-                                y={r.y + 57}
-                                textAnchor="middle"
-                                fill={isActive ? '#FFFFFF' : '#7DD3FC'}
-                                fontSize="11"
-                                fontWeight="700"
-                                fontFamily="Barlow Condensed, sans-serif"
-                                letterSpacing="0.03em"
-                              >
-                                PEKE 3×3m
-                              </text>
-                            </>
-                          ) : (
-                            <>
-                              <text
-                                x={r.labelX}
-                                y={r.labelY - 4}
-                                textAnchor="middle"
-                                fill={isActive ? '#FFFFFF' : '#CBD5E1'}
-                                fontSize={zone.id === 'cafeteria' ? '14' : '16'}
-                                fontWeight="700"
-                                fontFamily="Barlow Condensed, sans-serif"
-                                letterSpacing="0.03em"
-                              >
-                                {zone.shortName}
-                              </text>
-                              <text
-                                x={r.labelX}
-                                y={r.labelY + 14}
-                                textAnchor="middle"
-                                fill={isActive ? '#BAE6FD' : '#64748B'}
-                                fontSize={zone.id === 'cafeteria' ? '10' : '11'}
-                                fontFamily="Plus Jakarta Sans, sans-serif"
-                              >
-                                {zone.id === 'multifuncion'
-                                  ? 'Jiu-Jitsu · Boxeo · Jump'
-                                  : zone.id === 'cafeteria'
-                                    ? 'Fit Café'
-                                    : zone.id === 'fuerza-telju'
-                                      ? 'Telju Shock & 4SHP'
-                                      : zone.id === 'cardio'
-                                        ? 'Línea 4HP / 4CA'
-                                        : zone.id === 'peso-libre'
-                                          ? 'Bancos & Multipower'
-                                          : zone.id === 'funcional'
-                                            ? 'TRX · Plyo · Ropes'
-                                            : zone.id === 'recepcion'
-                                              ? 'Torno QR / NFC'
-                                              : 'Duchas & Taquillas'}
-                              </text>
-                            </>
+
+                          {/* Small Toro Avatar badge inside EVERY zone on the map */}
+                          <rect
+                            x={layout.avatarX - 1.5}
+                            y={layout.avatarY - 1.5}
+                            width={layout.avatarSize + 3}
+                            height={layout.avatarSize + 3}
+                            rx={layout.avatarRadius + 1}
+                            fill="#04070D"
+                            stroke={isActive ? '#33C1FF' : zone.accentHex}
+                            strokeOpacity={isActive ? 1 : 0.55}
+                            strokeWidth={isActive ? 2.2 : 1.2}
+                          />
+                          <image
+                            href={avatarHref}
+                            x={layout.avatarX}
+                            y={layout.avatarY}
+                            width={layout.avatarSize}
+                            height={layout.avatarSize}
+                            preserveAspectRatio="xMidYMid slice"
+                            clipPath={`url(#zone-toro-clip-${zone.id})`}
+                          />
+
+                          {/* Zone Label */}
+                          <text
+                            x={layout.textX}
+                            y={layout.titleY}
+                            textAnchor="middle"
+                            fill={isActive ? '#FFFFFF' : '#E2E8F0'}
+                            fontSize={layout.titleSize}
+                            fontWeight="700"
+                            fontFamily="Barlow Condensed, sans-serif"
+                            letterSpacing="0.03em"
+                          >
+                            {zone.id === 'peke-gym' ? 'PEKE 3×3m' : zone.shortName}
+                          </text>
+                          {layout.subtitleY !== null && (
+                            <text
+                              x={layout.textX}
+                              y={layout.subtitleY}
+                              textAnchor="middle"
+                              fill={isActive ? '#BAE6FD' : '#94A3B8'}
+                              fontSize="10.5"
+                              fontFamily="Plus Jakarta Sans, sans-serif"
+                            >
+                              {ZONE_SUBTITLES[zone.id]}
+                            </text>
                           )}
                         </g>
                       );
@@ -261,7 +406,7 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
                   </svg>
                 </div>
 
-                {/* Accessible symmetrical 3x3 zone selector grid below map (9 zones) */}
+                {/* Accessible symmetrical 3x3 zone selector grid below map (9 zones with mini Toro icons) */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-3 border-t border-white/8">
                   {GYM_ZONES.map((zone) => {
                     const isActive = zone.id === selectedZoneId;
@@ -271,13 +416,21 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
                         type="button"
                         onClick={() => setSelectedZoneId(zone.id)}
                         aria-pressed={isActive}
-                        className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap truncate ${
+                        className={`min-h-[44px] px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer flex items-center gap-2 transition-colors ${
                           isActive
                             ? 'bg-[#00A8FF] text-[#04070D] font-bold'
                             : 'bg-[#131B28] text-slate-300 hover:text-white border border-white/8'
                         }`}
                       >
-                        {zone.shortName}
+                        <img
+                          src={GYM_ZONE_AVATARS[zone.id]}
+                          alt={`Toro ${zone.shortName}`}
+                          referrerPolicy="no-referrer"
+                          className={`w-7 h-7 rounded-lg object-cover shrink-0 border ${
+                            isActive ? 'border-[#04070D]/40' : 'border-white/15'
+                          }`}
+                        />
+                        <span className="truncate">{zone.shortName}</span>
                       </button>
                     );
                   })}
@@ -301,19 +454,57 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
           </div>
         </div>
 
-        {/* Right: Selected Zone Detail Inspector */}
+        {/* Right: Selected Zone Detail Inspector with Large Toro Zone Avatar */}
         <div className="lg:col-span-5 rounded-2xl bg-[#0D121B] border border-white/10 p-6 space-y-5">
-          <div className="space-y-2">
-            <p className="text-xs text-[#33C1FF] font-medium">
-              Horario {selectedZone.schedule} · Zona seleccionada
-            </p>
-            <h2 className="text-2xl font-bold text-white tracking-tight">
-              {selectedZone.name}
-            </h2>
-            <p className="text-sm text-slate-300 leading-relaxed">
-              {selectedZone.description}
-            </p>
+          <div className="flex items-start gap-4">
+            <div className="shrink-0">
+              <img
+                src={selectedZoneAvatar}
+                alt={`Avatar Toro FitnessDreams · ${selectedZone.name}`}
+                referrerPolicy="no-referrer"
+                className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl object-cover border-2 border-[#00A8FF]/65 shadow-[0_0_24px_rgba(0,168,255,0.28)]"
+              />
+            </div>
+            <div className="min-w-0 space-y-1.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#33C1FF]">
+                {ZONE_TORO_CAPTION[selectedZone.id]}
+              </p>
+              <h2 className="text-2xl font-bold text-white tracking-tight leading-tight">
+                {selectedZone.name}
+              </h2>
+              <p className="text-xs font-mono text-slate-400">
+                Horario {selectedZone.schedule}
+              </p>
+            </div>
           </div>
+
+          <p className="text-sm text-slate-300 leading-relaxed">
+            {selectedZone.description}
+          </p>
+
+          {/* Extra combat discipline Toro trio when Sala Multifunción is selected */}
+          {selectedZone.id === 'multifuncion' && (
+            <div className="grid grid-cols-3 gap-2 pt-1">
+              {[
+                { label: 'Jiu-Jitsu', img: TORO_JIUJITSU_AVATAR },
+                { label: 'Boxeo', img: TORO_BOXEO_AVATAR },
+                { label: 'Jumping', img: TORO_JUMPING_AVATAR },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className="rounded-xl bg-[#06080D] border border-white/10 p-2 flex flex-col items-center gap-1.5"
+                >
+                  <img
+                    src={item.img}
+                    alt={`Toro ${item.label}`}
+                    referrerPolicy="no-referrer"
+                    className="w-12 h-12 rounded-lg object-cover border border-amber-400/40"
+                  />
+                  <span className="text-[11px] font-bold text-slate-200">{item.label}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           <ul className="space-y-2 border-t border-white/8 pt-4">
             {selectedZone.highlights.map((item) => (
@@ -332,7 +523,7 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
                   src={PEKE_GYM_LOGO_URL}
                   alt="Logo Toro Cachorro Peke Gym con mini mancuerna de juguete Telju"
                   referrerPolicy="no-referrer"
-                  className="w-20 h-20 rounded-xl object-cover border border-[#00A8FF]/50 shrink-0"
+                  className="w-16 h-16 rounded-xl object-cover border border-[#00A8FF]/50 shrink-0"
                 />
                 <div className="min-w-0 space-y-1">
                   <p className="text-xs font-bold uppercase tracking-wider text-[#33C1FF]">

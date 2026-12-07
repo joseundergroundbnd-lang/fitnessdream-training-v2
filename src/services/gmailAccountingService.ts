@@ -3,10 +3,15 @@ import {
   onAuthStateChanged,
   signInWithPopup,
 } from 'firebase/auth';
+import QRCode from 'qrcode';
 import { auth } from '../firebase';
 import type { AccountingTransaction, DailyCashClosure, MemberInvoice } from '../types/gym';
 import type { ClosureExcelArtifact } from '../utils/accountingExcel';
 import { formatEur } from '../utils/accountingLogic';
+import {
+  buildGuestPassQrPayload,
+  buildPrintableGuestPassHtml,
+} from '../utils/guestPassLogic';
 import { buildInvoiceHtmlDocument } from '../utils/invoiceTemplate';
 
 export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
@@ -455,5 +460,157 @@ export async function sendMemberInvoiceEmail(params: {
   const data = (await response.json()) as { id?: string };
   return { messageId: data.id || 'sent' };
 }
+
+/**
+ * Sends a single-use 1-day Courtesy Guest Pass email with a real scannable PNG QR code
+ * embedded inline (CID) plus a printable HTML pass card attachment via Gmail API.
+ */
+export async function sendGuestCourtesyPassEmail(params: {
+  guestName: string;
+  guestEmail: string;
+  inviterName: string;
+  passCode: string;
+  qrPayload?: string;
+  loginHintEmail?: string;
+  accessToken?: string;
+}): Promise<{ messageId: string }> {
+  const cleanRecipient = params.guestEmail.trim().toLowerCase();
+  if (!cleanRecipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecipient)) {
+    throw new Error('Debes indicar un correo electrónico válido para el invitado.');
+  }
+
+  let token = params.accessToken || cachedGmailAccessToken;
+  if (!token) {
+    token = await authorizeGmailSendAccess(params.loginHintEmail);
+  }
+
+  const qrPayload = params.qrPayload || buildGuestPassQrPayload(params.passCode);
+  const qrDataUrl = await QRCode.toDataURL(qrPayload, {
+    width: 420,
+    margin: 2,
+    errorCorrectionLevel: 'M',
+    color: { dark: '#06080D', light: '#FFFFFF' },
+  });
+  const qrPngBase64 = qrDataUrl.replace(/^data:image\/png;base64,/, '');
+
+  const printableHtml = buildPrintableGuestPassHtml({
+    guestName: params.guestName,
+    guestEmail: cleanRecipient,
+    inviterName: params.inviterName,
+    passCode: params.passCode,
+    qrDataUrl,
+  });
+
+  const subject = `Tu Pase QR de Cortesía (1 día · 1 uso) · FitnessDreams Benidorm (${params.passCode})`;
+  const mixedBoundary = `fd_guest_mixed_${Date.now()}`;
+  const relatedBoundary = `fd_guest_rel_${Date.now()}`;
+  const safeFilename = `Pase-Cortesia-${params.passCode.replace(/[^a-zA-Z0-9_-]/g, '_')}-FitnessDreams.html`;
+  const qrFilename = `QR-${params.passCode.replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
+
+  const emailHtml = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;max-width:620px;margin:0 auto;color:#f8fafc;background:#06080d;padding:24px;border-radius:16px;">
+      <div style="background:#0d121b;padding:24px;border-radius:14px;border:2px solid #00a8ff;text-align:center;">
+        <div style="font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:#33c1ff;font-weight:800;">
+          FitnessDreams Benidorm · Pase de Cortesía Oficial
+        </div>
+        <h1 style="margin:8px 0 6px;font-size:24px;color:#ffffff;">¡Bienvenido/a, ${params.guestName}!</h1>
+        <p style="margin:0 0 18px;font-size:14px;color:#cbd5e1;line-height:1.5;">
+          <strong>${params.inviterName}</strong> te ha invitado a disfrutar de <strong>1 día gratis</strong> en nuestras instalaciones de FitnessDreams Benidorm.
+        </p>
+        <div style="display:inline-block;background:#ffffff;padding:14px;border-radius:14px;margin:0 auto 14px;">
+          <img src="cid:guestqr@fitnessdreams" width="210" height="210" alt="Código QR Pase Cortesía ${params.passCode}" style="display:block;" />
+        </div>
+        <div style="font-family:ui-monospace,monospace;font-size:20px;font-weight:800;color:#33c1ff;letter-spacing:0.08em;margin-bottom:14px;">
+          ${params.passCode}
+        </div>
+        <div style="background:#06080d;border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:12px 14px;text-align:left;font-size:13px;color:#cbd5e1;line-height:1.6;">
+          <div><strong>Invitado/a:</strong> ${params.guestName}</div>
+          <div><strong>Socio que invita:</strong> ${params.inviterName}</div>
+          <div><strong>Acceso:</strong> Escanea este QR en el torno o muéstralo en Recepción</div>
+          <div><strong>Validez:</strong> 1 día · <strong>QR de un solo uso</strong> (se desactiva tras entrar)</div>
+        </div>
+        <p style="margin:14px 0 0;font-size:12px;color:#fbbf24;font-weight:700;">
+          Si te gusta el club y decides hacerte socio, ¡dilo en Recepción para que ${params.inviterName} reciba sus puntos de agradecimiento!
+        </p>
+      </div>
+    </div>
+  `;
+
+  const mimeMessage = [
+    `To: ${cleanRecipient}`,
+    `Subject: ${encodeMimeHeaderUtf8(subject)}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
+    '',
+    `--${mixedBoundary}`,
+    `Content-Type: multipart/related; boundary="${relatedBoundary}"`,
+    '',
+    `--${relatedBoundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrapBase6476(encodeBase64Utf8(emailHtml)),
+    '',
+    `--${relatedBoundary}`,
+    `Content-Type: image/png; name="${qrFilename}"`,
+    'Content-Transfer-Encoding: base64',
+    'Content-ID: <guestqr@fitnessdreams>',
+    `Content-Disposition: inline; filename="${qrFilename}"`,
+    '',
+    wrapBase6476(qrPngBase64),
+    '',
+    `--${relatedBoundary}--`,
+    '',
+    `--${mixedBoundary}`,
+    `Content-Type: text/html; charset="UTF-8"; name="${safeFilename}"`,
+    'Content-Transfer-Encoding: base64',
+    `Content-Disposition: attachment; filename="${safeFilename}"`,
+    '',
+    wrapBase6476(encodeBase64Utf8(printableHtml)),
+    '',
+    `--${mixedBoundary}--`,
+  ].join('\r\n');
+
+  const rawPayload = toBase64Url(mimeMessage);
+
+  const doSend = async (accessToken: string): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), GMAIL_SEND_TIMEOUT_MS);
+    try {
+      return await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ raw: rawPayload }),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error('Gmail tardó demasiado en responder al enviar el pase QR. Inténtalo de nuevo.');
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
+  let response = await doSend(token);
+  if (response.status === 401) {
+    cachedGmailAccessToken = null;
+    token = await authorizeGmailSendAccess(params.loginHintEmail);
+    response = await doSend(token);
+  }
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(
+      `Gmail rechazó el envío del pase QR (${response.status}).${errText ? ` Detalle: ${errText.slice(0, 140)}` : ''}`
+    );
+  }
+  const data = (await response.json()) as { id?: string };
+  return { messageId: data.id || 'sent' };
+}
+
 
 

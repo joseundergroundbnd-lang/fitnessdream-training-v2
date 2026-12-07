@@ -232,12 +232,29 @@ export interface CafeItem {
   standardPrice: number;
 }
 
+export type GuestPassStatus = 'activo' | 'usado' | 'convertido' | 'anulado';
+
 export interface GuestPass {
   id: string;
   code: string;
+  qrPayload?: string;
   guestName: string;
+  guestEmail?: string;
+  inviterUid?: string;
+  inviterName?: string;
+  inviterCode?: string;
   createdAt: string;
-  status: 'Activo' | 'Canjeado';
+  createdAtIso?: string;
+  monthKey?: string;
+  status: 'Activo' | 'Canjeado' | GuestPassStatus;
+  emailSent?: boolean;
+  emailSentAtIso?: string;
+  usedAtIso?: string;
+  convertedMemberId?: string;
+  convertedMemberName?: string;
+  convertedAtIso?: string;
+  pointsAwarded?: boolean;
+  pointsAwardedAmount?: number;
 }
 
 export interface CompletedWorkoutExerciseSnapshot {
@@ -286,7 +303,7 @@ export interface ActivityPack {
 export interface LoyaltyPointEvent {
   id: string;
   label: string;
-  category: 'Suplementación' | 'Fit Café' | 'Merchandising' | 'Canje';
+  category: 'Suplementación' | 'Fit Café' | 'Merchandising' | 'Invitación' | 'Canje';
   pointsDelta: number;
   dateLabel: string;
 }

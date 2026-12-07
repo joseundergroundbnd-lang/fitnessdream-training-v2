@@ -53,6 +53,7 @@ import type {
   DailyCashClosure,
   DirectMessage,
   FeeStatus,
+  GuestPass,
   GymClassSession,
   MemberInvoice,
   MemberProfile,
@@ -308,6 +309,12 @@ interface AdminDashboardViewProps {
     status: 'pendiente' | 'en-proceso' | 'completada';
     resolutionNote?: string;
   }) => Promise<void>;
+  guestPasses?: GuestPass[];
+  onMarkGuestPassEmailSent?: (passId: string) => Promise<void> | void;
+  onConsumeGuestPassOnce?: (passId: string) => Promise<void> | void;
+  onConvertGuestPassToMember?: (
+    pass: GuestPass
+  ) => Promise<{ awardedPoints: number } | void> | void;
 }
 
 const CHALLENGE_CATEGORIES: MonthlyChallengeCategory[] = [
@@ -396,6 +403,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onHardwareAccessScan,
   privacyRequests = [],
   onUpdatePrivacyRequestStatus,
+  guestPasses = [],
+  onMarkGuestPassEmailSent,
+  onConsumeGuestPassOnce,
+  onConvertGuestPassToMember,
 }) => {
   const [subtab, setSubtab] = useState<DireccionSubtab>('recepcion');
   const [pendingPosMemberId, setPendingPosMemberId] = useState<string | null>(null);
@@ -865,6 +876,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           onRenumberMembersCorrelatively={onRenumberMembersCorrelatively}
           privacyRequests={privacyRequests}
           onUpdatePrivacyRequestStatus={onUpdatePrivacyRequestStatus}
+          guestPasses={guestPasses}
+          onMarkGuestPassEmailSent={onMarkGuestPassEmailSent}
+          onConsumeGuestPassOnce={onConsumeGuestPassOnce}
+          onConvertGuestPassToMember={onConvertGuestPassToMember}
         />
       )}
 

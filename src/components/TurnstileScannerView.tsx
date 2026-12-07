@@ -35,7 +35,12 @@ import {
   type PurchasePointsQrOutcome,
   type TurnstileScanOutcome,
 } from '../services/liveGymService';
-import type { AccountingTransaction, PurchasePointCategory, StaffEmployee } from '../types/gym';
+import type {
+  AccountingTransaction,
+  GuestPass,
+  PurchasePointCategory,
+  StaffEmployee,
+} from '../types/gym';
 import {
   buildStaffQrPayload,
   calculatePurchasePoints,
@@ -69,6 +74,8 @@ interface TurnstileScannerViewProps {
   localFallbackMembers: LiveGymMember[];
   liveAccessLogs: LiveAccessLog[];
   accountingTransactions?: AccountingTransaction[];
+  localGuestPasses?: GuestPass[];
+  onLocalGuestPassConsumed?: (passId: string, usedAtIso: string) => void;
   staffEmployees?: StaffEmployee[];
   onLocalScanRecorded?: (outcome: TurnstileScanOutcome) => void;
   onStaffQrClock?: (
@@ -182,6 +189,8 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
   localFallbackMembers,
   liveAccessLogs,
   accountingTransactions,
+  localGuestPasses,
+  onLocalGuestPassConsumed,
   staffEmployees = [],
   onLocalScanRecorded,
   onStaffQrClock,
@@ -292,7 +301,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           }
         }
 
-        // MODE 1B: MEMBER TURNSTILE ACCESS / TEST NEW REGISTRATION QR
+        // MODE 1B: MEMBER OR SINGLE-USE COURTESY PASS TURNSTILE ACCESS
         const outcome = await verifyAndLogTurnstileScan({
           rawQr: trimmed,
           scannerLabel:
@@ -302,6 +311,8 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           isLiveAdmin,
           localFallbackMembers: liveMembers.length > 0 ? liveMembers : localFallbackMembers,
           accountingTransactions,
+          localGuestPasses,
+          onLocalGuestPassConsumed,
         });
 
         setLastPointsOutcome(null);

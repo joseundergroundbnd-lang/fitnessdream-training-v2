@@ -32,6 +32,7 @@ import type {
   ActivityPack,
   ClubOperationsConfig,
   FeeStatus,
+  GuestPass,
   GymClassSession,
   MemberPrivacyConsents,
   MembershipTier,
@@ -63,6 +64,7 @@ import {
   type AuthorizedStaffRole,
 } from '../utils/staffAuth';
 import type { LiveAccessLog, LiveGymMember } from '../services/liveGymService';
+import { GuestPassesReceptionCard } from './GuestPassesReceptionCard';
 import { MemberAvatar, MemberPhotoCaptureModal } from './MemberPhotoTools';
 
 export interface WalkInMemberCreateInput {
@@ -128,6 +130,12 @@ interface ReceptionLivePanelProps {
     status: 'pendiente' | 'en-proceso' | 'completada';
     resolutionNote?: string;
   }) => Promise<void>;
+  guestPasses?: GuestPass[];
+  onMarkGuestPassEmailSent?: (passId: string) => Promise<void> | void;
+  onConsumeGuestPassOnce?: (passId: string) => Promise<void> | void;
+  onConvertGuestPassToMember?: (
+    pass: GuestPass
+  ) => Promise<{ awardedPoints: number } | void> | void;
 }
 
 export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
@@ -158,6 +166,10 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   onRenumberMembersCorrelatively,
   privacyRequests = [],
   onUpdatePrivacyRequestStatus,
+  guestPasses = [],
+  onMarkGuestPassEmailSent,
+  onConsumeGuestPassOnce,
+  onConvertGuestPassToMember,
 }) => {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -1486,7 +1498,16 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
         )}
       </section>
 
-
+      {/* Pases de Cortesía (QR de 1 Solo Uso) y Puntos por Referidos */}
+      {onMarkGuestPassEmailSent && onConsumeGuestPassOnce && onConvertGuestPassToMember && (
+        <GuestPassesReceptionCard
+          guestPasses={guestPasses}
+          loginHintEmail={authUser?.email || OFFICIAL_GYM_EMAIL}
+          onMarkGuestPassEmailSent={onMarkGuestPassEmailSent}
+          onConsumeGuestPassOnce={onConsumeGuestPassOnce}
+          onConvertGuestPassToMember={onConvertGuestPassToMember}
+        />
+      )}
 
       {/* Registro de Solicitudes ARCO-POL (RGPD Art. 12.3 — Plazo máximo legal 30 días) */}
       {privacyRequests.length > 0 && (

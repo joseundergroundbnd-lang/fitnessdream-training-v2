@@ -47,8 +47,8 @@ export function normalizeHardwareQrScan(rawInput: string): string {
 
   // Detect Caps Lock inversion on the reception PC (scanner emits uppercase "FD", PC types "fd")
   const hasLowercaseFdPrefix =
-    /^fd[:;Ññ>](?:member|staff)[:;Ññ>]/i.test(cleaned) && cleaned.startsWith('fd');
-  const hasLowercaseFdCode = /^fd[\-'\u2019´/][a-z0-9]{2,20}$/.test(cleaned);
+    /^fd[:;Ññ>](?:member|staff|guest)[:;Ññ>]/i.test(cleaned) && cleaned.startsWith('fd');
+  const hasLowercaseFdCode = /^fd[\-'\u2019´/][a-z0-9\-'\u2019´/]{2,24}$/.test(cleaned);
   if (hasLowercaseFdPrefix || hasLowercaseFdCode) {
     cleaned = invertAsciiCase(cleaned);
   }
@@ -112,10 +112,22 @@ export function normalizeHardwareQrScan(rawInput: string): string {
     return `FD:STAFF:${fixedEmpId}`;
   }
 
-  // 3) Direct short member code scanned or typed with Spanish-layout hyphen corruption
-  const directCodeMatch = cleaned.match(/^FD[\-'\u2019´/]([A-Z0-9]{1,24})$/i);
+  // 2B) Courtesy Guest Pass QR payload: FD:GUEST:FD-COR-XXXXXX
+  const guestMatch = cleaned.match(/^FD[:;Ññ>]GUEST[:;Ññ>](.+)$/i);
+  if (guestMatch) {
+    const fixedCode = guestMatch[1]
+      .trim()
+      .toUpperCase()
+      .replace(/['\u2019´/]/g, '-')
+      .replace(/\?/g, '_');
+    return `FD:GUEST:${fixedCode}`;
+  }
+
+  // 3) Direct short member/guest code scanned or typed with Spanish-layout hyphen corruption
+  const directCodeMatch = cleaned.match(/^FD[\-'\u2019´/]([A-Z0-9\-'\u2019´/]{1,28})$/i);
   if (directCodeMatch) {
-    return `FD-${directCodeMatch[1].toUpperCase()}`;
+    const fixedTail = directCodeMatch[1].toUpperCase().replace(/['\u2019´/]/g, '-');
+    return `FD-${fixedTail}`;
   }
 
   return cleaned;
@@ -123,12 +135,16 @@ export function normalizeHardwareQrScan(rawInput: string): string {
 
 /**
  * Returns true if the scanned string normalizes to a FitnessDreams member QR,
- * staff clock-in QR, or official FD-XXXX member code.
+ * staff clock-in QR, single-use courtesy guest QR, or official FD-XXXX code.
  */
 export function looksLikeFitnessDreamsQrPayload(rawInput: string): boolean {
   const normalized = normalizeHardwareQrScan(rawInput);
   if (!normalized) return false;
-  if (normalized.startsWith('FD:MEMBER:') || normalized.startsWith('FD:STAFF:')) {
+  if (
+    normalized.startsWith('FD:MEMBER:') ||
+    normalized.startsWith('FD:STAFF:') ||
+    normalized.startsWith('FD:GUEST:')
+  ) {
     return true;
   }
   return /^FD-[A-Z0-9\-]{2,28}$/.test(normalized);

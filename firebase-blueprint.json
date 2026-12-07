@@ -1753,6 +1753,135 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "GuestPass": {
+      "title": "GuestPass",
+      "description": "Single-use 1-day courtesy invitation QR pass requested by a member, emailed to the guest, consumed once at entry, and linked to referral loyalty points if the guest joins.",
+      "type": "object",
+      "properties": {
+        "passId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^FD-COR-[A-Z0-9]{4,16}$"
+        },
+        "qrPayload": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 64,
+          "pattern": "^FD:GUEST:FD-COR-[A-Z0-9]{4,16}$"
+        },
+        "guestName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "guestEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "inviterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "inviterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "inviterCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "monthKey": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^[0-9]{4}-[0-9]{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["activo", "usado", "convertido", "anulado"]
+        },
+        "emailSent": {
+          "type": "boolean"
+        },
+        "emailSentAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "usedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "usedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "convertedMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "convertedMemberName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "convertedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "pointsAwarded": {
+          "type": "boolean"
+        },
+        "pointsAwardedAmount": {
+          "type": "number"
+        },
+        "createdAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "passId",
+        "code",
+        "qrPayload",
+        "guestName",
+        "guestEmail",
+        "inviterUid",
+        "inviterName",
+        "inviterCode",
+        "monthKey",
+        "status",
+        "emailSent",
+        "pointsAwarded",
+        "pointsAwardedAmount",
+        "createdAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1843,6 +1972,10 @@
     "/privacyRequests/{requestId}": {
       "schema": { "$ref": "#/entities/PrivacyArcoRequest" },
       "description": "Immutable RGPD/LOPDGDD ARCO-POL rights requests submitted by members and resolved by Direccion within 30 days."
+    },
+    "/guestPasses/{passId}": {
+      "schema": { "$ref": "#/entities/GuestPass" },
+      "description": "Single-use 1-day courtesy guest QR passes with email delivery audit and referral loyalty point conversion."
     }
   }
 }

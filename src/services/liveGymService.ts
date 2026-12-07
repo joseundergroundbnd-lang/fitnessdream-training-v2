@@ -32,6 +32,7 @@ import type {
   ClubOperationsConfig,
   DailyCashClosure,
   FeeStatus,
+  GuestPass,
   GymLocker,
   MemberEmailLink,
   MemberInvoice,
@@ -63,6 +64,15 @@ import {
   isValidIsoDate,
   resolveEffectiveFeeStatus,
 } from '../utils/gymLogic';
+import {
+  REFERRAL_CONVERSION_POINTS,
+  buildGuestPassQrPayload,
+  evaluateGuestPassScan,
+  getGuestPassMonthKey,
+  normalizeGuestPassStatus,
+  parseGuestPassQrPayload,
+  sanitizeGuestPassCode,
+} from '../utils/guestPassLogic';
 import {
   TORO_MANCUERNAS_AVATAR_URL,
   consumeGymAccessToroToken,
@@ -1267,11 +1277,107 @@ export async function verifyAndLogTurnstileScan(params: {
   isLiveAdmin: boolean;
   localFallbackMembers: LiveGymMember[];
   accountingTransactions?: AccountingTransaction[];
+  localGuestPasses?: GuestPass[];
+  onLocalGuestPassConsumed?: (passId: string, usedAtIso: string) => void;
 }): Promise<TurnstileScanOutcome> {
   const now = new Date();
   const scannedAtLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
     now.getMinutes()
   ).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+
+  // 0. Check for Single-Use Courtesy Guest Pass QR (FD:GUEST:FD-COR-...)
+  const parsedGuest = parseGuestPassQrPayload(params.rawQr);
+  if (parsedGuest.valid && parsedGuest.passCode) {
+    let matchedPass: GuestPass | null = null;
+    let passFromFirestore = false;
+
+    if (params.scannerUser && params.isLiveAdmin) {
+      try {
+        const snap = await getDocsFromServer(query(collection(db, 'guestPasses'), limit(200)));
+        for (const docSnap of snap.docs) {
+          const d = docSnap.data();
+          if (sanitizeGuestPassCode(String(d.code ?? '')) === parsedGuest.passCode) {
+            matchedPass = mapGuestPassDoc(docSnap.id, d);
+            passFromFirestore = true;
+            break;
+          }
+        }
+      } catch (err) {
+        console.warn('[FitnessDreams] Aviso consultando guestPasses en servidor:', err);
+      }
+    }
+
+    if (!matchedPass && params.localGuestPasses) {
+      matchedPass =
+        params.localGuestPasses.find(
+          (p) => sanitizeGuestPassCode(p.code) === parsedGuest.passCode
+        ) ?? null;
+    }
+
+    if (!matchedPass) {
+      return {
+        found: false,
+        allowed: false,
+        status: 'unknown_qr',
+        title: 'PASE CORTESÍA NO ENCONTRADO',
+        message: `El código ${parsedGuest.passCode} no figura en los pases de cortesía emitidos.`,
+        memberName: 'Invitado no encontrado',
+        memberCode: parsedGuest.passCode,
+        scannedAtLabel,
+      };
+    }
+
+    const guestEval = evaluateGuestPassScan(matchedPass);
+    const usedAtIso = now.toISOString();
+
+    if (passFromFirestore && params.scannerUser && params.isLiveAdmin) {
+      const logId = sanitizeId(`log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+      const scannerUid = sanitizeId(params.scannerUser.uid);
+      const batch = writeBatch(db);
+      if (guestEval.allowed) {
+        batch.update(doc(db, 'guestPasses', sanitizeId(matchedPass.id)), {
+          status: 'usado',
+          usedAtIso,
+          usedByUid: scannerUid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      batch.set(doc(db, 'accessLogs', logId), {
+        memberId: sanitizeId(matchedPass.id),
+        memberUid: sanitizeId(matchedPass.inviterUid || scannerUid),
+        memberName: clampText(`Invitado: ${matchedPass.guestName}`, 100, 'Invitado'),
+        memberCode: sanitizeMemberCode(matchedPass.code),
+        feeStatus: guestEval.allowed ? 'al-dia' : 'pendiente',
+        allowed: guestEval.allowed,
+        reason: clampText(guestEval.title, 200),
+        scannerLabel: clampText(params.scannerLabel, 80, 'Móvil Lector Torno'),
+        scannedByUid: scannerUid,
+        createdAt: serverTimestamp(),
+      });
+      try {
+        await withCloudWriteTimeout(batch.commit(), 'validar pase de cortesía de 1 uso', 6000);
+      } catch (err) {
+        console.warn('[FitnessDreams] Aviso consumiendo pase cortesía en nube:', err);
+      }
+    }
+
+    if (guestEval.allowed) {
+      params.onLocalGuestPassConsumed?.(matchedPass.id, usedAtIso);
+    }
+
+    return {
+      found: true,
+      allowed: guestEval.allowed,
+      status: guestEval.allowed ? 'granted' : 'blocked_fee_overdue',
+      title: guestEval.title,
+      message: guestEval.message,
+      memberName: `${matchedPass.guestName} (Invitado)`,
+      memberCode: matchedPass.code,
+      tier: 'Pase 1 Día',
+      feeStatus: guestEval.allowed ? 'al-dia' : 'pendiente',
+      scannedAtLabel,
+    };
+  }
 
   const parsed = parseMemberQrPayload(params.rawQr);
   if (!parsed.valid) {
@@ -4636,6 +4742,225 @@ export async function updatePrivacyArcoRequestStatusInCloud(params: {
     throw new Error(formatFirestoreErrorMessage(error, 'actualizar la solicitud RGPD'));
   }
 }
+
+// ---------------------------------------------------------------------------
+// Single-Use Courtesy Guest QR Passes (/guestPasses/{passId}) & Referral Points
+// ---------------------------------------------------------------------------
+
+function mapGuestPassDoc(docId: string, d: DocumentData): GuestPass {
+  const code = sanitizeGuestPassCode(String(d.code ?? 'FD-COR-0000'));
+  const createdAtIso = typeof d.createdAtIso === 'string' ? d.createdAtIso : new Date().toISOString();
+  const dateDisplay = (() => {
+    const dt = new Date(createdAtIso);
+    if (Number.isNaN(dt.getTime())) return 'Hoy';
+    return `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}/${dt.getFullYear()}`;
+  })();
+  return {
+    id: docId,
+    code,
+    qrPayload:
+      typeof d.qrPayload === 'string' && d.qrPayload.trim()
+        ? d.qrPayload.trim()
+        : buildGuestPassQrPayload(code),
+    guestName: String(d.guestName ?? 'Invitado'),
+    guestEmail: typeof d.guestEmail === 'string' ? d.guestEmail : '',
+    inviterUid: typeof d.inviterUid === 'string' ? d.inviterUid : undefined,
+    inviterName: typeof d.inviterName === 'string' ? d.inviterName : undefined,
+    inviterCode: typeof d.inviterCode === 'string' ? d.inviterCode : undefined,
+    createdAt: dateDisplay,
+    createdAtIso,
+    monthKey: typeof d.monthKey === 'string' ? d.monthKey : getGuestPassMonthKey(),
+    status: normalizeGuestPassStatus(d.status),
+    emailSent: Boolean(d.emailSent),
+    emailSentAtIso: typeof d.emailSentAtIso === 'string' ? d.emailSentAtIso : undefined,
+    usedAtIso: typeof d.usedAtIso === 'string' ? d.usedAtIso : undefined,
+    convertedMemberId: typeof d.convertedMemberId === 'string' ? d.convertedMemberId : undefined,
+    convertedMemberName:
+      typeof d.convertedMemberName === 'string' ? d.convertedMemberName : undefined,
+    convertedAtIso: typeof d.convertedAtIso === 'string' ? d.convertedAtIso : undefined,
+    pointsAwarded: Boolean(d.pointsAwarded),
+    pointsAwardedAmount: typeof d.pointsAwardedAmount === 'number' ? d.pointsAwardedAmount : 0,
+  };
+}
+
+export async function createLiveGuestPassInCloud(params: {
+  passId: string;
+  code: string;
+  guestName: string;
+  guestEmail: string;
+  inviterUid: string;
+  inviterName: string;
+  inviterCode: string;
+  monthKey?: string;
+}): Promise<GuestPass> {
+  const cleanId = sanitizeId(params.passId);
+  const cleanCode = sanitizeGuestPassCode(params.code);
+  const qrPayload = buildGuestPassQrPayload(cleanCode);
+  const nowIso = new Date().toISOString();
+  const monthKey = params.monthKey || getGuestPassMonthKey();
+  const cleanEmail = params.guestEmail.trim().toLowerCase().slice(0, 160);
+
+  const payload = {
+    passId: cleanId,
+    code: cleanCode,
+    qrPayload,
+    guestName: clampText(params.guestName, 100, 'Invitado'),
+    guestEmail: cleanEmail,
+    inviterUid: sanitizeId(params.inviterUid),
+    inviterName: clampText(params.inviterName, 100, 'Socio'),
+    inviterCode: sanitizeMemberCode(params.inviterCode),
+    monthKey,
+    status: 'activo' as const,
+    emailSent: false,
+    pointsAwarded: false,
+    pointsAwardedAmount: 0,
+    createdAtIso: nowIso,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await withCloudWriteTimeout(
+      setDoc(doc(db, 'guestPasses', cleanId), payload),
+      'crear pase de cortesía QR'
+    );
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, 'crear el pase de cortesía QR'));
+  }
+
+  return mapGuestPassDoc(cleanId, payload);
+}
+
+export function subscribeLiveGuestPasses(params: {
+  isAdmin: boolean;
+  memberUid?: string;
+  onData: (passes: GuestPass[]) => void;
+}): Unsubscribe {
+  const colRef = collection(db, 'guestPasses');
+  const q = params.isAdmin
+    ? query(colRef, limit(200))
+    : params.memberUid
+      ? query(colRef, where('inviterUid', '==', sanitizeId(params.memberUid)), limit(50))
+      : null;
+
+  if (!q) {
+    params.onData([]);
+    return () => {};
+  }
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((snap) => mapGuestPassDoc(snap.id, snap.data()))
+        .sort((a, b) => (b.createdAtIso || '').localeCompare(a.createdAtIso || ''));
+      params.onData(list);
+    },
+    (error) => {
+      console.error('[FitnessDreams] Error suscripción guestPasses:', error);
+    }
+  );
+}
+
+export async function markLiveGuestPassEmailSentInCloud(passId: string): Promise<string> {
+  const cleanId = sanitizeId(passId);
+  const sentAtIso = new Date().toISOString();
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'guestPasses', cleanId), {
+        emailSent: true,
+        emailSentAtIso: sentAtIso,
+        updatedAt: serverTimestamp(),
+      }),
+      'marcar envío por correo del pase QR'
+    );
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, 'actualizar envío del pase QR'));
+  }
+  return sentAtIso;
+}
+
+export async function consumeLiveGuestPassManuallyInCloud(params: {
+  passId: string;
+  staffUid: string;
+}): Promise<string> {
+  const cleanId = sanitizeId(params.passId);
+  const usedAtIso = new Date().toISOString();
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'guestPasses', cleanId), {
+        status: 'usado',
+        usedAtIso,
+        usedByUid: sanitizeId(params.staffUid),
+        updatedAt: serverTimestamp(),
+      }),
+      'consumir pase de cortesía de un solo uso'
+    );
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, 'registrar la entrada del invitado'));
+  }
+  return usedAtIso;
+}
+
+export async function convertLiveGuestPassAndAwardPointsInCloud(params: {
+  pass: GuestPass;
+  convertedMemberId?: string;
+  convertedMemberName?: string;
+  pointsToAward?: number;
+}): Promise<{ awardedPoints: number; newInviterBalance: number | null; convertedAtIso: string }> {
+  const cleanPassId = sanitizeId(params.pass.id);
+  const points = Math.max(
+    1,
+    Math.min(5000, Math.round(params.pointsToAward ?? REFERRAL_CONVERSION_POINTS))
+  );
+  const convertedAtIso = new Date().toISOString();
+
+  const patch: Record<string, unknown> = {
+    status: 'convertido',
+    convertedAtIso,
+    pointsAwarded: true,
+    pointsAwardedAmount: points,
+    updatedAt: serverTimestamp(),
+  };
+  if (params.convertedMemberId) {
+    patch.convertedMemberId = sanitizeId(params.convertedMemberId);
+  }
+  if (params.convertedMemberName) {
+    patch.convertedMemberName = clampText(params.convertedMemberName, 100);
+  }
+
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'guestPasses', cleanPassId), patch),
+      'marcar invitado como nuevo socio'
+    );
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, 'convertir el pase de cortesía'));
+  }
+
+  let newInviterBalance: number | null = null;
+  if (params.pass.inviterUid && params.pass.inviterUid !== 'current-user') {
+    try {
+      const inviterRef = doc(db, 'members', sanitizeId(params.pass.inviterUid));
+      const inviterSnap = await getDocFromServer(inviterRef).catch(() => getDoc(inviterRef));
+      if (inviterSnap.exists()) {
+        const currentPoints =
+          typeof inviterSnap.data().loyaltyPoints === 'number'
+            ? inviterSnap.data().loyaltyPoints
+            : 0;
+        newInviterBalance = Math.min(1000000, currentPoints + points);
+        await updateLiveMemberReceptionSettings(inviterSnap.id, {
+          loyaltyPoints: newInviterBalance,
+        });
+      }
+    } catch (error) {
+      console.warn('[FitnessDreams] Aviso sumando puntos de referido al socio:', error);
+    }
+  }
+
+  return { awardedPoints: points, newInviterBalance, convertedAtIso };
+}
+
 
 
 

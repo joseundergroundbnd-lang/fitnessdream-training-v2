@@ -57,6 +57,9 @@ import {
   claimReceptionMemberWithGoogle,
   createWalkInPilotMember,
   deleteLiveClubAnnouncement,
+  consumeLiveGuestPassManuallyInCloud,
+  convertLiveGuestPassAndAwardPointsInCloud,
+  createLiveGuestPassInCloud,
   deleteLiveMember,
   fetchAccountingTransactionsFromServer,
   fetchAllLiveMembersFromServer,
@@ -68,6 +71,7 @@ import {
   logLiveWorkoutSession,
   lookupReceptionMemberByGoogleEmail,
   markLiveClosureEmailSent,
+  markLiveGuestPassEmailSentInCloud,
   markLiveMemberInvoiceEmailSent,
   migratePilotAccountingTransactionsToClaimedUid,
   publishClubAnnouncement,
@@ -95,6 +99,7 @@ import {
   subscribeGymLockers,
   subscribeLiveAccessLogs,
   subscribeLiveClassBookings,
+  subscribeLiveGuestPasses,
   subscribeLiveMemberInvoices,
   subscribeLiveMemberSelf,
   subscribeLiveMessages,
@@ -131,6 +136,16 @@ import {
 } from './services/webPushService';
 import { isIosBrowserNotInstalled } from './utils/webPushValidation';
 import { generateMemberCodeFromUid, sanitizeMemberCode } from './utils/qrPass';
+import {
+  REFERRAL_CONVERSION_POINTS,
+  buildGuestPassQrPayload,
+  buildReceptionGuestPassAutoReply,
+  buildReferralPointsAwardedReply,
+  countGuestPassesInMonth,
+  findMatchingReferralGuestPass,
+  generateGuestPassCode,
+  getGuestPassMonthKey,
+} from './utils/guestPassLogic';
 import {
   emailToStaffDocId,
   isValidStaffEmail,
@@ -653,6 +668,7 @@ export default function App() {
   const [liveGymLockers, setLiveGymLockers] = useState<GymLocker[]>([]);
   const [livePrivacyRequests, setLivePrivacyRequests] = useState<PrivacyArcoRequest[]>([]);
   const [localPrivacyRequests, setLocalPrivacyRequests] = useState<PrivacyArcoRequest[]>([]);
+  const [liveGuestPasses, setLiveGuestPasses] = useState<GuestPass[]>([]);
   const [localGymLockers, setLocalGymLockers] = useState<GymLocker[]>(() => {
     try {
       const raw = localStorage.getItem('fd_local_lockers_v1');
@@ -992,6 +1008,14 @@ export default function App() {
         isAdmin: isLiveAdmin,
         memberUid: authUser.uid,
         onData: (reqs) => setLivePrivacyRequests(reqs),
+      })
+    );
+
+    unsubs.push(
+      subscribeLiveGuestPasses({
+        isAdmin: isLiveAdmin,
+        memberUid: authUser.uid,
+        onData: (passes) => setLiveGuestPasses(passes),
       })
     );
 
@@ -3475,6 +3499,21 @@ export default function App() {
         setLiveMembers((prev) => [created, ...prev.filter((m) => m.id !== created.id)]);
         // Auto-sync Alta payment straight into Gestión accounting ledger
         recordAutoAccountingSaleForAlta(created);
+        // Auto-detect if this new member came from a Courtesy Guest Pass and credit +150 referral points
+        const matchedReferralPass = findMatchingReferralGuestPass(mergedGuestPasses, {
+          email: input.email,
+          name: input.name,
+        });
+        if (matchedReferralPass) {
+          void handleConvertGuestPassToMember(matchedReferralPass, {
+            id: created.id,
+            name: created.name,
+          });
+          setAuthNotice({
+            tone: 'success',
+            message: `🎁 Referido detectado: ${created.name} vino invitado por ${matchedReferralPass.inviterName || 'un socio'}. Se han sumado +${REFERRAL_CONVERSION_POINTS} puntos canjeables automáticamente.`,
+          });
+        }
         // Verify full list from Firebase server in background
         void fetchAllLiveMembersFromServer()
           .then((serverMembers) => {
@@ -3536,6 +3575,16 @@ export default function App() {
       },
     }));
     recordAutoAccountingSaleForAlta(created);
+    const localReferralMatch = findMatchingReferralGuestPass(mergedGuestPasses, {
+      email: input.email,
+      name: input.name,
+    });
+    if (localReferralMatch) {
+      void handleConvertGuestPassToMember(localReferralMatch, {
+        id: created.id,
+        name: created.name,
+      });
+    }
     return { savedToCloud: false, member: created };
   };
 
@@ -4743,38 +4792,312 @@ export default function App() {
     });
   };
 
-  const handleCreateGuestPass = async (guestName: string) => {
-    const cleanGuest = guestName.trim();
-    const passCode = `FD-COR-${Math.floor(1000 + Math.random() * 8999)}`;
+  const mergedGuestPasses = useMemo<GuestPass[]>(() => {
+    const byKey = new Map<string, GuestPass>();
+    for (const p of liveGuestPasses) {
+      byKey.set(p.id, p);
+    }
+    for (const p of state.guestPasses) {
+      const exists =
+        byKey.has(p.id) ||
+        Array.from(byKey.values()).some((item) => item.code === p.code);
+      if (!exists) {
+        byKey.set(p.id, p);
+      }
+    }
+    return Array.from(byKey.values()).sort((a, b) =>
+      (b.createdAtIso || '').localeCompare(a.createdAtIso || '')
+    );
+  }, [liveGuestPasses, state.guestPasses]);
+
+  const memberVisibleGuestPasses = useMemo<GuestPass[]>(() => {
+    const myUid = authUser?.uid || reconciledMemberProfile.memberId;
+    if (!myUid) return mergedGuestPasses;
+    return mergedGuestPasses.filter(
+      (p) => !p.inviterUid || p.inviterUid === myUid || p.inviterUid === 'current-user'
+    );
+  }, [authUser?.uid, mergedGuestPasses, reconciledMemberProfile.memberId]);
+
+  const handleLocalGuestPassConsumed = (passId: string, usedAtIso: string) => {
+    setLiveGuestPasses((prev) =>
+      prev.map((p) => (p.id === passId ? { ...p, status: 'usado', usedAtIso } : p))
+    );
+    setState((prev) => ({
+      ...prev,
+      guestPasses: prev.guestPasses.map((p) =>
+        p.id === passId ? { ...p, status: 'usado', usedAtIso } : p
+      ),
+    }));
+  };
+
+  const handleMarkGuestPassEmailSent = async (passId: string) => {
+    const sentAtIso = new Date().toISOString();
+    if (authUser && isLiveAdmin) {
+      try {
+        await markLiveGuestPassEmailSentInCloud(passId);
+      } catch (err) {
+        console.warn('[FitnessDreams] Aviso actualizando envío email pase cortesía:', err);
+      }
+    }
+    setLiveGuestPasses((prev) =>
+      prev.map((p) => (p.id === passId ? { ...p, emailSent: true, emailSentAtIso: sentAtIso } : p))
+    );
+    setState((prev) => ({
+      ...prev,
+      guestPasses: prev.guestPasses.map((p) =>
+        p.id === passId ? { ...p, emailSent: true, emailSentAtIso: sentAtIso } : p
+      ),
+    }));
+  };
+
+  const handleConsumeGuestPassOnce = async (passId: string) => {
+    const usedAtIso = new Date().toISOString();
+    if (authUser && isLiveAdmin) {
+      try {
+        await consumeLiveGuestPassManuallyInCloud({
+          passId,
+          staffUid: authUser.uid,
+        });
+      } catch (err) {
+        console.warn('[FitnessDreams] Aviso consumiendo pase cortesía manualmente:', err);
+      }
+    }
+    handleLocalGuestPassConsumed(passId, usedAtIso);
+  };
+
+  const handleConvertGuestPassToMember = async (
+    pass: GuestPass,
+    convertedMember?: { id: string; name: string }
+  ): Promise<{ awardedPoints: number }> => {
+    const points = REFERRAL_CONVERSION_POINTS;
+    const convertedAtIso = new Date().toISOString();
+
+    if (authUser && isLiveAdmin) {
+      try {
+        await convertLiveGuestPassAndAwardPointsInCloud({
+          pass,
+          convertedMemberId: convertedMember?.id,
+          convertedMemberName: convertedMember?.name || pass.guestName,
+          pointsToAward: points,
+        });
+      } catch (err) {
+        console.warn('[FitnessDreams] Aviso convirtiendo referido en Firestore:', err);
+      }
+    }
+
+    const patchPass = (p: GuestPass): GuestPass =>
+      p.id === pass.id
+        ? {
+            ...p,
+            status: 'convertido',
+            convertedMemberId: convertedMember?.id,
+            convertedMemberName: convertedMember?.name || pass.guestName,
+            convertedAtIso,
+            pointsAwarded: true,
+            pointsAwardedAmount: points,
+          }
+        : p;
+
+    setLiveGuestPasses((prev) => prev.map(patchPass));
+    setState((prev) => {
+      const isMyPass =
+        !pass.inviterUid ||
+        pass.inviterUid === 'current-user' ||
+        pass.inviterUid === authUser?.uid ||
+        pass.inviterUid === prev.profile.memberId;
+
+      return {
+        ...prev,
+        guestPasses: prev.guestPasses.map(patchPass),
+        profile: isMyPass
+          ? {
+              ...prev.profile,
+              loyaltyPoints: prev.profile.loyaltyPoints + points,
+              pointsHistory: [
+                {
+                  id: `pts_ref_${Date.now()}`,
+                  label: `Invitación convertida: ${pass.guestName} se hizo socio`,
+                  category: 'Invitación',
+                  pointsDelta: points,
+                  dateLabel: 'Hoy',
+                },
+                ...prev.profile.pointsHistory,
+              ],
+            }
+          : prev.profile,
+      };
+    });
+
+    // Update inviter balance optimistically in liveMembers list
+    if (pass.inviterUid) {
+      setLiveMembers((prev) =>
+        prev.map((m) =>
+          m.id === pass.inviterUid || m.uid === pass.inviterUid
+            ? { ...m, loyaltyPoints: (m.loyaltyPoints ?? 0) + points }
+            : m
+        )
+      );
+    }
+
+    // Send automatic congratulatory message from Reception in chat
+    const congratsText = buildReferralPointsAwardedReply({
+      memberName: pass.inviterName || reconciledMemberProfile.name,
+      guestName: convertedMember?.name || pass.guestName,
+      points,
+    });
+    const targetMemberId = pass.inviterUid || authUser?.uid || 'current-user';
+    if (authUser && isLiveAdmin) {
+      void handleSendDirectMessage({
+        coachId: 'recepcion',
+        memberId: targetMemberId,
+        senderRole: 'coach',
+        senderName: 'Recepción y Dirección',
+        senderAvatar: '/icon-direccion-192.png',
+        kind: 'text',
+        text: congratsText,
+        topicTag: 'Gestión / Cuotas',
+      });
+    } else {
+      const now = new Date();
+      const timeLabel = `Hoy, ${String(now.getHours()).padStart(2, '0')}:${String(
+        now.getMinutes()
+      ).padStart(2, '0')}`;
+      setState((prev) => ({
+        ...prev,
+        directMessages: [
+          ...prev.directMessages,
+          {
+            id: `auto_ref_${Date.now()}`,
+            coachId: 'recepcion',
+            memberId: targetMemberId,
+            senderRole: 'coach',
+            senderName: 'Recepción y Dirección',
+            senderAvatar: '/icon-direccion-192.png',
+            kind: 'text',
+            text: congratsText,
+            timestampLabel: timeLabel,
+            topicTag: 'Gestión / Cuotas',
+          },
+        ],
+      }));
+    }
+
+    return { awardedPoints: points };
+  };
+
+  const handleCreateGuestPass = async (input: {
+    guestName: string;
+    guestEmail: string;
+  }) => {
+    const cleanGuest = input.guestName.trim().replace(/\s+/g, ' ');
+    const cleanEmail = input.guestEmail.trim().toLowerCase();
+    const passId = `gp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const passCode = generateGuestPassCode();
+    const qrPayload = buildGuestPassQrPayload(passCode);
+    const nowIso = new Date().toISOString();
+    const monthKey = getGuestPassMonthKey();
+    const memberUid = authUser?.uid || reconciledMemberProfile.memberId || 'current-user';
+    const memberCode = sanitizeMemberCode(reconciledMemberProfile.founderNumber);
+
     const newPass: GuestPass = {
-      id: `gp-${Date.now()}`,
+      id: passId,
       code: passCode,
+      qrPayload,
       guestName: cleanGuest,
+      guestEmail: cleanEmail,
+      inviterUid: memberUid,
+      inviterName: reconciledMemberProfile.name,
+      inviterCode: memberCode,
       createdAt: 'Hoy',
-      status: 'Activo',
+      createdAtIso: nowIso,
+      monthKey,
+      status: 'activo',
+      emailSent: false,
+      pointsAwarded: false,
+      pointsAwardedAmount: 0,
     };
+
     setState((prev) => ({
       ...prev,
       guestPasses: [newPass, ...prev.guestPasses],
     }));
 
-    const memberCode = sanitizeMemberCode(reconciledMemberProfile.founderNumber);
-    const usedCount = state.guestPasses.length + 1;
-    const messageText = `🎟️ SOLICITUD PASE CORTESÍA (${usedCount}/2 este mes)\nInvitado (nombre completo): ${cleanGuest}\nSocio que invita: ${reconciledMemberProfile.name} (${memberCode})\nCódigo pase: ${passCode}\nSolicito emitir pase de cortesía y registrar control de aforo.`;
+    let savedToCloud = false;
+    if (authUser) {
+      try {
+        await createLiveGuestPassInCloud({
+          passId,
+          code: passCode,
+          guestName: cleanGuest,
+          guestEmail: cleanEmail,
+          inviterUid: authUser.uid,
+          inviterName: reconciledMemberProfile.name,
+          inviterCode: memberCode,
+          monthKey,
+        });
+        savedToCloud = true;
+      } catch (err) {
+        console.warn('[FitnessDreams] Aviso guardando pase cortesía en Firestore:', err);
+      }
+    }
+
+    const usedCount = countGuestPassesInMonth(memberVisibleGuestPasses, monthKey) + 1;
+    const requestMessageText = `🎟️ SOLICITUD PASE CORTESÍA (${usedCount}/2 este mes)\nInvitado (nombre completo): ${cleanGuest}\nCorreo del invitado: ${cleanEmail}\nSocio que invita: ${reconciledMemberProfile.name} (${memberCode})\nCódigo QR 1 uso: ${passCode}\nSolicito enviar el QR de 1 día (un solo uso) al correo del invitado y registrar control de aforo.`;
+
+    const autoReplyText = buildReceptionGuestPassAutoReply({
+      memberName: reconciledMemberProfile.name,
+      guestName: cleanGuest,
+      guestEmail: cleanEmail,
+      passCode,
+      referralPoints: REFERRAL_CONVERSION_POINTS,
+    });
 
     try {
       await handleSendDirectMessage({
         coachId: 'recepcion',
-        memberId: authUser?.uid || reconciledMemberProfile.memberId || 'current-user',
+        memberId: memberUid,
         senderRole: 'member',
         senderName: reconciledMemberProfile.name,
         kind: 'text',
-        text: messageText,
+        text: requestMessageText,
+        topicTag: 'Gestión / Cuotas',
       });
-      return { sentToReception: true };
+
+      // Automatic Reception thank-you reply confirming the 1-use QR pass & referral points program
+      const now = new Date();
+      const timeLabel = `Hoy, ${String(now.getHours()).padStart(2, '0')}:${String(
+        now.getMinutes()
+      ).padStart(2, '0')}`;
+      const autoReplyMsg: Omit<DirectMessage, 'id' | 'timestampLabel'> = {
+        coachId: 'recepcion',
+        memberId: memberUid,
+        senderRole: 'coach',
+        senderName: 'Recepción y Dirección',
+        senderAvatar: '/icon-direccion-192.png',
+        kind: 'text',
+        text: autoReplyText,
+        topicTag: 'Gestión / Cuotas',
+      };
+      if (authUser && isLiveAdmin) {
+        await handleSendDirectMessage(autoReplyMsg);
+      } else {
+        setState((prev) => ({
+          ...prev,
+          directMessages: [
+            ...prev.directMessages,
+            {
+              ...autoReplyMsg,
+              id: `auto_rec_gp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              timestampLabel: timeLabel,
+            },
+          ],
+        }));
+      }
+
+      return { sentToReception: true, savedToCloud, pass: newPass };
     } catch (err) {
       console.warn('[FitnessDreams] Aviso enviando pase de cortesía a Dirección:', err);
-      return { sentToReception: false };
+      return { sentToReception: false, savedToCloud, pass: newPass };
     }
   };
 
@@ -5422,6 +5745,8 @@ export default function App() {
       localFallbackMembers:
         reconciledLiveMembers.length > 0 ? reconciledLiveMembers : reconciledLocalDemoMembers,
       accountingTransactions: mergedAccountingTransactions,
+      localGuestPasses: mergedGuestPasses,
+      onLocalGuestPassConsumed: handleLocalGuestPassConsumed,
     });
   };
 
@@ -5445,6 +5770,8 @@ export default function App() {
           localFallbackMembers={reconciledLocalDemoMembers}
           liveAccessLogs={liveAccessLogs}
           accountingTransactions={mergedAccountingTransactions}
+          localGuestPasses={mergedGuestPasses}
+          onLocalGuestPassConsumed={handleLocalGuestPassConsumed}
           staffEmployees={state.staffEmployees}
           onStaffQrClock={handleStaffQrClock}
           onPurchasePointsAwarded={handlePurchasePointsAwarded}
@@ -6204,6 +6531,10 @@ export default function App() {
             onHardwareAccessScan={handleHardwareAccessScan}
             privacyRequests={[...livePrivacyRequests, ...localPrivacyRequests]}
             onUpdatePrivacyRequestStatus={handleUpdatePrivacyRequestStatus}
+            guestPasses={mergedGuestPasses}
+            onMarkGuestPassEmailSent={handleMarkGuestPassEmailSent}
+            onConsumeGuestPassOnce={handleConsumeGuestPassOnce}
+            onConvertGuestPassToMember={(pass) => handleConvertGuestPassToMember(pass)}
           />
         ) : (
           <>
@@ -6307,7 +6638,7 @@ export default function App() {
                 onNewClubLeaderAlert={handleNewClubLeaderAlert}
                 monthlyChallenges={state.monthlyChallenges}
                 onToggleJoinMonthlyChallenge={handleToggleJoinMonthlyChallenge}
-                guestPasses={state.guestPasses}
+                guestPasses={memberVisibleGuestPasses}
                 onCreateGuestPass={handleCreateGuestPass}
                 friends={state.clubFriends}
                 peerChallenges={state.peerChallenges}
