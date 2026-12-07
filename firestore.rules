@@ -60,6 +60,99 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isSafeImageUrl(url) {
+      return url is string
+        && url.size() <= 120000
+        && (
+          url == ''
+          || (url.size() <= 512 && url.matches('^/[a-zA-Z0-9._\\-][a-zA-Z0-9._/\\-]*$'))
+          || (url.size() <= 2048 && url.matches('^https://.+$'))
+          || url.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    function isValidPrivacyConsents(c) {
+      return c is map
+        && c.keys().hasAll([
+          'policyVersion',
+          'privacyPolicyAccepted',
+          'ageConfirmed14Plus',
+          'internalPhotoConsent',
+          'socialMediaImageConsent',
+          'marketingConsent',
+          'acceptedAtIso',
+          'updatedAtIso'
+        ])
+        && c.keys().hasOnly([
+          'policyVersion',
+          'privacyPolicyAccepted',
+          'ageConfirmed14Plus',
+          'internalPhotoConsent',
+          'socialMediaImageConsent',
+          'marketingConsent',
+          'acceptedAtIso',
+          'updatedAtIso',
+          'source'
+        ])
+        && c.policyVersion is string && c.policyVersion.size() >= 3 && c.policyVersion.size() <= 32
+        && c.privacyPolicyAccepted is bool
+        && c.ageConfirmed14Plus is bool
+        && c.internalPhotoConsent is bool
+        && c.socialMediaImageConsent is bool
+        && c.marketingConsent is bool
+        && c.acceptedAtIso is string && c.acceptedAtIso.size() >= 10 && c.acceptedAtIso.size() <= 40
+        && c.updatedAtIso is string && c.updatedAtIso.size() >= 10 && c.updatedAtIso.size() <= 40
+        && (!('source' in c) || c.source in ['app-socio', 'recepcion']);
+    }
+
+    function isValidPrivacyArcoRequest(data) {
+      return data.keys().hasAll([
+          'requestId',
+          'memberId',
+          'memberCode',
+          'memberName',
+          'rightType',
+          'details',
+          'status',
+          'createdAtIso',
+          'deadlineDateIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requestId',
+          'memberId',
+          'memberCode',
+          'memberName',
+          'memberEmail',
+          'rightType',
+          'details',
+          'status',
+          'createdAtIso',
+          'deadlineDateIso',
+          'resolutionNote',
+          'resolvedByName',
+          'resolvedAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.requestId)
+        && isValidId(data.memberId)
+        && data.memberCode is string && data.memberCode.size() >= 2 && data.memberCode.size() <= 32
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && (!('memberEmail' in data) || (data.memberEmail is string && data.memberEmail.size() <= 160))
+        && data.rightType in ['acceso', 'rectificacion', 'supresion', 'oposicion', 'portabilidad', 'limitacion']
+        && data.details is string && data.details.size() >= 3 && data.details.size() <= 1000
+        && data.status in ['pendiente', 'en-proceso', 'completada']
+        && data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 40
+        && data.deadlineDateIso is string && data.deadlineDateIso.size() == 10 && data.deadlineDateIso.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() <= 600))
+        && (!('resolvedByName' in data) || (data.resolvedByName is string && data.resolvedByName.size() <= 80))
+        && (!('resolvedAtIso' in data) || (data.resolvedAtIso is string && data.resolvedAtIso.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // Validation Blueprints (Anti-Update-Gap)
     // ---------------------------------------------------------
@@ -133,6 +226,7 @@ service cloud.firestore {
           'registeredByReception',
           'receptionSourceId',
           'linkedEmailKey',
+          'privacyConsents',
           'createdAt',
           'updatedAt'
         ])
@@ -142,7 +236,7 @@ service cloud.firestore {
         && (!('memberNumber' in data) || (data.memberNumber is number && data.memberNumber >= 1 && data.memberNumber <= 999999))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('alias' in data) || (data.alias is string && data.alias.size() <= 40))
-        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 120000))
+        && (!('avatarUrl' in data) || isSafeImageUrl(data.avatarUrl))
         && data.tier in ['Normal', 'Trimestral', 'Semestral', 'Anual', 'Jiu-Jitsu', 'Boxeo', 'Pase 1 Día', 'Pase 1 Semana', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club']
         && data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 120
         && data.feeStatus in ['al-dia', 'pendiente']
@@ -179,6 +273,7 @@ service cloud.firestore {
         && (!('registeredByReception' in data) || data.registeredByReception is bool)
         && (!('receptionSourceId' in data) || (data.receptionSourceId is string && data.receptionSourceId.size() <= 128))
         && (!('linkedEmailKey' in data) || (data.linkedEmailKey is string && data.linkedEmailKey.size() <= 128))
+        && (!('privacyConsents' in data) || isValidPrivacyConsents(data.privacyConsents))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -983,6 +1078,7 @@ service cloud.firestore {
           'activityPacks',
           'assignedCoach',
           'claimedByUid',
+          'privacyConsents',
           'createdAt',
           'updatedAt'
         ])
@@ -997,7 +1093,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('alias' in data) || (data.alias is string && data.alias.size() <= 40))
         && data.phone is string && data.phone.size() <= 32
-        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 120000))
+        && (!('avatarUrl' in data) || isSafeImageUrl(data.avatarUrl))
         && data.tier in ['Normal', 'Trimestral', 'Semestral', 'Anual', 'Jiu-Jitsu', 'Boxeo', 'Pase 1 Día', 'Pase 1 Semana', 'Premium', 'Solo Bonos', 'Socio Fundador', 'Socio Club']
         && data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 120
         && data.feeStatus in ['al-dia', 'pendiente']
@@ -1024,6 +1120,7 @@ service cloud.firestore {
         ))
         && data.assignedCoach is string && data.assignedCoach.size() >= 1 && data.assignedCoach.size() <= 60
         && (!('claimedByUid' in data) || isValidId(data.claimedByUid))
+        && (!('privacyConsents' in data) || isValidPrivacyConsents(data.privacyConsents))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1192,19 +1289,21 @@ service cloud.firestore {
             'registeredByReception',
             'receptionSourceId',
             'linkedEmailKey',
+            'privacyConsents',
             'updatedAt'
           ]))
           ||
-          // Tier 2A: Member registered by Reception via Gmail can ONLY update their profile photo
+          // Tier 2A: Member registered by Reception via Gmail can update their photo & RGPD consents (Art. 7.3 RGPD)
           (isOwner(memberId)
             && 'registeredByReception' in existing()
             && existing().registeredByReception == true
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'avatarUrl',
+              'privacyConsents',
               'updatedAt'
             ]))
           ||
-          // Tier 2B: Self-registered member can edit their own personal identity data
+          // Tier 2B: Self-registered member can edit their own personal identity data & RGPD consents
           (isOwner(memberId)
             && (!('registeredByReception' in existing()) || existing().registeredByReception == false)
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1214,6 +1313,7 @@ service cloud.firestore {
               'avatarUrl',
               'memberCode',
               'memberNumber',
+              'privacyConsents',
               'updatedAt'
             ]))
         );
@@ -1727,6 +1827,7 @@ service cloud.firestore {
             'activityPacks',
             'assignedCoach',
             'claimedByUid',
+            'privacyConsents',
             'updatedAt'
           ]))
           || (
@@ -1738,6 +1839,7 @@ service cloud.firestore {
               'claimedByUid',
               'memberId',
               'avatarUrl',
+              'privacyConsents',
               'updatedAt'
             ])
           )
@@ -1783,6 +1885,43 @@ service cloud.firestore {
         ])
         && isAdmin();
       allow delete: if isValidId(lockerId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // 18. RGPD / LOPDGDD ARCO-POL Requests (/privacyRequests/{requestId})
+    // ---------------------------------------------------------
+    match /privacyRequests/{requestId} {
+      allow get: if isValidId(requestId)
+        && (isAdmin() || (isSignedIn() && existing().memberId == request.auth.uid));
+      allow list: if isAdmin()
+        || (isSignedIn() && existing().memberId == request.auth.uid);
+      allow create: if isValidId(requestId)
+        && isVerified()
+        && isValidPrivacyArcoRequest(incoming())
+        && incoming().requestId == requestId
+        && incoming().status == 'pendiente'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().memberId == request.auth.uid);
+      allow update: if isValidId(requestId)
+        && isVerified()
+        && isValidPrivacyArcoRequest(incoming())
+        && incoming().requestId == existing().requestId
+        && incoming().memberId == existing().memberId
+        && incoming().rightType == existing().rightType
+        && incoming().createdAtIso == existing().createdAtIso
+        && incoming().deadlineDateIso == existing().deadlineDateIso
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'resolutionNote',
+          'resolvedByName',
+          'resolvedAtIso',
+          'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
     }
   }
 }

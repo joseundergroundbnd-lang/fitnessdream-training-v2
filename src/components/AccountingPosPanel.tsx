@@ -762,7 +762,8 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         posBillingPeriodKey,
         posCategory,
         posBillingDay,
-        selectedDateIso
+        selectedDateIso,
+        posConcept
       );
       setPosPaidUntilDateIso(periodDueIso > baseDefaultIso ? periodDueIso : baseDefaultIso);
       return;
@@ -772,6 +773,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     posBillingDay,
     posBillingPeriodKey,
     posCategory,
+    posConcept,
     selectedDateIso,
     selectedMember?.id,
     selectedMember?.paidUntilDateIso,

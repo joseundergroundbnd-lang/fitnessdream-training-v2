@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Award,
   CalendarCheck,
@@ -26,7 +27,10 @@ import type {
   MemberProfile,
   PeerWorkoutChallenge,
 } from '../types/gym';
-import { resolveEffectiveFeeStatus } from '../utils/gymLogic';
+import {
+  getMembershipExpirationAlert,
+  resolveEffectiveFeeStatus,
+} from '../utils/gymLogic';
 import { getLockerZone } from '../utils/lockerLogic';
 import {
   buildWeeklyRingSchedule,
@@ -100,6 +104,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const displayAlias = getDisplayAlias(profile.alias, profile.name);
   const isOverdue =
     resolveEffectiveFeeStatus(profile.feeStatus, profile.paidUntilDateIso) === 'pendiente';
+  const expirationAlert = useMemo(
+    () => getMembershipExpirationAlert(profile.feeStatus, profile.paidUntilDateIso),
+    [profile.feeStatus, profile.paidUntilDateIso]
+  );
+  const isExpiringSoon = expirationAlert.kind === 'expiring-soon';
 
   useEffect(() => {
     if (!requestedRingDateIso) return;
@@ -143,7 +152,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <button
           type="button"
           onClick={onOpenProfileModal}
-          aria-label="Abrir Mi Perfil, bonos y puntos"
+          aria-label="Abrir Mi Perfil, pagos y puntos"
           className="min-h-[48px] flex items-center gap-3 rounded-2xl bg-[#0D121B] hover:bg-[#131B28] border border-white/12 hover:border-[#00A8FF]/50 px-3.5 py-2 transition-colors cursor-pointer"
         >
           <img
@@ -170,32 +179,60 @@ export const HomeView: React.FC<HomeViewProps> = ({
           className={`lg:col-span-6 rounded-2xl border p-6 flex flex-col justify-between gap-5 ${
             isOverdue
               ? 'bg-rose-950/30 border-rose-500/45'
-              : 'bg-[#0D121B] border-[#00A8FF]/35'
+              : isExpiringSoon
+                ? 'bg-amber-950/20 border-amber-400/55'
+                : 'bg-[#0D121B] border-[#00A8FF]/35'
           }`}
         >
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs font-bold text-[#33C1FF] uppercase tracking-wider">
-                Acceso al Gym
+                Acceso al Gym · {profile.tier}
               </span>
               <span
                 className={`inline-flex items-center gap-1.5 text-xs font-bold ${
-                  isOverdue ? 'text-rose-400' : 'text-emerald-400'
+                  isOverdue
+                    ? 'text-rose-400'
+                    : isExpiringSoon
+                      ? 'text-amber-300'
+                      : 'text-emerald-400'
                 }`}
               >
                 {isOverdue ? (
                   <>
                     <ShieldAlert className="w-4 h-4" />
-                    Cuota pendiente
+                    {expirationAlert.formattedDate
+                      ? `Vencida (${expirationAlert.formattedDate})`
+                      : 'Cuota pendiente'}
+                  </>
+                ) : isExpiringSoon ? (
+                  <>
+                    <AlertTriangle className="w-4 h-4" />
+                    Caduca {expirationAlert.daysLeft === 1 ? 'mañana' : `en ${expirationAlert.daysLeft} días`}
                   </>
                 ) : (
                   <>
                     <CheckCircle2 className="w-4 h-4" />
-                    Al corriente
+                    {expirationAlert.formattedDate
+                      ? `QR Verde · Hasta ${expirationAlert.formattedDate}`
+                      : 'Al corriente'}
                   </>
                 )}
               </span>
             </div>
+
+            {isExpiringSoon && (
+              <div
+                role="alert"
+                className="rounded-xl bg-amber-500/15 border border-amber-400/50 px-3.5 py-2.5 flex items-start gap-2.5"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div className="text-xs leading-relaxed">
+                  <p className="font-bold text-amber-200">{expirationAlert.title}</p>
+                  <p className="text-amber-100/90 mt-0.5">{expirationAlert.message}</p>
+                </div>
+              </div>
+            )}
 
             <div>
               <h2 className="text-2xl sm:text-3xl font-bold text-white leading-tight">

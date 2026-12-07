@@ -69,12 +69,12 @@ export const GYM_ZONES: GymZone[] = [
     name: 'Recepción & Control QR',
     shortName: 'Acceso QR',
     description:
-      'Tornos inteligentes con validación instantánea desde tu app FitnessDreams, mostrador de información y atención al Socio Fundador.',
+      'Tornos inteligentes con validación instantánea desde tu app FitnessDreams, mostrador de información y atención al socio.',
     schedule: '06:00 – 23:00',
     highlights: [
-      'Acceso sin contacto mediante QR rotativo o NFC en la app',
+      'Acceso sin contacto mediante QR sincronizado con tu cuota',
       'Mostrador de información para cuotas, altas y asesoramiento',
-      'Registro de invitados mensuales de Socio Fundador',
+      'Control de Pases de Cortesía y aforo mensual',
     ],
     accentHex: '#0EA5E9',
     mapRegion: { x: 312, y: 184, w: 168, h: 78, labelX: 396, labelY: 223 },
@@ -87,12 +87,27 @@ export const GYM_ZONES: GymZone[] = [
       'Oferta 100% saludable operativa sin humos (plancha fit, vitrina fría y barra de café de especialidad) con carta en formato Disco Olímpico 20 kg y QR de macros.',
     schedule: '07:30 – 22:00',
     highlights: [
-      '-15% automático permanente para Socios Fundadores',
+      'Descuento exclusivo en Fit Café para socios del club',
       'Paninis fit en 3 min, Bowls Skyr, Pro-Coffee y Blue Power Recovery',
       'Escanea el QR de la carta para consultar calorías y macros gratis',
     ],
     accentHex: '#22D3EE',
-    mapRegion: { x: 312, y: 272, w: 168, h: 70, labelX: 396, labelY: 307 },
+    mapRegion: { x: 312, y: 272, w: 102, h: 70, labelX: 363, labelY: 307 },
+  },
+  {
+    id: 'peke-gym',
+    name: 'Peke Gym · Zona Infantil 3×3 m',
+    shortName: 'Peke Gym',
+    description:
+      'Espacio acotado de 3×3 metros ubicado en la esquina junto a Fit Café, equipado con un mini gym de juguete marca Telju para que los pequeños se entretengan mientras sus padres entrenan.',
+    schedule: '06:00 – 23:00',
+    highlights: [
+      'Mini gym de juguete marca Telju (mini mancuernas y estaciones seguras)',
+      'Ubicado en esquina visible junto a la Cafetería Fit Café (3×3 m)',
+      'AVISO OBLIGATORIO: Zona sin monitor ni personal del centro — los menores deben permanecer siempre bajo la exclusiva vigilancia y responsabilidad de sus padres o tutores',
+    ],
+    accentHex: '#38BDF8',
+    mapRegion: { x: 418, y: 272, w: 62, h: 70, labelX: 449, labelY: 307 },
   },
   {
     id: 'vestuarios',

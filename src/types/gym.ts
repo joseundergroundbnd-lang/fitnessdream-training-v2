@@ -43,6 +43,7 @@ export type GymZoneId =
   | 'funcional'
   | 'multifuncion'
   | 'cafeteria'
+  | 'peke-gym'
   | 'recepcion'
   | 'vestuarios';
 
@@ -407,6 +408,7 @@ export interface MemberProfile {
   loyaltyPoints: number;
   pointsHistory: LoyaltyPointEvent[];
   redeemedVouchers: RedeemedRewardVoucher[];
+  privacyConsents?: MemberPrivacyConsents;
 }
 
 export type MainTab = 'inicio' | 'entreno' | 'clases' | 'mapa' | 'club';
@@ -754,7 +756,45 @@ export interface MemberEmailLink {
   activityPacks?: ActivityPack[];
   assignedCoach: string;
   claimedByUid?: string;
+  privacyConsents?: MemberPrivacyConsents;
 }
+
+export interface MemberPrivacyConsents {
+  policyVersion: string;
+  privacyPolicyAccepted: boolean;
+  ageConfirmed14Plus: boolean;
+  internalPhotoConsent: boolean;
+  socialMediaImageConsent: boolean;
+  marketingConsent: boolean;
+  acceptedAtIso: string;
+  updatedAtIso: string;
+  source?: 'app-socio' | 'recepcion';
+}
+
+export type PrivacyArcoRightType =
+  | 'acceso'
+  | 'rectificacion'
+  | 'supresion'
+  | 'oposicion'
+  | 'portabilidad'
+  | 'limitacion';
+
+export interface PrivacyArcoRequest {
+  id: string;
+  memberId: string;
+  memberCode: string;
+  memberName: string;
+  memberEmail?: string;
+  rightType: PrivacyArcoRightType;
+  details: string;
+  status: 'pendiente' | 'en-proceso' | 'completada';
+  createdAtIso: string;
+  deadlineDateIso: string;
+  resolutionNote?: string;
+  resolvedByName?: string;
+  resolvedAtIso?: string;
+}
+
 
 
 

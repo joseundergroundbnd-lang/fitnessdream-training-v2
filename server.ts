@@ -23,7 +23,14 @@ const PORT = Number(process.env.PORT) || 3000;
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
-  app.use(express.json());
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), payment=(), usb=(), camera=(self), microphone=(self)');
+    next();
+  });
+  app.use(express.json({ limit: '512kb' }));
 
   app.get('/api/push/public-key', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

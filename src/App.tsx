@@ -32,6 +32,7 @@ import {
   PresentationKitModal,
   type PresentationKitTab,
 } from './components/PresentationKitModal';
+import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { PWAEntryManager, PWAInstallButton } from './components/PWAInstallPrompt';
 import { RegistrationView } from './components/RegistrationView';
 import {
@@ -83,6 +84,7 @@ import {
   sendLiveMessage,
   setLiveMemberFeeStatus,
   submitLiveMemberSuggestion,
+  submitPrivacyArcoRequestInCloud,
   subscribeAccountingTransactions,
   subscribeAllLiveMembers,
   subscribeAuthorizedStaff,
@@ -99,12 +101,15 @@ import {
   subscribeLiveWorkoutLogs,
   subscribeMemberOwnPayments,
   subscribeMemberSuggestions,
+  subscribePrivacyArcoRequests,
   subscribeStaffTimeLogs,
   syncLiveClassBooking,
   syncRealRosterMembersToCloud,
   updateLiveClubAnnouncement,
   updateLiveMemberFullProfile,
   updateLiveMemberReceptionSettings,
+  updateMemberPrivacyConsentsInCloud,
+  updatePrivacyArcoRequestStatusInCloud,
   upsertLiveMemberRecord,
   upsertSignedInMemberProfile,
   verifyAndLogTurnstileScan,
@@ -150,6 +155,7 @@ import {
   type NotificationPermissionState,
 } from './utils/notifications';
 import {
+  BULL_AVATAR_URL,
   COACH_TEAM,
   INITIAL_ACTIVE_WORKOUT,
   INITIAL_CHALLENGE_LEADERBOARD,
@@ -200,6 +206,7 @@ import type {
   MainTab,
   MemberEmailLink,
   MemberInvoice,
+  MemberPrivacyConsents,
   MemberProfile,
   MembershipTier,
   MemberSuggestion,
@@ -210,6 +217,8 @@ import type {
   OnDutyCoachId,
   PeerChallengeMode,
   PeerWorkoutChallenge,
+  PrivacyArcoRequest,
+  PrivacyArcoRightType,
   SharedWorkoutPost,
   StaffEmployee,
   StaffTimeLog,
@@ -223,6 +232,7 @@ import {
 } from './utils/lockerLogic';
 import {
   computeDefaultPaidUntilDateIso,
+  getMembershipExpirationAlert,
   isMembershipExpiredByDate,
   resolveEffectiveFeeStatus,
   transitionFriendshipStatus,
@@ -239,14 +249,12 @@ import {
 } from './utils/direccionLogic';
 import {
   buildExerciseSnapshotsFromActive,
-  consumeActivityPackToken,
   formatLocalDateIso,
   getDisplayAlias,
   getMondayBasedDayIndex,
   incrementConstancyCounters,
   mergeMemberWorkoutsWithCloudLogs,
   redeemLoyaltyPoints,
-  refundActivityPackToken,
   WEEK_FULL_LABELS,
 } from './utils/memberExperience';
 import {
@@ -266,6 +274,7 @@ import {
   buildNextReceiptNumber,
   buildPurchaseTicketMessageText,
   consumeGymAccessToroToken,
+  evaluateMemberClassDisciplineAccess,
   extractPaidUntilDateIsoFromTransaction,
   filterInvoicesForMember,
   filterTransactionsForMember,
@@ -568,6 +577,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('inicio');
   const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [isPrivacyPolicyModalOpen, setIsPrivacyPolicyModalOpen] = useState(false);
   const [editingProfile, setEditingProfile] = useState(false);
   const [presentationKitTab, setPresentationKitTab] = useState<PresentationKitTab | null>(null);
   const [appTutorialModal, setAppTutorialModal] = useState<{
@@ -602,6 +612,8 @@ export default function App() {
   const [liveDailyCashClosures, setLiveDailyCashClosures] = useState<DailyCashClosure[]>([]);
   const [liveMemberInvoices, setLiveMemberInvoices] = useState<MemberInvoice[]>([]);
   const [liveGymLockers, setLiveGymLockers] = useState<GymLocker[]>([]);
+  const [livePrivacyRequests, setLivePrivacyRequests] = useState<PrivacyArcoRequest[]>([]);
+  const [localPrivacyRequests, setLocalPrivacyRequests] = useState<PrivacyArcoRequest[]>([]);
   const [localGymLockers, setLocalGymLockers] = useState<GymLocker[]>(() => {
     try {
       const raw = localStorage.getItem('fd_local_lockers_v1');
@@ -627,7 +639,13 @@ export default function App() {
     title: string;
     body: string;
     actionLabel: string;
-    target: 'socio-chat' | 'socio-rutinas' | 'coach-chat' | 'admin-nuevo-socio' | 'socio-club';
+    target:
+      | 'socio-chat'
+      | 'socio-rutinas'
+      | 'coach-chat'
+      | 'admin-nuevo-socio'
+      | 'socio-club'
+      | 'socio-perfil';
     coachId?: string;
   } | null>(null);
   const [requestedWorkoutSubtab, setRequestedWorkoutSubtab] = useState<
@@ -909,6 +927,7 @@ export default function App() {
               selfDoc.registeredByReception ?? prev.profile.registeredByReception,
             receptionSourceId: selfDoc.receptionSourceId ?? prev.profile.receptionSourceId,
             linkedEmailKey: selfDoc.linkedEmailKey ?? prev.profile.linkedEmailKey,
+            privacyConsents: selfDoc.privacyConsents ?? prev.profile.privacyConsents,
           },
         }));
         void fetchLiveMemberPrivateContact(authUser.uid)
@@ -926,6 +945,14 @@ export default function App() {
           .catch(() => {
             // Optional private contact hydration
           });
+      })
+    );
+
+    unsubs.push(
+      subscribePrivacyArcoRequests({
+        isAdmin: isLiveAdmin,
+        memberUid: authUser.uid,
+        onData: (reqs) => setLivePrivacyRequests(reqs),
       })
     );
 
@@ -1540,6 +1567,37 @@ export default function App() {
       paidUntilDateIso: reconciled.paidUntilDateIso,
     };
   }, [authUser?.uid, memberPaymentHistory, state.profile]);
+
+  // Proactive 3-day membership expiration warning for ALL memberships on App Socio (once per day)
+  const expiryAlertShownKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (workspaceMode !== 'socio') return;
+    const alert = getMembershipExpirationAlert(
+      reconciledMemberProfile.feeStatus,
+      reconciledMemberProfile.paidUntilDateIso
+    );
+    if (alert.kind !== 'expiring-soon' || !alert.paidUntilDateIso) return;
+    const todayKey = `${formatLocalDateIso()}|${alert.paidUntilDateIso}`;
+    if (expiryAlertShownKeyRef.current === todayKey) return;
+    expiryAlertShownKeyRef.current = todayKey;
+    setIncomingAlert({
+      id: `expiry-warn-${todayKey}`,
+      title: `${alert.title} (${reconciledMemberProfile.tier})`,
+      body: alert.message,
+      actionLabel: 'Ver Mi Perfil',
+      target: 'socio-perfil',
+    });
+    void showGymNotification({
+      title: `${alert.title} · FitnessDreams`,
+      body: alert.message,
+      tag: `fd-expiry-${alert.paidUntilDateIso}`,
+    });
+  }, [
+    workspaceMode,
+    reconciledMemberProfile.feeStatus,
+    reconciledMemberProfile.paidUntilDateIso,
+    reconciledMemberProfile.tier,
+  ]);
 
   // Guarded one-shot cloud self-healing: when Dirección is connected, repair any member doc whose
   // stored feeStatus / paidUntilDateIso disagrees with their real payments (e.g. advance payments
@@ -2856,9 +2914,19 @@ export default function App() {
             : 'Pase 1 Semana'
           : enrichedTx.category === 'trimestral'
             ? 'Trimestral'
-            : enrichedTx.category === 'mensualidad'
-              ? 'Normal'
-              : undefined);
+            : enrichedTx.category === 'semestral'
+              ? 'Semestral'
+              : enrichedTx.category === 'anual'
+                ? 'Anual'
+                : enrichedTx.category === 'jiu-jitsu'
+                  ? 'Jiu-Jitsu'
+                  : enrichedTx.category === 'boxeo'
+                    ? 'Boxeo'
+                    : enrichedTx.category === 'premium'
+                      ? 'Premium'
+                      : enrichedTx.category === 'mensualidad'
+                        ? 'Normal'
+                        : undefined);
 
       const shouldActivateQr =
         Boolean(grantGymPass) ||
@@ -3416,6 +3484,7 @@ export default function App() {
       outreachStatus: 'pendiente',
       assignedCoach: input.assignedCoach,
       isRealMember: true,
+      privacyConsents: input.privacyConsents,
       phone: input.phone,
       email: input.email,
     };
@@ -3452,6 +3521,7 @@ export default function App() {
     goal: string;
     avatarUrl: string;
     receptionEmailLink?: MemberEmailLink | null;
+    privacyConsents: MemberPrivacyConsents;
   }) => {
     const matchedLink = data.receptionEmailLink ?? receptionEmailLink;
     const cleanAlias = matchedLink
@@ -3486,6 +3556,7 @@ export default function App() {
         phone: finalPhone,
         goal: finalGoal,
         avatarUrl: data.avatarUrl,
+        privacyConsents: data.privacyConsents,
         ...(explicitNum ? { memberNumber: explicitNum } : {}),
         ...(explicitCode ? { founderNumber: explicitCode } : {}),
         ...(matchedLink
@@ -3552,7 +3623,8 @@ export default function App() {
           ? await claimReceptionMemberWithGoogle(
               authUser,
               matchedLink,
-              data.avatarUrl || authUser.photoURL || undefined
+              data.avatarUrl || authUser.photoURL || undefined,
+              data.privacyConsents
             )
           : await upsertSignedInMemberProfile(authUser, {
               name: finalName,
@@ -3564,6 +3636,7 @@ export default function App() {
               avatarUrl: data.avatarUrl || authUser.photoURL || undefined,
               memberNumber: explicitNum,
               memberCode: explicitCode,
+              privacyConsents: data.privacyConsents,
             });
         setReceptionEmailLink(null);
         setLiveMemberSelfReadyId(synced.id);
@@ -3590,6 +3663,7 @@ export default function App() {
               synced.registeredByReception ?? prev.profile.registeredByReception,
             receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
             linkedEmailKey: synced.linkedEmailKey ?? prev.profile.linkedEmailKey,
+            privacyConsents: synced.privacyConsents ?? data.privacyConsents,
           },
         }));
         if (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email))) {
@@ -3614,6 +3688,139 @@ export default function App() {
             : 'Tu perfil se guardó en este dispositivo, pero falló la sincronización con la nube.'
         );
       }
+    }
+  };
+
+  const handleUpdatePrivacyConsents = async (params: {
+    consents: MemberPrivacyConsents;
+    clearRealPhoto?: boolean;
+  }): Promise<{ savedToCloud: boolean; error?: string }> => {
+    setState((prev) => ({
+      ...prev,
+      profile: {
+        ...prev.profile,
+        privacyConsents: params.consents,
+        avatarUrl: params.clearRealPhoto ? BULL_AVATAR_URL : prev.profile.avatarUrl,
+      },
+      ...(params.clearRealPhoto
+        ? {
+            leaderboard: prev.leaderboard.map((entry) =>
+              entry.isCurrentUser ? { ...entry, avatarUrl: BULL_AVATAR_URL } : entry
+            ),
+            strengthLeaderboard: prev.strengthLeaderboard.map((entry) =>
+              entry.isCurrentUser ? { ...entry, avatarUrl: BULL_AVATAR_URL } : entry
+            ),
+          }
+        : {}),
+    }));
+
+    if (authUser) {
+      try {
+        await updateMemberPrivacyConsentsInCloud({
+          memberId: authUser.uid,
+          privacyConsents: params.consents,
+          clearRealPhoto: params.clearRealPhoto,
+          linkedEmailKey: state.profile.linkedEmailKey,
+        });
+        return { savedToCloud: true };
+      } catch (err) {
+        return {
+          savedToCloud: false,
+          error: err instanceof Error ? err.message : 'No se pudo sincronizar en la nube.',
+        };
+      }
+    }
+    return { savedToCloud: false };
+  };
+
+  const handleSubmitArcoRequest = async (params: {
+    rightType: PrivacyArcoRightType;
+    details: string;
+  }): Promise<{ savedToCloud: boolean; request?: PrivacyArcoRequest; error?: string }> => {
+    const memberId = authUser?.uid || state.profile.memberId || 'local-member';
+    const memberCode = state.profile.founderNumber || 'FD-0001';
+    const memberName = state.profile.name || 'Socio FitnessDreams';
+    const memberEmail = authUser?.email || state.profile.email;
+
+    if (authUser) {
+      try {
+        const created = await submitPrivacyArcoRequestInCloud({
+          memberId: authUser.uid,
+          memberCode,
+          memberName,
+          memberEmail,
+          rightType: params.rightType,
+          details: params.details,
+        });
+        setLivePrivacyRequests((prev) => [created, ...prev.filter((r) => r.id !== created.id)]);
+        return { savedToCloud: true, request: created };
+      } catch (err) {
+        return {
+          savedToCloud: false,
+          error: err instanceof Error ? err.message : 'Error enviando solicitud RGPD.',
+        };
+      }
+    }
+
+    const now = new Date();
+    const deadline = new Date(now.getTime());
+    deadline.setDate(deadline.getDate() + 30);
+    const localReq: PrivacyArcoRequest = {
+      id: `local_arco_${Date.now()}`,
+      memberId,
+      memberCode,
+      memberName,
+      memberEmail,
+      rightType: params.rightType,
+      details: params.details,
+      status: 'pendiente',
+      createdAtIso: now.toISOString(),
+      deadlineDateIso: deadline.toISOString().slice(0, 10),
+    };
+    setLocalPrivacyRequests((prev) => [localReq, ...prev]);
+    return { savedToCloud: false, request: localReq };
+  };
+
+  const handleUpdatePrivacyRequestStatus = async (params: {
+    requestId: string;
+    status: 'pendiente' | 'en-proceso' | 'completada';
+    resolutionNote?: string;
+  }): Promise<void> => {
+    const resolvedByName = authUser?.displayName || authUser?.email || 'Dirección FitnessDreams';
+    const resolvedAtIso = params.status === 'completada' ? new Date().toISOString() : undefined;
+    setLivePrivacyRequests((prev) =>
+      prev.map((r) =>
+        r.id === params.requestId
+          ? {
+              ...r,
+              status: params.status,
+              resolutionNote: params.resolutionNote ?? r.resolutionNote,
+              resolvedByName,
+              resolvedAtIso: resolvedAtIso ?? r.resolvedAtIso,
+            }
+          : r
+      )
+    );
+    setLocalPrivacyRequests((prev) =>
+      prev.map((r) =>
+        r.id === params.requestId
+          ? {
+              ...r,
+              status: params.status,
+              resolutionNote: params.resolutionNote ?? r.resolutionNote,
+              resolvedByName,
+              resolvedAtIso: resolvedAtIso ?? r.resolvedAtIso,
+            }
+          : r
+      )
+    );
+    if (authUser && isLiveAdmin && !params.requestId.startsWith('local_arco_')) {
+      await updatePrivacyArcoRequestStatusInCloud({
+        requestId: params.requestId,
+        status: params.status,
+        resolutionNote: params.resolutionNote,
+        resolvedByName,
+      });
     }
   };
 
@@ -4253,9 +4460,13 @@ export default function App() {
     if (target.bookedCount >= target.capacity) {
       return 'Esta clase está completa. Elige otro horario de la semana.';
     }
-    const packResult = consumeActivityPackToken(state.profile.activityPacks, target.discipline);
-    if (!packResult.consumed) {
-      return `Has gastado todas las fichas de tu bono de ${target.discipline}. Renueva tu bono en recepción para reservar.`;
+    const accessCheck = evaluateMemberClassDisciplineAccess({
+      profile: reconciledMemberProfile,
+      discipline: target.discipline,
+      paymentHistory: memberPaymentHistory,
+    });
+    if (!accessCheck.allowed) {
+      return accessCheck.reason;
     }
     setState((prev) => ({
       ...prev,
@@ -4264,10 +4475,6 @@ export default function App() {
           ? { ...c, isBookedByUser: true, bookedCount: Math.min(c.capacity, c.bookedCount + 1) }
           : c
       ),
-      profile: {
-        ...prev.profile,
-        activityPacks: packResult.updated,
-      },
     }));
 
     if (authUser) {
@@ -4293,7 +4500,6 @@ export default function App() {
     if (!target || !target.isBookedByUser) return 'No tienes reserva activa en esta clase.';
     const cleanReason = reason.trim();
     if (cleanReason.length < 3) return 'Indica el motivo para anular tu plaza.';
-    const refundResult = refundActivityPackToken(state.profile.activityPacks, target.discipline);
     const now = new Date();
     const record: ClassCancellationRecord = {
       id: `can-${Date.now()}`,
@@ -4314,10 +4520,6 @@ export default function App() {
           : c
       ),
       classCancellations: [record, ...prev.classCancellations].slice(0, 12),
-      profile: {
-        ...prev.profile,
-        activityPacks: refundResult.updated,
-      },
     }));
 
     if (authUser) {
@@ -4439,11 +4641,13 @@ export default function App() {
     });
   };
 
-  const handleCreateGuestPass = (guestName: string) => {
+  const handleCreateGuestPass = async (guestName: string) => {
+    const cleanGuest = guestName.trim();
+    const passCode = `FD-COR-${Math.floor(1000 + Math.random() * 8999)}`;
     const newPass: GuestPass = {
       id: `gp-${Date.now()}`,
-      code: `FD-INV-${Math.floor(1000 + Math.random() * 8999)}`,
-      guestName,
+      code: passCode,
+      guestName: cleanGuest,
       createdAt: 'Hoy',
       status: 'Activo',
     };
@@ -4451,6 +4655,25 @@ export default function App() {
       ...prev,
       guestPasses: [newPass, ...prev.guestPasses],
     }));
+
+    const memberCode = sanitizeMemberCode(reconciledMemberProfile.founderNumber);
+    const usedCount = state.guestPasses.length + 1;
+    const messageText = `🎟️ SOLICITUD PASE CORTESÍA (${usedCount}/2 este mes)\nInvitado (nombre completo): ${cleanGuest}\nSocio que invita: ${reconciledMemberProfile.name} (${memberCode})\nCódigo pase: ${passCode}\nSolicito emitir pase de cortesía y registrar control de aforo.`;
+
+    try {
+      await handleSendDirectMessage({
+        coachId: 'recepcion',
+        memberId: authUser?.uid || reconciledMemberProfile.memberId || 'current-user',
+        senderRole: 'member',
+        senderName: reconciledMemberProfile.name,
+        kind: 'text',
+        text: messageText,
+      });
+      return { sentToReception: true };
+    } catch (err) {
+      console.warn('[FitnessDreams] Aviso enviando pase de cortesía a Dirección:', err);
+      return { sentToReception: false };
+    }
   };
 
   // Owner & Coach Panel handlers
@@ -5554,6 +5777,9 @@ export default function App() {
                 } else if (incomingAlert.target === 'socio-club') {
                   setWorkspaceMode('socio');
                   setActiveTab('club');
+                } else if (incomingAlert.target === 'socio-perfil') {
+                  setWorkspaceMode('socio');
+                  setIsProfileModalOpen(true);
                 } else if (incomingAlert.target === 'admin-nuevo-socio') {
                   setWorkspaceMode(workspaceModeRef.current === 'coach' ? 'coach' : 'direccion');
                 } else {
@@ -5829,6 +6055,8 @@ export default function App() {
               setAppTutorialModal({ appKey: 'lector-qr', tab: 'video' })
             }
             onHardwareAccessScan={handleHardwareAccessScan}
+            privacyRequests={[...livePrivacyRequests, ...localPrivacyRequests]}
+            onUpdatePrivacyRequestStatus={handleUpdatePrivacyRequestStatus}
           />
         ) : (
           <>
@@ -5900,7 +6128,8 @@ export default function App() {
             {activeTab === 'clases' && (
               <ClassesView
                 classes={state.classes}
-                activityPacks={state.profile.activityPacks}
+                profile={reconciledMemberProfile}
+                paymentHistory={memberPaymentHistory}
                 cancellationHistory={state.classCancellations}
                 onBookClass={handleBookClass}
                 onCancelClass={handleCancelClass}
@@ -5953,9 +6182,19 @@ export default function App() {
 
       {/* Quiet Desktop Footer */}
       <footer className="hidden lg:block border-t border-white/8 py-6">
-        <div className="max-w-7xl mx-auto px-6 flex items-center justify-between text-xs text-slate-500">
+        <div className="max-w-7xl mx-auto px-6 flex items-center justify-between gap-4 text-xs text-slate-500">
           <span>FitnessDreams Benidorm · Work Your Dreams · Fuerza de voluntad y constancia</span>
-          <span>Equipamiento oficial Telju Fitness · Sala Multifunción · Fit Café Disco 20 kg</span>
+          <div className="flex items-center gap-4">
+            <span>Equipamiento oficial Telju Fitness · Fit Café Disco 20 kg</span>
+            <button
+              type="button"
+              onClick={() => setIsPrivacyPolicyModalOpen(true)}
+              className="text-emerald-400 hover:text-emerald-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Privacidad y RGPD
+            </button>
+          </div>
         </div>
       </footer>
 
@@ -5998,7 +6237,7 @@ export default function App() {
         isCloudSynced={Boolean(authUser)}
       />
 
-      {/* Member Profile Modal: Datos + Alias + Pagos (solo lectura) + Bonos Toro (8 fichas) + Puntos QR */}
+      {/* Member Profile Modal: Datos + Alias + Pagos + Bonos + Puntos + Privacidad RGPD */}
       <MemberProfileModal
         isOpen={isProfileModalOpen}
         onClose={() => setIsProfileModalOpen(false)}
@@ -6009,12 +6248,27 @@ export default function App() {
         paymentHistory={memberPaymentHistory}
         invoices={memberOwnInvoices}
         rentedLockers={memberOwnRentedLockers}
+        completedWorkouts={mergeMemberWorkoutsWithCloudLogs(
+          state.completedWorkouts,
+          liveWorkoutLogs,
+          authUser?.uid
+        )}
+        classes={state.classes}
+        privacyRequests={[...livePrivacyRequests, ...localPrivacyRequests]}
         onSaveProfile={handleSaveProfileFromModal}
+        onUpdatePrivacyConsents={handleUpdatePrivacyConsents}
+        onSubmitArcoRequest={handleSubmitArcoRequest}
         onRedeemReward={handleRedeemLoyaltyReward}
         onOpenQrPass={() => {
           setIsProfileModalOpen(false);
           setIsAccessModalOpen(true);
         }}
+      />
+
+      <PrivacyPolicyModal
+        isOpen={isPrivacyPolicyModalOpen}
+        onClose={() => setIsPrivacyPolicyModalOpen(false)}
+        issuerCif={effectiveOperationsConfig.issuerCif}
       />
 
       {/* Global Opening Kit Modal (A3 Poster QR + PC Setup PDF/Video + Official App Guide/Spot) */}

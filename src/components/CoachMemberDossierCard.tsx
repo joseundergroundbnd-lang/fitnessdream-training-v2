@@ -14,9 +14,11 @@ import {
   Flame,
   KeyRound,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Swords,
   Trophy,
+  VideoOff,
 } from 'lucide-react';
 import type { AccountingTransaction, MuscleGroup } from '../types/gym';
 import type { MemberDossierSummary } from '../utils/coachInsights';
@@ -251,14 +253,33 @@ export const CoachMemberDossierCard: React.FC<CoachMemberDossierCardProps> = ({
                     );
                   })
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0D121B] border border-white/10 text-xs font-medium text-slate-400">
-                    <KeyRound className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                    <span>Sin taquilla</span>
-                  </span>
-                )}
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0D121B] border border-white/10 text-xs font-medium text-slate-400">
+                      <KeyRound className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <span>Sin taquilla</span>
+                    </span>
+                  )}
+
+                  {/* RGPD / LO 1/1982 Social Media Image Consent Indicator for Staff & Coaches */}
+                  {member.privacyConsents?.socialMediaImageConsent ? (
+                    <span
+                      title="El socio ha autorizado explícitamente aparecer en fotos/vídeos de Redes Sociales del club (LO 1/1982)."
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/60 border border-emerald-500/45 text-xs font-bold text-emerald-200"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>RRSS: Imagen autorizada</span>
+                    </span>
+                  ) : (
+                    <span
+                      title="Este socio NO ha autorizado cesión de imagen para Redes Sociales. No grabar ni publicar en Instagram/Reels (RGPD / LO 1/1982)."
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-950/75 border border-rose-500/65 text-xs font-black text-rose-200"
+                    >
+                      <VideoOff className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <span>NO GRABAR · Sin cesión RRSS</span>
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
 
           {compact && (
             <button

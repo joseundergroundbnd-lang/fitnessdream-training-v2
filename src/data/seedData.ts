@@ -50,6 +50,9 @@ export const TORO_JUMPING_AVATAR =
 export const BULL_AVATAR_URL =
   '/assets/aistudio/Imagen_10-11-26_a_las_17.57_a0e66a25.jpg';
 
+export const PEKE_GYM_LOGO_URL =
+  '/src/assets/images/toro_cachorro_peke_gym_1796635228444.jpg';
+
 export const TELJU_LOGO_URL =
   '/assets/aistudio/logotelju_6eae3fa1.jpg';
 
@@ -90,8 +93,8 @@ export const COACH_TEAM: CoachProfile[] = [
 export const RECEPTION_CHAT_PROFILE: CoachProfile = {
   id: 'recepcion',
   name: 'Recepción y Dirección',
-  role: 'Atención al Socio · Cuotas, Bonos y Horarios',
-  specialty: 'Dudas de cuota, bonos Toro, altas y consultas generales (no rutinas)',
+  role: 'Atención al Socio · Cuotas, Pases Cortesía y Horarios',
+  specialty: 'Dudas de cuotas, membresías, pases de cortesía, altas y consultas generales (no rutinas)',
   avatarUrl: '/icon-direccion-192.png',
   accessLevel: 'Recepción FitnessDreams Benidorm',
 };

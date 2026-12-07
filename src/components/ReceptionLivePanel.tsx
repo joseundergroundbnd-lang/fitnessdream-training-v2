@@ -6,6 +6,7 @@ import {
   Camera,
   CheckCircle2,
   CreditCard,
+  FileText,
   Hash,
   KeyRound,
   LogIn,
@@ -13,7 +14,9 @@ import {
   Mail,
   Pencil,
   Plus,
+  Printer,
   RefreshCw,
+  Scale,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -30,10 +33,20 @@ import type {
   ClubOperationsConfig,
   FeeStatus,
   GymClassSession,
+  MemberPrivacyConsents,
   MembershipTier,
   OnDutyCoachId,
   PaymentMethod,
+  PrivacyArcoRequest,
 } from '../types/gym';
+import {
+  ARCO_RIGHT_LABELS,
+  buildPrintableRgpdConsentSheetHtml,
+  createPrivacyConsentsRecord,
+  formatShortSpanishDateFromIso,
+} from '../utils/privacyCompliance';
+import { printHtmlDocument } from '../utils/invoiceTemplate';
+import { PrivacyPolicyModal } from './PrivacyPolicyModal';
 import {
   buildClubOperationalAlerts,
   computeNextMemberNumber,
@@ -68,6 +81,7 @@ export interface WalkInMemberCreateInput {
   paymentMethod?: PaymentMethod;
   isFamilyOrCouple?: boolean;
   initialPaidAmountEur?: number;
+  privacyConsents?: MemberPrivacyConsents;
 }
 
 interface ReceptionLivePanelProps {
@@ -108,6 +122,12 @@ interface ReceptionLivePanelProps {
     nextMemberNumber: number;
     savedToCloud: boolean;
   }>;
+  privacyRequests?: PrivacyArcoRequest[];
+  onUpdatePrivacyRequestStatus?: (params: {
+    requestId: string;
+    status: 'pendiente' | 'en-proceso' | 'completada';
+    resolutionNote?: string;
+  }) => Promise<void>;
 }
 
 export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
@@ -136,6 +156,8 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   onEditMemberFromReception,
   onDeleteMember,
   onRenumberMembersCorrelatively,
+  privacyRequests = [],
+  onUpdatePrivacyRequestStatus,
 }) => {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -146,6 +168,14 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   const [photoModalOpen, setPhotoModalOpen] = useState<boolean>(false);
   const [syncingSixReal, setSyncingSixReal] = useState<boolean>(false);
   const [sixRealNotice, setSixRealNotice] = useState<string | null>(null);
+
+  // RGPD / LOPDGDD Reception Consent Checkboxes (ALL unchecked by default)
+  const [rgpdInformedAccepted, setRgpdInformedAccepted] = useState(false);
+  const [rgpdInternalPhotoConsent, setRgpdInternalPhotoConsent] = useState(false);
+  const [rgpdSocialMediaConsent, setRgpdSocialMediaConsent] = useState(false);
+  const [rgpdMarketingConsent, setRgpdMarketingConsent] = useState(false);
+  const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(false);
+  const [resolvingArcoId, setResolvingArcoId] = useState<string | null>(null);
 
   const [creating, setCreating] = useState(false);
   const [formNotice, setFormNotice] = useState<{
@@ -272,6 +302,30 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       return;
     }
 
+    if (!rgpdInformedAccepted) {
+      setFormNotice({
+        tone: 'err',
+        text: 'Para cumplir con el RGPD/LOPDGDD, confirma que el socio ha sido informado de la Política de Privacidad (y edad ≥ 14 años o tutor) antes de guardar el alta.',
+      });
+      return;
+    }
+    if (memberPhotoUrl && !rgpdInternalPhotoConsent) {
+      setFormNotice({
+        tone: 'err',
+        text: 'Has capturado una foto del socio: marca la casilla de autorización de foto interna o pulsa «Quitar» si el socio prefiere usar el Avatar Toro.',
+      });
+      return;
+    }
+
+    const privacyConsents = createPrivacyConsentsRecord({
+      privacyPolicyAccepted: true,
+      ageConfirmed14Plus: true,
+      internalPhotoConsent: Boolean(rgpdInternalPhotoConsent),
+      socialMediaImageConsent: Boolean(rgpdSocialMediaConsent),
+      marketingConsent: Boolean(rgpdMarketingConsent),
+      source: 'recepcion',
+    });
+
     const assignedCoachName =
       clubOperationsConfig.onDutyCoachId === 'coach-joel' ? 'Joel' : 'Javi Busta';
 
@@ -281,7 +335,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       const result = await onCreateWalkInMember({
         name: fullName,
         alias: alias.trim() || undefined,
-        avatarUrl: memberPhotoUrl || undefined,
+        avatarUrl: memberPhotoUrl && rgpdInternalPhotoConsent ? memberPhotoUrl : undefined,
         phone: phone.trim() || '600 000 000',
         email: cleanEmail,
         tier: 'Normal',
@@ -292,13 +346,14 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
         activityPacks: [],
         memberNumber: nextMemberNumber,
         initialPaidAmountEur: 0,
+        privacyConsents,
       });
 
       setFormNotice({
         tone: result.savedToCloud ? 'ok' : 'warn',
         text: result.savedToCloud
-          ? `Alta vinculada por Gmail (${cleanEmail}): ${fullName} · Nº Socio ${result.member.memberCode}. Cuando el socio entre con ese Gmail en su App, se le rellenarán todos los datos automáticamente y solo añadirá su foto.`
-          : `Alta guardada localmente: ${fullName} · Nº Socio ${result.member.memberCode}. Pasa a «MEMBRESIAS y TPV» para cobrarle y activar su QR.`,
+          ? `Alta vinculada por Gmail (${cleanEmail}) con registro RGPD: ${fullName} · Nº Socio ${result.member.memberCode}. Cuando el socio entre con ese Gmail en su App, se rellenarán sus datos automáticamente.`
+          : `Alta guardada localmente con registro RGPD: ${fullName} · Nº Socio ${result.member.memberCode}. Pasa a «MEMBRESIAS y TPV» para cobrarle y activar su QR.`,
         createdMember: result.member,
       });
 
@@ -308,6 +363,10 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       setEmail('');
       setPhone('');
       setMemberPhotoUrl('');
+      setRgpdInformedAccepted(false);
+      setRgpdInternalPhotoConsent(false);
+      setRgpdSocialMediaConsent(false);
+      setRgpdMarketingConsent(false);
     } catch (err) {
       setFormNotice({
         tone: 'err',
@@ -762,6 +821,103 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                   </p>
                 )}
               </label>
+            </div>
+
+            {/* RGPD / LOPDGDD & LO 1/1982 Compliance Block in Reception Alta */}
+            <div className="rounded-xl bg-[#06080D] border border-emerald-500/35 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>Protección de Datos y Cesión de Imagen (RGPD / LOPDGDD / LO 1/1982)</span>
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPrivacyPolicyOpen(true)}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-white/8 hover:bg-white/15 text-[11px] font-bold text-[#33C1FF] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Ver Política RGPD
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const html = buildPrintableRgpdConsentSheetHtml({
+                        memberName: `${firstName} ${lastName}`.trim(),
+                        memberCode: nextMemberCode,
+                        memberEmail: email.trim(),
+                        memberPhone: phone.trim(),
+                        issuerCif: clubOperationsConfig.issuerCif,
+                        internalPhotoConsent: rgpdInternalPhotoConsent,
+                        socialMediaImageConsent: rgpdSocialMediaConsent,
+                        marketingConsent: rgpdMarketingConsent,
+                      });
+                      printHtmlDocument(html);
+                    }}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-emerald-500/18 hover:bg-emerald-500/30 border border-emerald-400/45 text-[11px] font-bold text-emerald-200 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Imprimir Hoja RGPD para firma
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2 text-xs text-slate-300">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rgpdInformedAccepted}
+                    onChange={(e) => setRgpdInformedAccepted(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded accent-emerald-400 shrink-0 cursor-pointer"
+                  />
+                  <span>
+                    <strong className="text-white">[Obligatorio]</strong> Socio informado de la
+                    Política de Privacidad RGPD/LOPDGDD y confirma edad ≥ 14 años (o autorización de
+                    tutor legal firmada en hoja).
+                  </span>
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 border-t border-white/10">
+                  <label className="flex items-start gap-2 rounded-lg bg-[#0D121B] border border-white/10 p-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rgpdInternalPhotoConsent}
+                      onChange={(e) => setRgpdInternalPhotoConsent(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded accent-amber-400 shrink-0 cursor-pointer"
+                    />
+                    <span className="text-[11px] leading-snug">
+                      <strong className="text-amber-300">[Opcional]</strong> Autoriza foto interna
+                      de ficha/torno
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-2 rounded-lg bg-[#0D121B] border border-white/10 p-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rgpdSocialMediaConsent}
+                      onChange={(e) => setRgpdSocialMediaConsent(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded accent-amber-400 shrink-0 cursor-pointer"
+                    />
+                    <span className="text-[11px] leading-snug">
+                      <strong className="text-amber-300">[Opcional]</strong> Autoriza imagen en
+                      Redes Sociales / Reels
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-2 rounded-lg bg-[#0D121B] border border-white/10 p-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rgpdMarketingConsent}
+                      onChange={(e) => setRgpdMarketingConsent(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded accent-amber-400 shrink-0 cursor-pointer"
+                    />
+                    <span className="text-[11px] leading-snug">
+                      <strong className="text-amber-300">[Opcional]</strong> Autoriza promos y
+                      eventos comerciales
+                    </span>
+                  </label>
+                </div>
+              </div>
             </div>
 
             {/* Submit Alta (Pendiente de cobro en MEMBRESIAS y TPV) */}
@@ -1331,6 +1487,89 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
       </section>
 
 
+
+      {/* Registro de Solicitudes ARCO-POL (RGPD Art. 12.3 — Plazo máximo legal 30 días) */}
+      {privacyRequests.length > 0 && (
+        <section className="rounded-2xl bg-[#0D121B] border border-emerald-500/35 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <Scale className="w-4 h-4 text-emerald-400" />
+                <span>Registro RGPD · Solicitudes ARCO-POL de Socios</span>
+              </h3>
+              <p className="text-xs text-slate-400">
+                Obligación legal: responder en máximo 30 días naturales (Art. 12.3 RGPD).
+              </p>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-xs font-mono font-bold text-emerald-200">
+              {privacyRequests.filter((r) => r.status !== 'completada').length} pendientes
+            </span>
+          </div>
+
+          <div className="divide-y divide-white/8 rounded-xl bg-[#06080D] border border-white/10 px-3.5">
+            {privacyRequests.slice(0, 12).map((req) => (
+              <div
+                key={req.id}
+                className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-white">{req.memberName}</span>
+                    <span className="font-mono text-[11px] text-amber-300">{req.memberCode}</span>
+                    <span className="px-2 py-0.5 rounded bg-[#00A8FF]/18 text-[#33C1FF] text-[10px] font-bold">
+                      {ARCO_RIGHT_LABELS[req.rightType]?.title ?? req.rightType}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      Límite legal: {formatShortSpanishDateFromIso(req.deadlineDateIso)}
+                    </span>
+                  </div>
+                  <p className="text-slate-300">{req.details}</p>
+                  {req.resolutionNote && (
+                    <p className="text-[11px] text-emerald-300">Nota: {req.resolutionNote}</p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {req.status === 'completada' ? (
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-950/60 border border-emerald-500/45 text-emerald-300 font-bold text-[11px]">
+                      Completada
+                    </span>
+                  ) : (
+                    onUpdatePrivacyRequestStatus && (
+                      <button
+                        type="button"
+                        disabled={resolvingArcoId === req.id}
+                        onClick={async () => {
+                          setResolvingArcoId(req.id);
+                          try {
+                            await onUpdatePrivacyRequestStatus({
+                              requestId: req.id,
+                              status: 'completada',
+                              resolutionNote:
+                                'Solicitud atendida y verificada por Dirección FitnessDreams Benidorm conforme al RGPD.',
+                            });
+                          } finally {
+                            setResolvingArcoId(null);
+                          }
+                        }}
+                        className="min-h-[34px] px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-[#04070D] text-[11px] font-black cursor-pointer"
+                      >
+                        {resolvingArcoId === req.id ? 'Guardando...' : 'Marcar atendida'}
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <PrivacyPolicyModal
+        isOpen={privacyPolicyOpen}
+        onClose={() => setPrivacyPolicyOpen(false)}
+        issuerCif={clubOperationsConfig.issuerCif}
+      />
 
       {/* Camera / Mobile QR Photo Capture Modal for New Member Registration */}
       <MemberPhotoCaptureModal

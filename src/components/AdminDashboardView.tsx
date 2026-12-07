@@ -56,6 +56,7 @@ import type {
   MonthlyClubChallenge,
   GymLocker,
   OnDutyCoachId,
+  PrivacyArcoRequest,
   StaffEmployee,
   StaffTimeLog,
   StrengthLiftAttempt,
@@ -294,6 +295,12 @@ interface AdminDashboardViewProps {
   onOpenGestionVideoTutorial?: () => void;
   onOpenScannerVideoTutorial?: () => void;
   onHardwareAccessScan?: (rawQr: string) => Promise<TurnstileScanOutcome | null>;
+  privacyRequests?: PrivacyArcoRequest[];
+  onUpdatePrivacyRequestStatus?: (params: {
+    requestId: string;
+    status: 'pendiente' | 'en-proceso' | 'completada';
+    resolutionNote?: string;
+  }) => Promise<void>;
 }
 
 const CHALLENGE_CATEGORIES: MonthlyChallengeCategory[] = [
@@ -379,6 +386,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onOpenGestionVideoTutorial,
   onOpenScannerVideoTutorial,
   onHardwareAccessScan,
+  privacyRequests = [],
+  onUpdatePrivacyRequestStatus,
 }) => {
   const [subtab, setSubtab] = useState<DireccionSubtab>('recepcion');
   const [pendingPosMemberId, setPendingPosMemberId] = useState<string | null>(null);
@@ -832,6 +841,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           }}
           onDeleteMember={onDeleteMember}
           onRenumberMembersCorrelatively={onRenumberMembersCorrelatively}
+          privacyRequests={privacyRequests}
+          onUpdatePrivacyRequestStatus={onUpdatePrivacyRequestStatus}
         />
       )}
 

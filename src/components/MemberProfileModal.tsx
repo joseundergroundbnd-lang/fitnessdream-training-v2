@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   Award,
   Camera,
   Check,
@@ -9,14 +10,15 @@ import {
   Download,
   FileText,
   Gift,
-  Hash,
   KeyRound,
   Lock,
   Printer,
   QrCode,
   Receipt,
+  Scale,
   ShieldAlert,
-  Ticket,
+  ShieldCheck,
+  Trash2,
   Upload,
   User as UserIcon,
   X,
@@ -24,23 +26,25 @@ import {
 import { BULL_AVATAR_URL, LOYALTY_REWARDS } from '../data/seedData';
 import type {
   AccountingTransaction,
+  CompletedWorkout,
+  GymClassSession,
   GymLocker,
   LoyaltyReward,
   MemberInvoice,
+  MemberPrivacyConsents,
   MemberProfile,
+  PrivacyArcoRequest,
+  PrivacyArcoRightType,
 } from '../types/gym';
 import { formatLockerLabel, getLockerZone } from '../utils/lockerLogic';
 import {
   formatDateEsFromIso,
+  getMembershipExpirationAlert,
   isMembershipExpiredByDate,
   resolveEffectiveFeeStatus,
 } from '../utils/gymLogic';
 import { getDisplayAlias } from '../utils/memberExperience';
-import {
-  extractNumberFromMemberCode,
-  formatMembershipDisplay,
-  formatSequentialMemberCode,
-} from '../utils/direccionLogic';
+import { formatMembershipDisplay } from '../utils/direccionLogic';
 import { computeMemberPaymentSummary, formatEur } from '../utils/accountingLogic';
 import {
   buildInvoiceHtmlDocument,
@@ -48,6 +52,16 @@ import {
   downloadReceiptTicketDocument,
   printHtmlDocument,
 } from '../utils/invoiceTemplate';
+import {
+  ARCO_RIGHT_LABELS,
+  PRIVACY_CONTROLLER_EMAIL,
+  buildMemberDataPortabilityExport,
+  createPrivacyConsentsRecord,
+  downloadMemberDataPortabilityJson,
+  formatShortSpanishDateFromIso,
+  isRealUploadedMemberPhoto,
+} from '../utils/privacyCompliance';
+import { PrivacyPolicyModal } from './PrivacyPolicyModal';
 
 export interface MemberProfileSaveResult {
   savedToCloud: boolean;
@@ -65,6 +79,9 @@ interface MemberProfileModalProps {
   paymentHistory?: AccountingTransaction[];
   invoices?: MemberInvoice[];
   rentedLockers?: GymLocker[];
+  completedWorkouts?: CompletedWorkout[];
+  classes?: GymClassSession[];
+  privacyRequests?: PrivacyArcoRequest[];
   onSaveProfile: (updates: {
     name: string;
     alias: string;
@@ -74,16 +91,17 @@ interface MemberProfileModalProps {
     goal: string;
     avatarUrl: string;
   }) => MemberProfileSaveResult | void | Promise<MemberProfileSaveResult | void>;
+  onUpdatePrivacyConsents?: (params: {
+    consents: MemberPrivacyConsents;
+    clearRealPhoto?: boolean;
+  }) => Promise<{ savedToCloud: boolean; error?: string }> | void;
+  onSubmitArcoRequest?: (params: {
+    rightType: PrivacyArcoRightType;
+    details: string;
+  }) => Promise<{ savedToCloud: boolean; request?: PrivacyArcoRequest; error?: string }>;
   onRedeemReward: (reward: LoyaltyReward) => { success: boolean; message: string };
   onOpenQrPass: () => void;
 }
-
-const GOALS = [
-  'Hipertrofia y Fuerza',
-  'Perder Grasa y Recomposición',
-  'Crear Hábito y Constancia',
-  'Jiu-Jitsu, Boxeo y Rendimiento',
-];
 
 function compressImageDataUrl(rawDataUrl: string, maxDim = 320, quality = 0.78): Promise<string> {
   return new Promise((resolve) => {
@@ -119,22 +137,22 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
   paymentHistory = [],
   invoices = [],
   rentedLockers = [],
+  completedWorkouts = [],
+  classes = [],
+  privacyRequests = [],
   onSaveProfile,
+  onUpdatePrivacyConsents,
+  onSubmitArcoRequest,
   onRedeemReward,
   onOpenQrPass,
 }) => {
-  const isLockedByReception = Boolean(profile.registeredByReception);
-  const [section, setSection] = useState<'datos' | 'pagos' | 'bonos' | 'puntos'>('datos');
-  const [name, setName] = useState(profile.name);
-  const [alias, setAlias] = useState(profile.alias || getDisplayAlias(profile.alias, profile.name));
-  const [email, setEmail] = useState(profile.email || '');
-  const [phone, setPhone] = useState(profile.phone || '');
-  const [memberNumberInput, setMemberNumberInput] = useState(
-    profile.memberNumber
-      ? String(profile.memberNumber)
-      : String(extractNumberFromMemberCode(profile.founderNumber) ?? '')
-  );
-  const [goal, setGoal] = useState(profile.goal || GOALS[0]);
+  const [section, setSection] = useState<'datos' | 'pagos' | 'puntos' | 'privacidad'>('datos');
+  const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(false);
+  const [savingPrivacy, setSavingPrivacy] = useState(false);
+  const [privacyNotice, setPrivacyNotice] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+  const [arcoRightType, setArcoRightType] = useState<PrivacyArcoRightType>('supresion');
+  const [arcoDetails, setArcoDetails] = useState('');
+  const [submittingArco, setSubmittingArco] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState(profile.avatarUrl);
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(
@@ -155,33 +173,14 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
     setCameraActive(false);
   };
 
-  // Keep form fields freshly hydrated whenever modal opens or profile updates from cloud/Dirección
+  // Keep avatar freshly hydrated whenever modal opens or profile updates from cloud/Dirección
   useEffect(() => {
     if (!isOpen) {
       stopCamera();
       return;
     }
-    setName(profile.name || '');
-    setAlias(profile.alias || getDisplayAlias(profile.alias, profile.name));
-    setEmail(profile.email || authUser?.email || '');
-    setPhone(profile.phone || '');
-    const extracted =
-      profile.memberNumber ?? extractNumberFromMemberCode(profile.founderNumber);
-    setMemberNumberInput(extracted ? String(extracted) : profile.founderNumber || '');
-    setGoal(profile.goal && GOALS.includes(profile.goal) ? profile.goal : GOALS[0]);
     setAvatarUrl(profile.avatarUrl || BULL_AVATAR_URL);
-  }, [
-    authUser?.email,
-    isOpen,
-    profile.alias,
-    profile.avatarUrl,
-    profile.email,
-    profile.founderNumber,
-    profile.goal,
-    profile.memberNumber,
-    profile.name,
-    profile.phone,
-  ]);
+  }, [isOpen, profile.avatarUrl]);
 
   useEffect(() => {
     return () => {
@@ -196,29 +195,20 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
     [paymentHistory]
   );
 
-  const previewFormattedMemberCode = useMemo(() => {
-    const raw = memberNumberInput.trim();
-    if (!raw) return profile.founderNumber;
-    const parsedNum = extractNumberFromMemberCode(raw);
-    if (parsedNum && parsedNum >= 1) {
-      return formatSequentialMemberCode(parsedNum);
-    }
-    return raw.toUpperCase().replace(/[^A-Z0-9-]/g, '') || profile.founderNumber;
-  }, [memberNumberInput, profile.founderNumber]);
-
   if (!isOpen) return null;
 
   const effectiveFeeStatus = resolveEffectiveFeeStatus(
     profile.feeStatus,
     profile.paidUntilDateIso
   );
+  const expirationAlert = getMembershipExpirationAlert(
+    profile.feeStatus,
+    profile.paidUntilDateIso
+  );
+  const isExpiringSoon = expirationAlert.kind === 'expiring-soon';
   const isOverdue = effectiveFeeStatus === 'pendiente';
   const isExpiredByDate = isMembershipExpiredByDate(profile.paidUntilDateIso);
   const formattedPaidUntil = formatDateEsFromIso(profile.paidUntilDateIso);
-  const totalRemainingPackClasses = profile.activityPacks.reduce(
-    (acc, p) => acc + Math.max(0, p.totalClasses - p.usedClasses),
-    0
-  );
 
   const handleStartCamera = async () => {
     setCameraError(null);
@@ -276,64 +266,41 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const handleSubmitProfile = async (e: React.FormEvent) => {
+  const handleSubmitPhoto = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = name.trim();
-    const cleanAlias = alias.trim();
-    const cleanEmail = email.trim();
-    if (!cleanName) {
-      setSaveNotice({ tone: 'err', text: 'Introduce tu nombre y apellidos para guardar los cambios.' });
-      return;
-    }
-    if (!cleanAlias) {
-      setSaveNotice({
-        tone: 'err',
-        text: 'Elige un alias para aparecer en los rankings y retos Gym Bro.',
-      });
-      return;
-    }
-    if (cleanEmail && !cleanEmail.includes('@')) {
-      setSaveNotice({
-        tone: 'err',
-        text: 'El correo electrónico no parece válido. Revísalo antes de guardar.',
-      });
-      return;
-    }
-
     setSaving(true);
     setSaveNotice(null);
     stopCamera();
     try {
       const result = await onSaveProfile({
-        name: cleanName,
-        alias: cleanAlias,
-        email: cleanEmail || profile.email,
-        phone: phone.trim() || profile.phone,
-        memberNumberInput: memberNumberInput.trim(),
-        goal,
+        name: profile.name,
+        alias: profile.alias || getDisplayAlias(profile.alias, profile.name),
+        email: profile.email || authUser?.email || '',
+        phone: profile.phone || '',
+        goal: profile.goal || 'Hipertrofia y Fuerza',
         avatarUrl,
       });
 
       if (result && result.savedToCloud) {
         setSaveNotice({
           tone: 'ok',
-          text: `Perfil actualizado y sincronizado con Dirección (${result.memberCode || previewFormattedMemberCode}). Tus datos ya coinciden en tiempo real.`,
+          text: 'Foto de perfil actualizada y sincronizada con Dirección.',
         });
       } else if (result && result.error) {
         setSaveNotice({
           tone: 'warn',
-          text: `Datos actualizados en tu móvil (${result.memberCode || previewFormattedMemberCode}), pero sin sincronización en la nube: ${result.error}`,
+          text: `Foto guardada en tu móvil, pero sin sincronización en la nube: ${result.error}`,
         });
       } else {
         setSaveNotice({
           tone: 'ok',
-          text: `Perfil actualizado (${previewFormattedMemberCode}). En rankings aparecerás como @${cleanAlias}.`,
+          text: 'Foto de perfil actualizada.',
         });
       }
     } catch (err) {
       setSaveNotice({
         tone: 'err',
-        text: err instanceof Error ? err.message : 'No se pudieron guardar los cambios.',
+        text: err instanceof Error ? err.message : 'No se pudo guardar tu foto de perfil.',
       });
     } finally {
       setSaving(false);
@@ -419,20 +386,6 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
           <button
             type="button"
             role="tab"
-            aria-selected={section === 'bonos'}
-            onClick={() => setSection('bonos')}
-            className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              section === 'bonos'
-                ? 'bg-[#00A8FF] text-[#04070D]'
-                : 'bg-[#131B28] text-slate-300 hover:text-white'
-            }`}
-          >
-            <Ticket className="w-3.5 h-3.5" />
-            Mis Bonos ({totalRemainingPackClasses})
-          </button>
-          <button
-            type="button"
-            role="tab"
             aria-selected={section === 'puntos'}
             onClick={() => setSection('puntos')}
             className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
@@ -443,6 +396,20 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
           >
             <Award className="w-3.5 h-3.5" />
             Puntos ({profile.loyaltyPoints})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'privacidad'}
+            onClick={() => setSection('privacidad')}
+            className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              section === 'privacidad'
+                ? 'bg-emerald-400 text-[#04070D]'
+                : 'bg-[#131B28] text-emerald-300 hover:text-white border border-emerald-500/25'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            Privacidad y RGPD
           </button>
         </div>
 
@@ -456,7 +423,9 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                 className={`rounded-2xl p-4 border space-y-3 ${
                   isOverdue
                     ? 'bg-rose-950/35 border-rose-500/45'
-                    : 'bg-[#06080D] border-[#00A8FF]/30'
+                    : isExpiringSoon
+                      ? 'bg-amber-950/25 border-amber-400/55'
+                      : 'bg-[#06080D] border-[#00A8FF]/30'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -468,15 +437,24 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                   </div>
                   <span
                     className={`inline-flex items-center gap-1.5 text-xs font-bold ${
-                      isOverdue ? 'text-rose-400' : 'text-emerald-400'
+                      isOverdue
+                        ? 'text-rose-400'
+                        : isExpiringSoon
+                          ? 'text-amber-300'
+                          : 'text-emerald-400'
                     }`}
                   >
                     {isOverdue ? (
                       <>
                         <ShieldAlert className="w-4 h-4" />
                         {isExpiredByDate && formattedPaidUntil
-                          ? `Cuota vencida (${formattedPaidUntil}) · QR bloqueado`
-                          : 'Cuota pendiente'}
+                          ? `Cuota vencida (${formattedPaidUntil}) · QR en rojo`
+                          : 'Cuota pendiente · QR en rojo'}
+                      </>
+                    ) : isExpiringSoon ? (
+                      <>
+                        <AlertTriangle className="w-4 h-4" />
+                        Caduca {expirationAlert.daysLeft === 1 ? 'mañana' : `en ${expirationAlert.daysLeft} días`} ({formattedPaidUntil})
                       </>
                     ) : (
                       <>
@@ -488,6 +466,19 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                     )}
                   </span>
                 </div>
+
+                {!isOverdue && isExpiringSoon && (
+                  <div
+                    role="alert"
+                    className="rounded-xl bg-amber-500/15 border border-amber-400/50 px-3.5 py-2.5 flex items-start gap-2.5"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                    <div className="text-xs leading-relaxed">
+                      <p className="font-bold text-amber-200">{expirationAlert.title}</p>
+                      <p className="text-amber-100/90 mt-0.5">{expirationAlert.message}</p>
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-white/8">
                   <div>
@@ -501,14 +492,16 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                   </div>
                   <div>
                     <p className="text-[11px] text-slate-400">
-                      {formattedPaidUntil ? 'Fin mes pagado / Próximo pago' : 'Día de cobro'}
+                      {formattedPaidUntil ? 'Próximo pago / Fin periodo pagado' : 'Día de cobro'}
                     </p>
                     <p
                       className={`text-sm font-bold font-mono tabular-nums mt-0.5 ${
                         formattedPaidUntil
                           ? isOverdue
                             ? 'text-rose-300'
-                            : 'text-emerald-300'
+                            : isExpiringSoon
+                              ? 'text-amber-300'
+                              : 'text-emerald-300'
                           : 'text-white'
                       }`}
                     >
@@ -517,8 +510,8 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                     <p className="text-[11px] text-slate-500">
                       {formattedPaidUntil
                         ? isOverdue
-                          ? 'QR bloqueado hasta renovar en Dirección'
-                          : `Día de cobro: día ${profile.billingDay}`
+                          ? 'QR en rojo hasta renovar en Recepción'
+                          : 'QR verde hasta esta fecha · Cambio automático a rojo al vencer'
                         : 'Gestionado por Recepción'}
                     </p>
                   </div>
@@ -643,8 +636,8 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                 </div>
               )}
 
-              {/* Editable Personal Info, Email, Phone & Official Nº de Socio (Matches Dirección) */}
-              <form onSubmit={(e) => void handleSubmitProfile(e)} className="space-y-4">
+              {/* Profile Photo Form + Strictly Read-Only Personal Data (Editable only in Dirección/Usuarios) */}
+              <form onSubmit={(e) => void handleSubmitPhoto(e)} className="space-y-4">
                 <div className="rounded-xl bg-[#06080D] border border-white/10 p-4 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                     <img
@@ -723,6 +716,17 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                       </div>
                     </div>
                   )}
+
+                  <div className="pt-2 border-t border-white/8">
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="w-full min-h-[44px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-50 text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Check className="w-4 h-4" />
+                      {saving ? 'Guardando foto...' : 'Guardar mi foto de perfil'}
+                    </button>
+                  </div>
                 </div>
 
                 {saveNotice && (
@@ -740,171 +744,57 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                   </div>
                 )}
 
-                <div
-                  className={`rounded-xl bg-[#06080D] border p-3.5 space-y-1 ${
-                    isLockedByReception ? 'border-emerald-500/40' : 'border-[#00A8FF]/30'
-                  }`}
-                >
-                  <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                    {isLockedByReception ? (
-                      <>
-                        <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                        Ficha vinculada con Dirección por Gmail · Solo puedes actualizar tu foto
-                      </>
-                    ) : (
-                      'Edita tus datos para que coincidan con Dirección'
-                    )}
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    {isLockedByReception
-                      ? 'Tus datos personales y tu Nº de Socio se rellenaron automáticamente desde Recepción para garantizar que coincidan al 100%. Para modificar algún dato, solicítalo en mostrador.'
-                      : 'Si te equivocaste al registrarte, puedes corregir aquí tu nombre, correo, teléfono y el Nº de Socio que te dieron en recepción.'}
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div>
-                    <label htmlFor="profile-name" className="block text-xs text-slate-300 font-semibold mb-1.5">
-                      Nombre y apellidos (igual que en Dirección)
-                    </label>
-                    <input
-                      id="profile-name"
-                      type="text"
-                      value={name}
-                      readOnly={isLockedByReception}
-                      disabled={isLockedByReception}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Ej. José Martínez Cervera"
-                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm text-white focus:outline-none ${
-                        isLockedByReception
-                          ? 'border-white/10 opacity-75 cursor-not-allowed'
-                          : 'border-white/15 focus:border-[#00A8FF]'
-                      }`}
-                    />
-                  </div>
-
-                  <div>
-                    <label htmlFor="profile-alias" className="block text-xs text-[#33C1FF] font-semibold mb-1.5">
-                      Alias público (Rankings y Gym Bro)
-                    </label>
-                    <input
-                      id="profile-alias"
-                      type="text"
-                      maxLength={24}
-                      value={alias}
-                      readOnly={isLockedByReception}
-                      disabled={isLockedByReception}
-                      onChange={(e) => setAlias(e.target.value)}
-                      placeholder="Ej. ToroAlex"
-                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm font-semibold text-white placeholder:text-slate-600 focus:outline-none ${
-                        isLockedByReception
-                          ? 'border-white/10 opacity-75 cursor-not-allowed'
-                          : 'border-[#00A8FF]/45 focus:border-[#00A8FF]'
-                      }`}
-                    />
-                  </div>
-
-                  <div>
-                    <label htmlFor="profile-member-number" className="block text-xs text-amber-300 font-semibold mb-1.5 flex items-center gap-1">
-                      <Hash className="w-3.5 h-3.5" />
-                      Nº de Socio oficial (Dirección)
-                    </label>
-                    <input
-                      id="profile-member-number"
-                      type="text"
-                      value={memberNumberInput}
-                      readOnly={isLockedByReception}
-                      disabled={isLockedByReception}
-                      onChange={(e) => setMemberNumberInput(e.target.value)}
-                      placeholder="Ej. 1 (se guarda como FD-0001)"
-                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm font-mono font-bold text-amber-200 placeholder:text-slate-600 focus:outline-none ${
-                        isLockedByReception
-                          ? 'border-white/10 opacity-75 cursor-not-allowed'
-                          : 'border-amber-400/45 focus:border-amber-400'
-                      }`}
-                    />
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      Código resultante:{' '}
-                      <strong className="font-mono text-amber-300">{previewFormattedMemberCode}</strong>
+                {/* Read-only member details (only Dirección / Usuarios can edit) */}
+                <div className="rounded-xl bg-[#06080D] border border-white/10 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/8">
+                    <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-slate-400" />
+                      Ficha oficial de socio (solo lectura)
                     </p>
+                    <span className="text-[11px] text-slate-400">
+                      Modificación exclusiva en Dirección / Usuarios
+                    </span>
                   </div>
 
-                  <div>
-                    <label htmlFor="profile-email" className="block text-xs text-slate-300 font-semibold mb-1.5">
-                      Correo electrónico (Gmail)
-                    </label>
-                    <input
-                      id="profile-email"
-                      type="email"
-                      value={email}
-                      readOnly={isLockedByReception}
-                      disabled={isLockedByReception}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="tuemail@gmail.com"
-                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none ${
-                        isLockedByReception
-                          ? 'border-white/10 opacity-75 cursor-not-allowed'
-                          : 'border-white/15 focus:border-[#00A8FF]'
-                      }`}
-                    />
-                  </div>
-
-                  <div>
-                    <label htmlFor="profile-phone" className="block text-xs text-slate-300 font-semibold mb-1.5">
-                      Teléfono móvil
-                    </label>
-                    <input
-                      id="profile-phone"
-                      type="tel"
-                      value={phone}
-                      readOnly={isLockedByReception}
-                      disabled={isLockedByReception}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="600 123 456"
-                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm font-mono text-white focus:outline-none ${
-                        isLockedByReception
-                          ? 'border-white/10 opacity-75 cursor-not-allowed'
-                          : 'border-white/15 focus:border-[#00A8FF]'
-                      }`}
-                    />
-                  </div>
-
-                  <div>
-                    <label htmlFor="profile-goal" className="block text-xs text-slate-300 font-semibold mb-1.5">
-                      Objetivo principal
-                    </label>
-                    <select
-                      id="profile-goal"
-                      value={goal}
-                      disabled={isLockedByReception}
-                      onChange={(e) => setGoal(e.target.value)}
-                      className={`w-full min-h-[44px] rounded-xl bg-[#06080D] border px-3.5 text-sm text-white focus:outline-none ${
-                        isLockedByReception
-                          ? 'border-white/10 opacity-75 cursor-not-allowed'
-                          : 'border-white/15 focus:border-[#00A8FF]'
-                      }`}
-                    >
-                      {GOALS.map((g) => (
-                        <option key={g} value={g}>
-                          {g}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-lg bg-[#0D121B] border border-white/6 px-3 py-2.5">
+                      <dt className="text-[11px] text-slate-400">Nombre y apellidos</dt>
+                      <dd className="text-sm font-semibold text-white mt-0.5">
+                        {profile.name || '—'}
+                      </dd>
+                    </div>
+                    <div className="rounded-lg bg-[#0D121B] border border-white/6 px-3 py-2.5">
+                      <dt className="text-[11px] text-slate-400">Alias en el club</dt>
+                      <dd className="text-sm font-semibold text-[#33C1FF] mt-0.5">
+                        @{getDisplayAlias(profile.alias, profile.name)}
+                      </dd>
+                    </div>
+                    <div className="rounded-lg bg-[#0D121B] border border-white/6 px-3 py-2.5">
+                      <dt className="text-[11px] text-slate-400">Nº de Socio oficial</dt>
+                      <dd className="text-sm font-mono font-bold text-amber-300 mt-0.5">
+                        {profile.founderNumber || '—'}
+                      </dd>
+                    </div>
+                    <div className="rounded-lg bg-[#0D121B] border border-white/6 px-3 py-2.5">
+                      <dt className="text-[11px] text-slate-400">Correo electrónico</dt>
+                      <dd className="text-sm text-white truncate mt-0.5">
+                        {profile.email || authUser?.email || '—'}
+                      </dd>
+                    </div>
+                    <div className="rounded-lg bg-[#0D121B] border border-white/6 px-3 py-2.5">
+                      <dt className="text-[11px] text-slate-400">Teléfono móvil</dt>
+                      <dd className="text-sm font-mono text-white mt-0.5">
+                        {profile.phone || '—'}
+                      </dd>
+                    </div>
+                    <div className="rounded-lg bg-[#0D121B] border border-white/6 px-3 py-2.5">
+                      <dt className="text-[11px] text-slate-400">Objetivo principal</dt>
+                      <dd className="text-sm text-white mt-0.5">
+                        {profile.goal || 'Entrenamiento General'}
+                      </dd>
+                    </div>
+                  </dl>
                 </div>
-
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="w-full min-h-[46px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-50 text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Check className="w-4 h-4" />
-                  {saving
-                    ? 'Guardando y sincronizando...'
-                    : isLockedByReception
-                      ? 'Guardar mi foto de perfil'
-                      : 'Guardar cambios de mi perfil'}
-                </button>
               </form>
             </div>
           )}
@@ -1094,84 +984,6 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
             </div>
           )}
 
-          {/* TAB 3: BONOS DE CLASES CON FICHAS AVATAR TORO */}
-          {section === 'bonos' && (
-            <div className="space-y-4">
-              <div>
-                <h3 className="text-base font-bold text-white">
-                  Tus Bonos Toro (Clases y Pases Toro con Mancuernas)
-                </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Cada vez que reservas una clase o entras al gimnasio con un pase de 1 día (10 €)
-                  o 1 semana (25 €) se descuenta una ficha Toro (pasa a blanco y negro). Las fichas
-                  en color son las que te quedan disponibles.
-                </p>
-              </div>
-
-              <div className="space-y-4">
-                {profile.activityPacks.map((pack) => {
-                  const remaining = Math.max(0, pack.totalClasses - pack.usedClasses);
-                  return (
-                    <div
-                      key={pack.discipline}
-                      className="rounded-2xl bg-[#06080D] border border-white/10 p-4 space-y-3"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <p className="text-sm font-bold text-white">{pack.packName}</p>
-                          <p className="text-xs text-slate-400">
-                            {pack.discipline} · {pack.usedClasses} gastadas de {pack.totalClasses}
-                          </p>
-                        </div>
-                        <span className="text-sm font-mono tabular-nums font-bold text-[#33C1FF]">
-                          {remaining}/{pack.totalClasses} disponibles
-                        </span>
-                      </div>
-
-                      {/* 8 Visual Toro Avatar Tokens (Color = Available, Grayscale = Spent) */}
-                      <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
-                        {Array.from({ length: pack.totalClasses }, (_, idx) => {
-                          const isSpent = idx < pack.usedClasses;
-                          return (
-                            <div
-                              key={`${pack.discipline}-token-${idx}`}
-                              aria-label={`${pack.discipline} ficha ${idx + 1}: ${
-                                isSpent ? 'gastada' : 'disponible'
-                              }`}
-                              className={`relative rounded-xl overflow-hidden aspect-square border transition-all ${
-                                isSpent
-                                  ? 'border-white/8 bg-[#0D121B]'
-                                  : 'border-[#00A8FF]/70 bg-[#0D121B] ring-1 ring-[#00A8FF]/30'
-                              }`}
-                            >
-                              <img
-                                src={pack.avatarUrl}
-                                alt={`Toro ${pack.discipline}`}
-                                referrerPolicy="no-referrer"
-                                className={`w-full h-full object-cover ${
-                                  isSpent ? 'grayscale opacity-30' : ''
-                                }`}
-                              />
-                              <span
-                                className={`absolute bottom-0.5 right-0.5 px-1 rounded text-[9px] font-mono font-bold ${
-                                  isSpent
-                                    ? 'bg-black/80 text-slate-400'
-                                    : 'bg-[#00A8FF] text-[#04070D]'
-                                }`}
-                              >
-                                {isSpent ? '×' : idx + 1}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {/* TAB 3: PUNTOS ACUMULADOS POR COMPRAS CON QR */}
           {section === 'puntos' && (
             <div className="space-y-5">
@@ -1301,8 +1113,358 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* TAB 5: PRIVACIDAD, CONSENTIMIENTOS Y DERECHOS ARCO-POL (RGPD / LOPDGDD / LO 1/1982) */}
+          {section === 'privacidad' && (() => {
+            const currentConsents = profile.privacyConsents ?? createPrivacyConsentsRecord({
+              privacyPolicyAccepted: true,
+              ageConfirmed14Plus: true,
+              internalPhotoConsent: isRealUploadedMemberPhoto(profile.avatarUrl),
+              socialMediaImageConsent: false,
+              marketingConsent: false,
+              source: 'app-socio',
+            });
+            const hasRealPhoto = isRealUploadedMemberPhoto(avatarUrl);
+
+            const handleToggleConsent = async (
+              field: 'internalPhotoConsent' | 'socialMediaImageConsent' | 'marketingConsent',
+              nextValue: boolean
+            ) => {
+              const updated = createPrivacyConsentsRecord({
+                privacyPolicyAccepted: currentConsents.privacyPolicyAccepted,
+                ageConfirmed14Plus: currentConsents.ageConfirmed14Plus,
+                internalPhotoConsent:
+                  field === 'internalPhotoConsent' ? nextValue : currentConsents.internalPhotoConsent,
+                socialMediaImageConsent:
+                  field === 'socialMediaImageConsent'
+                    ? nextValue
+                    : currentConsents.socialMediaImageConsent,
+                marketingConsent:
+                  field === 'marketingConsent' ? nextValue : currentConsents.marketingConsent,
+                existingAcceptedAtIso: currentConsents.acceptedAtIso,
+                source: 'app-socio',
+              });
+              const shouldClearPhoto = field === 'internalPhotoConsent' && !nextValue;
+              if (shouldClearPhoto) {
+                setAvatarUrl(BULL_AVATAR_URL);
+              }
+              setSavingPrivacy(true);
+              setPrivacyNotice(null);
+              try {
+                const res = await onUpdatePrivacyConsents?.({
+                  consents: updated,
+                  clearRealPhoto: shouldClearPhoto,
+                });
+                setPrivacyNotice({
+                  tone: res && !res.savedToCloud ? 'warn' : 'ok',
+                  text: shouldClearPhoto
+                    ? 'Consentimiento de foto revocado: tu fotografía real se ha eliminado y sustituido por el Avatar Toro.'
+                    : field === 'socialMediaImageConsent'
+                      ? nextValue
+                        ? 'Consentimiento de imagen en Redes Sociales activado. Puedes revocarlo en cualquier momento.'
+                        : 'Cesión de imagen en Redes Sociales revocada: tu ficha muestra ahora «NO GRABAR · Sin cesión RRSS».'
+                      : 'Preferencia de privacidad actualizada y registrada conforme al Art. 7.3 RGPD.',
+                });
+              } catch (err) {
+                setPrivacyNotice({
+                  tone: 'err',
+                  text: err instanceof Error ? err.message : 'No se pudo actualizar tu preferencia.',
+                });
+              } finally {
+                setSavingPrivacy(false);
+              }
+            };
+
+            const handleDownloadMyData = () => {
+              const payload = buildMemberDataPortabilityExport({
+                member: profile,
+                completedWorkouts,
+                classes,
+                transactions: paymentHistory,
+                invoices,
+              });
+              downloadMemberDataPortabilityJson(payload);
+              setPrivacyNotice({
+                tone: 'ok',
+                text: 'Copia completa de tus datos personales descargada en formato JSON (Art. 15 y 20 RGPD).',
+              });
+            };
+
+            const handleArcoSubmit = async (e: React.FormEvent) => {
+              e.preventDefault();
+              if (!arcoDetails.trim() || arcoDetails.trim().length < 5) {
+                setPrivacyNotice({
+                  tone: 'err',
+                  text: 'Describe brevemente tu solicitud (al menos 5 caracteres) para registrarla.',
+                });
+                return;
+              }
+              setSubmittingArco(true);
+              setPrivacyNotice(null);
+              try {
+                const res = await onSubmitArcoRequest?.({
+                  rightType: arcoRightType,
+                  details: arcoDetails.trim(),
+                });
+                setArcoDetails('');
+                setPrivacyNotice({
+                  tone: res && !res.savedToCloud ? 'warn' : 'ok',
+                  text: res?.request
+                    ? `Solicitud registrada (plazo máximo legal: ${formatShortSpanishDateFromIso(res.request.deadlineDateIso)}). Dirección la atenderá conforme al RGPD.`
+                    : `Solicitud registrada localmente. También puedes escribir a ${PRIVACY_CONTROLLER_EMAIL}.`,
+                });
+              } catch (err) {
+                setPrivacyNotice({
+                  tone: 'err',
+                  text: err instanceof Error ? err.message : 'No se pudo registrar la solicitud.',
+                });
+              } finally {
+                setSubmittingArco(false);
+              }
+            };
+
+            return (
+              <div className="space-y-4">
+                {/* Summary header */}
+                <div className="rounded-2xl bg-[#06080D] border border-emerald-500/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 shrink-0" />
+                      <span>Centro de Privacidad · RGPD / LOPDGDD / LO 1/1982</span>
+                    </p>
+                    <p className="text-[11px] text-slate-300 mt-1">
+                      Política versión <strong className="font-mono text-white">{currentConsents.policyVersion}</strong>
+                      {' · '}Aceptada: <strong className="font-mono text-white">{formatShortSpanishDateFromIso(currentConsents.acceptedAtIso)}</strong>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPrivacyPolicyOpen(true)}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-white/10 hover:bg-white/18 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-[#33C1FF]" />
+                    Ver Política Completa
+                  </button>
+                </div>
+
+                {privacyNotice && (
+                  <div
+                    role={privacyNotice.tone === 'err' ? 'alert' : 'status'}
+                    className={`rounded-xl px-3.5 py-2.5 border text-xs font-semibold ${
+                      privacyNotice.tone === 'err'
+                        ? 'bg-rose-950/55 border-rose-500/50 text-rose-100'
+                        : privacyNotice.tone === 'warn'
+                          ? 'bg-amber-950/50 border-amber-500/45 text-amber-100'
+                          : 'bg-emerald-950/50 border-emerald-500/45 text-emerald-100'
+                    }`}
+                  >
+                    {privacyNotice.text}
+                  </div>
+                )}
+
+                {/* Live Consent Toggles (Revocable in 1 click - Art. 7.3 RGPD) */}
+                <section className="rounded-2xl bg-[#06080D] border border-white/12 p-4 space-y-3">
+                  <h3 className="text-sm font-bold text-white">
+                    Mis Consentimientos Voluntarios (revocables en 1 clic)
+                  </h3>
+
+                  <div className="space-y-2.5 text-xs">
+                    <div className="rounded-xl bg-[#0D121B] border border-white/10 p-3 flex items-center justify-between gap-3">
+                      <div>
+                        <p className="font-bold text-white">Foto real para identificación interna</p>
+                        <p className="text-[11px] text-slate-400">
+                          Si lo desactivas, borramos tu foto real al instante y usamos el Avatar Toro.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingPrivacy}
+                        onClick={() =>
+                          void handleToggleConsent('internalPhotoConsent', !currentConsents.internalPhotoConsent)
+                        }
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-black cursor-pointer shrink-0 ${
+                          currentConsents.internalPhotoConsent
+                            ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
+                            : 'bg-white/8 border border-white/15 text-slate-300'
+                        }`}
+                      >
+                        {currentConsents.internalPhotoConsent ? 'Autorizada' : 'Desactivada'}
+                      </button>
+                    </div>
+
+                    <div className="rounded-xl bg-[#0D121B] border border-white/10 p-3 flex items-center justify-between gap-3">
+                      <div>
+                        <p className="font-bold text-white">Cesión de imagen en Redes Sociales / Web (LO 1/1982)</p>
+                        <p className="text-[11px] text-slate-400">
+                          Si está desactivada, tu ficha muestra «NO GRABAR · Sin cesión RRSS» a Coaches y Dirección.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingPrivacy}
+                        onClick={() =>
+                          void handleToggleConsent(
+                            'socialMediaImageConsent',
+                            !currentConsents.socialMediaImageConsent
+                          )
+                        }
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-black cursor-pointer shrink-0 ${
+                          currentConsents.socialMediaImageConsent
+                            ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
+                            : 'bg-rose-950/60 border border-rose-500/50 text-rose-200'
+                        }`}
+                      >
+                        {currentConsents.socialMediaImageConsent ? 'Autorizada' : 'NO GRABAR'}
+                      </button>
+                    </div>
+
+                    <div className="rounded-xl bg-[#0D121B] border border-white/10 p-3 flex items-center justify-between gap-3">
+                      <div>
+                        <p className="font-bold text-white">Comunicaciones comerciales / promociones</p>
+                        <p className="text-[11px] text-slate-400">
+                          Avisos promocionales y eventos especiales del club (LSSI-CE).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingPrivacy}
+                        onClick={() =>
+                          void handleToggleConsent('marketingConsent', !currentConsents.marketingConsent)
+                        }
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-black cursor-pointer shrink-0 ${
+                          currentConsents.marketingConsent
+                            ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
+                            : 'bg-white/8 border border-white/15 text-slate-300'
+                        }`}
+                      >
+                        {currentConsents.marketingConsent ? 'Activadas' : 'Desactivadas'}
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Instant Actions: Portability Download + Immediate Photo Erasure */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={handleDownloadMyData}
+                    className="min-h-[46px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-black flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    Descargar todos mis datos (JSON)
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={savingPrivacy || !hasRealPhoto}
+                    onClick={() => void handleToggleConsent('internalPhotoConsent', false)}
+                    className="min-h-[46px] px-4 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 disabled:opacity-45 border border-rose-500/50 text-rose-100 text-xs font-black flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    {hasRealPhoto ? 'Eliminar mi foto real ahora' : 'Sin foto real (Avatar Toro)'}
+                  </button>
+                </div>
+
+                {/* Formal ARCO-POL Request Form (Art. 15-22 RGPD) */}
+                <form
+                  onSubmit={handleArcoSubmit}
+                  className="rounded-2xl bg-[#06080D] border border-white/12 p-4 space-y-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <Scale className="w-4 h-4 text-amber-300" />
+                    <h3 className="text-sm font-bold text-white">
+                      Ejercer Derechos ARCO-POL / Solicitar Supresión o Baja
+                    </h3>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Tu solicitud queda registrada con plazo legal máximo de 30 días (Art. 12.3 RGPD).
+                    Nota fiscal: las facturas emitidas deben conservarse bloqueadas 4–6 años por ley.
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-semibold text-slate-300">Tipo de derecho</span>
+                      <select
+                        value={arcoRightType}
+                        onChange={(e) => setArcoRightType(e.target.value as PrivacyArcoRightType)}
+                        className="w-full min-h-[40px] rounded-xl bg-[#0D121B] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-[#00A8FF]"
+                      >
+                        {(Object.keys(ARCO_RIGHT_LABELS) as PrivacyArcoRightType[]).map((key) => (
+                          <option key={key} value={key}>
+                            {ARCO_RIGHT_LABELS[key].title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="rounded-xl bg-[#0D121B] border border-white/8 p-2.5 text-[11px] text-slate-400 flex items-center">
+                      {ARCO_RIGHT_LABELS[arcoRightType].summary}
+                    </div>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-semibold text-slate-300">Detalle de tu solicitud</span>
+                    <textarea
+                      rows={2}
+                      value={arcoDetails}
+                      onChange={(e) => setArcoDetails(e.target.value)}
+                      placeholder="Ej. Solicito la supresión completa de mi cuenta y datos personales tras causar baja..."
+                      className="w-full rounded-xl bg-[#0D121B] border border-white/15 p-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
+                    />
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={submittingArco}
+                    className="min-h-[40px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#04070D] text-xs font-black cursor-pointer"
+                  >
+                    {submittingArco ? 'Registrando solicitud...' : 'Enviar solicitud RGPD a Dirección'}
+                  </button>
+                </form>
+
+                {/* Member's Own ARCO-POL Request History */}
+                {privacyRequests.length > 0 && (
+                  <div className="rounded-2xl bg-[#06080D] border border-white/10 p-4 space-y-2">
+                    <h4 className="text-xs font-bold text-white">Tus solicitudes RGPD registradas</h4>
+                    <div className="divide-y divide-white/8">
+                      {privacyRequests.map((req) => (
+                        <div key={req.id} className="py-2.5 text-xs space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-white">
+                              {ARCO_RIGHT_LABELS[req.rightType]?.title ?? req.rightType}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                                req.status === 'completada'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : req.status === 'en-proceso'
+                                    ? 'bg-amber-500/20 text-amber-200'
+                                    : 'bg-sky-500/20 text-sky-200'
+                              }`}
+                            >
+                              {req.status} · Límite {formatShortSpanishDateFromIso(req.deadlineDateIso)}
+                            </span>
+                          </div>
+                          <p className="text-slate-400">{req.details}</p>
+                          {req.resolutionNote && (
+                            <p className="text-emerald-300 text-[11px]">
+                              Respuesta Dirección: {req.resolutionNote}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
+
+      <PrivacyPolicyModal
+        isOpen={privacyPolicyOpen}
+        onClose={() => setPrivacyPolicyOpen(false)}
+      />
     </div>
   );
 };

@@ -35,13 +35,22 @@ import type {
   GymLocker,
   MemberEmailLink,
   MemberInvoice,
+  MemberPrivacyConsents,
   MembershipTier,
   MemberSuggestion,
   OnDutyCoachId,
   PaymentMethod,
+  PrivacyArcoRequest,
+  PrivacyArcoRightType,
   PurchasePointCategory,
   StaffTimeLog,
 } from '../types/gym';
+import {
+  computeArcoDeadlineIso,
+  isSafeImageUrl,
+  parsePrivacyConsents,
+} from '../utils/privacyCompliance';
+import { BULL_AVATAR_URL } from '../data/seedData';
 import {
   DEFAULT_LOCKER_PRICE_EUR,
   TOTAL_GYM_LOCKERS,
@@ -158,6 +167,7 @@ export interface LiveGymMember {
   registeredByReception?: boolean;
   receptionSourceId?: string;
   linkedEmailKey?: string;
+  privacyConsents?: MemberPrivacyConsents;
   email?: string;
   phone?: string;
 }
@@ -397,6 +407,7 @@ function mapMemberDocToLiveGymMember(
       typeof d.linkedEmailKey === 'string' && d.linkedEmailKey.trim()
         ? d.linkedEmailKey.trim()
         : undefined,
+    privacyConsents: parsePrivacyConsents(d.privacyConsents),
   };
   return { member, sortMs: updatedTs };
 }
@@ -522,6 +533,7 @@ export async function upsertSignedInMemberProfile(
     tier?: MembershipTier;
     memberNumber?: number;
     memberCode?: string;
+    privacyConsents?: MemberPrivacyConsents;
   }
 ): Promise<LiveGymMember> {
   const uid = sanitizeId(user.uid);
@@ -538,8 +550,8 @@ export async function upsertSignedInMemberProfile(
       'Socio'
     );
     const rawAvatar = (profileInput.avatarUrl || user.photoURL || '').trim();
-    const cleanAvatarUrl =
-      rawAvatar && rawAvatar.length <= 120000 ? rawAvatar : '';
+    const cleanAvatarUrl = isSafeImageUrl(rawAvatar) ? rawAvatar : '';
+    const cleanConsents = parsePrivacyConsents(profileInput.privacyConsents);
     const cleanGoal = clampText(profileInput.goal || 'Hipertrofia y Fuerza', 120, 'Hipertrofia y Fuerza');
     const defaultTier: MembershipTier = normalizeMembershipTier(profileInput.tier ?? 'Normal');
     const cleanEmail = clampText(profileInput.email || user.email || '', 160);
@@ -569,7 +581,12 @@ export async function upsertSignedInMemberProfile(
       if (user.emailVerified && user.email) {
         const receptionLink = await lookupReceptionMemberByGoogleEmail(user.email);
         if (receptionLink) {
-          return await claimReceptionMemberWithGoogle(user, receptionLink, cleanAvatarUrl || undefined);
+          return await claimReceptionMemberWithGoogle(
+            user,
+            receptionLink,
+            cleanAvatarUrl || undefined,
+            cleanConsents
+          );
         }
       }
 
@@ -601,6 +618,9 @@ export async function upsertSignedInMemberProfile(
       };
       if (cleanAvatarUrl) {
         createPayload.avatarUrl = cleanAvatarUrl;
+      }
+      if (cleanConsents) {
+        createPayload.privacyConsents = cleanConsents;
       }
 
       // 1. Write the main /members/{uid} document first so it can never be rolled back by PII subdoc writes
@@ -646,6 +666,7 @@ export async function upsertSignedInMemberProfile(
         outreachStatus: 'pendiente',
         assignedCoach: 'Javi Busta',
         isRealMember: true,
+        privacyConsents: cleanConsents,
         email: cleanEmail,
         phone: cleanPhone,
       };
@@ -653,21 +674,24 @@ export async function upsertSignedInMemberProfile(
 
     const data = existingSnap.data();
 
-    // Tier 2A: If this member was registered by Dirección via Gmail, they can ONLY update their photo!
+    // Tier 2A: If this member was registered by Dirección via Gmail, they can update their photo & RGPD consents
     if (data.registeredByReception === true) {
-      if (cleanAvatarUrl) {
+      const receptionSelfPatch: Record<string, unknown> = {};
+      if (cleanAvatarUrl) receptionSelfPatch.avatarUrl = cleanAvatarUrl;
+      if (cleanConsents) receptionSelfPatch.privacyConsents = cleanConsents;
+      if (Object.keys(receptionSelfPatch).length > 0) {
         await withCloudWriteTimeout(
           updateDoc(memberRef, {
-            avatarUrl: cleanAvatarUrl,
+            ...receptionSelfPatch,
             updatedAt: serverTimestamp(),
           }),
-          'actualizar tu foto de perfil'
+          'actualizar tu foto o privacidad'
         );
         if (typeof data.linkedEmailKey === 'string' && data.linkedEmailKey) {
           await updateDoc(doc(db, 'memberEmailLinks', sanitizeId(data.linkedEmailKey)), {
             claimedByUid: uid,
             memberId: uid,
-            avatarUrl: cleanAvatarUrl,
+            ...receptionSelfPatch,
             updatedAt: serverTimestamp(),
           }).catch(() => {});
         }
@@ -725,6 +749,9 @@ export async function upsertSignedInMemberProfile(
     };
     if (cleanAvatarUrl) {
       updatePayload.avatarUrl = cleanAvatarUrl;
+    }
+    if (cleanConsents) {
+      updatePayload.privacyConsents = cleanConsents;
     }
     if (explicitMemberCode && /^[A-Z0-9-]+$/.test(explicitMemberCode) && explicitMemberCode.length >= 3 && explicitMemberCode.length <= 32) {
       updatePayload.memberCode = explicitMemberCode;
@@ -829,6 +856,7 @@ export async function createWalkInPilotMember(input: {
   assignedCoach: string;
   memberNumber?: number;
   activityPacks?: ActivityPack[];
+  privacyConsents?: MemberPrivacyConsents;
 }): Promise<LiveGymMember> {
   const memberId = sanitizeId(`pilot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
   const memberNumber =
@@ -841,11 +869,10 @@ export async function createWalkInPilotMember(input: {
   const cleanName = clampText(input.name, 100, 'Nuevo Socio');
   const cleanAlias = input.alias?.trim() ? clampText(input.alias, 40) : '';
   const cleanAvatarUrl =
-    typeof input.avatarUrl === 'string' &&
-    input.avatarUrl.trim() &&
-    input.avatarUrl.trim().length <= 120000
+    typeof input.avatarUrl === 'string' && isSafeImageUrl(input.avatarUrl.trim())
       ? input.avatarUrl.trim()
       : '';
+  const cleanConsents = parsePrivacyConsents(input.privacyConsents);
   const cleanPhone = clampText(input.phone, 32, '600 000 000');
   const cleanEmail = clampText(input.email ?? '', 160);
   const cleanTier = normalizeMembershipTier(input.tier);
@@ -897,6 +924,7 @@ export async function createWalkInPilotMember(input: {
   if (cleanAvatarUrl) docPayload.avatarUrl = cleanAvatarUrl;
   if (cleanPacks.length > 0) docPayload.activityPacks = cleanPacks;
   if (linkedEmailKey) docPayload.linkedEmailKey = linkedEmailKey;
+  if (cleanConsents) docPayload.privacyConsents = cleanConsents;
 
   try {
     await withCloudWriteTimeout(setDoc(memberRef, docPayload), 'dar de alta al nuevo socio');
@@ -941,6 +969,7 @@ export async function createWalkInPilotMember(input: {
         loyaltyPoints: 0,
         activityPacks: cleanPacks,
         assignedCoach: cleanCoach,
+        privacyConsents: cleanConsents,
       }).catch((linkErr) => {
         console.warn('[FitnessDreams] Aviso guardando vínculo Gmail del alta:', linkErr);
       });
@@ -3743,6 +3772,7 @@ function mapMemberEmailLinkDoc(emailKey: string, d: DocumentData): MemberEmailLi
     activityPacks: parseActivityPacksList(d.activityPacks),
     assignedCoach: String(d.assignedCoach ?? 'Javi Busta'),
     claimedByUid: typeof d.claimedByUid === 'string' && d.claimedByUid.trim() ? d.claimedByUid.trim() : undefined,
+    privacyConsents: parsePrivacyConsents(d.privacyConsents),
   };
 }
 
@@ -3764,6 +3794,7 @@ export async function upsertMemberEmailLink(input: {
   activityPacks?: ActivityPack[];
   assignedCoach: string;
   claimedByUid?: string;
+  privacyConsents?: MemberPrivacyConsents;
 }): Promise<MemberEmailLink | null> {
   const cleanEmail = input.email.trim().toLowerCase();
   if (!isValidStaffEmail(cleanEmail)) return null;
@@ -3798,11 +3829,13 @@ export async function upsertMemberEmailLink(input: {
     commonFields.memberNumber = Math.min(999999, Math.floor(input.memberNumber));
   }
   if (input.alias?.trim()) commonFields.alias = clampText(input.alias, 40);
-  if (input.avatarUrl?.trim() && input.avatarUrl.trim().length <= 120000) {
+  if (input.avatarUrl?.trim() && isSafeImageUrl(input.avatarUrl.trim())) {
     commonFields.avatarUrl = input.avatarUrl.trim();
   }
   if (cleanPacks.length > 0) commonFields.activityPacks = cleanPacks;
   if (input.claimedByUid?.trim()) commonFields.claimedByUid = sanitizeId(input.claimedByUid);
+  const cleanLinkConsents = parsePrivacyConsents(input.privacyConsents);
+  if (cleanLinkConsents) commonFields.privacyConsents = cleanLinkConsents;
 
   if (existingSnap && existingSnap.exists()) {
     await withCloudWriteTimeout(updateDoc(ref, commonFields), 'actualizar vínculo Gmail del socio', 6000);
@@ -3900,7 +3933,8 @@ export async function lookupReceptionMemberByGoogleEmail(
 export async function claimReceptionMemberWithGoogle(
   user: User,
   link: MemberEmailLink,
-  chosenAvatarUrl?: string
+  chosenAvatarUrl?: string,
+  chosenPrivacyConsents?: MemberPrivacyConsents
 ): Promise<LiveGymMember> {
   const uid = sanitizeId(user.uid);
   const memberRef = doc(db, 'members', uid);
@@ -3916,10 +3950,15 @@ export async function claimReceptionMemberWithGoogle(
       : link;
 
   const cleanAvatar =
-    chosenAvatarUrl && chosenAvatarUrl.trim().length <= 120000
+    chosenAvatarUrl && isSafeImageUrl(chosenAvatarUrl.trim())
       ? chosenAvatarUrl.trim()
-      : effectiveLink.avatarUrl ||
-        (user.photoURL && user.photoURL.length <= 120000 ? user.photoURL : '');
+      : effectiveLink.avatarUrl && isSafeImageUrl(effectiveLink.avatarUrl)
+        ? effectiveLink.avatarUrl
+        : user.photoURL && isSafeImageUrl(user.photoURL)
+          ? user.photoURL
+          : '';
+  const resolvedConsents =
+    parsePrivacyConsents(chosenPrivacyConsents) ?? parsePrivacyConsents(effectiveLink.privacyConsents);
 
   const existingSnap = await getDoc(memberRef).catch(() => null);
   let resolvedFeeStatus: FeeStatus = normalizeFeeStatus(effectiveLink.feeStatus);
@@ -3971,6 +4010,7 @@ export async function claimReceptionMemberWithGoogle(
     }
     if (effectiveLink.alias?.trim()) createPayload.alias = clampText(effectiveLink.alias, 40);
     if (cleanAvatar) createPayload.avatarUrl = cleanAvatar;
+    if (resolvedConsents) createPayload.privacyConsents = resolvedConsents;
     if (Array.isArray(resolvedActivityPacks) && resolvedActivityPacks.length > 0) {
       createPayload.activityPacks = resolvedActivityPacks.slice(0, 6).map((p) => ({
         discipline: p.discipline,
@@ -4012,13 +4052,16 @@ export async function claimReceptionMemberWithGoogle(
     if (typeof existingData.lockerNumber === 'number' && existingData.lockerNumber >= 1) {
       resolvedLockerNumber = Math.floor(existingData.lockerNumber);
     }
-    if (cleanAvatar) {
+    const existingUpdate: Record<string, unknown> = {};
+    if (cleanAvatar) existingUpdate.avatarUrl = cleanAvatar;
+    if (resolvedConsents) existingUpdate.privacyConsents = resolvedConsents;
+    if (Object.keys(existingUpdate).length > 0) {
       await withCloudWriteTimeout(
         updateDoc(memberRef, {
-          avatarUrl: cleanAvatar,
+          ...existingUpdate,
           updatedAt: serverTimestamp(),
         }),
-        'guardar tu foto de perfil'
+        'guardar tu foto y consentimientos'
       );
     }
   }
@@ -4030,6 +4073,7 @@ export async function claimReceptionMemberWithGoogle(
     updatedAt: serverTimestamp(),
   };
   if (cleanAvatar) linkUpdate.avatarUrl = cleanAvatar;
+  if (resolvedConsents) linkUpdate.privacyConsents = resolvedConsents;
   await updateDoc(linkRef, linkUpdate).catch((err) => {
     console.warn('[FitnessDreams] Aviso marcando vínculo Gmail como reclamado:', err);
   });
@@ -4061,6 +4105,7 @@ export async function claimReceptionMemberWithGoogle(
     registeredByReception: true,
     receptionSourceId: effectiveLink.memberId,
     linkedEmailKey: effectiveLink.emailKey,
+    privacyConsents: resolvedConsents,
     email: effectiveLink.email,
     phone: effectiveLink.phone,
   };
@@ -4397,6 +4442,201 @@ export async function releaseGymLockerInCloud(params: {
     monthlyPriceEur: price,
   };
 }
+
+// ---------------------------------------------------------------------------
+// RGPD / LOPDGDD Consent Updates & ARCO-POL Rights Cloud Sync
+// ---------------------------------------------------------------------------
+
+/**
+ * Updates a member's granular RGPD consents in Firestore (and optionally deletes their real photo
+ * immediately by replacing avatarUrl with the official Toro avatar).
+ */
+export async function updateMemberPrivacyConsentsInCloud(params: {
+  memberId: string;
+  privacyConsents: MemberPrivacyConsents;
+  clearRealPhoto?: boolean;
+  linkedEmailKey?: string;
+}): Promise<void> {
+  const cleanMemberId = sanitizeId(params.memberId);
+  const cleanConsents = parsePrivacyConsents(params.privacyConsents);
+  if (!cleanMemberId || !cleanConsents) return;
+
+  const patch: Record<string, unknown> = {
+    privacyConsents: cleanConsents,
+    updatedAt: serverTimestamp(),
+  };
+  if (params.clearRealPhoto) {
+    patch.avatarUrl = BULL_AVATAR_URL;
+  }
+
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'members', cleanMemberId), patch),
+      'actualizar tus preferencias de privacidad RGPD'
+    );
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, 'actualizar tus preferencias de privacidad RGPD'));
+  }
+
+  if (params.linkedEmailKey?.trim()) {
+    const cleanEmailKey = sanitizeId(params.linkedEmailKey);
+    const linkPatch: Record<string, unknown> = {
+      claimedByUid: cleanMemberId,
+      memberId: cleanMemberId,
+      privacyConsents: cleanConsents,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.clearRealPhoto) {
+      linkPatch.avatarUrl = BULL_AVATAR_URL;
+    }
+    await updateDoc(doc(db, 'memberEmailLinks', cleanEmailKey), linkPatch).catch(() => {});
+  }
+}
+
+export async function submitPrivacyArcoRequestInCloud(params: {
+  memberId: string;
+  memberCode: string;
+  memberName: string;
+  memberEmail?: string;
+  rightType: PrivacyArcoRightType;
+  details: string;
+}): Promise<PrivacyArcoRequest> {
+  const now = new Date();
+  const requestId = sanitizeId(`arco_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+  const createdAtIso = now.toISOString();
+  const deadlineDateIso = computeArcoDeadlineIso(now);
+  const cleanDetails = clampText(params.details, 1000, 'Solicitud de ejercicio de derechos RGPD.');
+  const cleanEmail = params.memberEmail?.trim() ? clampText(params.memberEmail.trim(), 160) : '';
+
+  const payload: Record<string, unknown> = {
+    requestId,
+    memberId: sanitizeId(params.memberId),
+    memberCode: sanitizeMemberCode(params.memberCode || 'SOCIO'),
+    memberName: clampText(params.memberName, 100, 'Socio'),
+    rightType: params.rightType,
+    details: cleanDetails,
+    status: 'pendiente',
+    createdAtIso,
+    deadlineDateIso,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanEmail) {
+    payload.memberEmail = cleanEmail;
+  }
+
+  try {
+    await withCloudWriteTimeout(
+      setDoc(doc(db, 'privacyRequests', requestId), payload),
+      'registrar tu solicitud de derechos RGPD'
+    );
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, 'registrar tu solicitud de derechos RGPD'));
+  }
+
+  return {
+    id: requestId,
+    memberId: String(payload.memberId),
+    memberCode: String(payload.memberCode),
+    memberName: String(payload.memberName),
+    memberEmail: cleanEmail || undefined,
+    rightType: params.rightType,
+    details: cleanDetails,
+    status: 'pendiente',
+    createdAtIso,
+    deadlineDateIso,
+  };
+}
+
+export function subscribePrivacyArcoRequests(params: {
+  isAdmin: boolean;
+  memberUid?: string;
+  onData: (requests: PrivacyArcoRequest[]) => void;
+}): Unsubscribe {
+  const colRef = collection(db, 'privacyRequests');
+  const q = params.isAdmin
+    ? query(colRef, limit(100))
+    : params.memberUid
+      ? query(colRef, where('memberId', '==', sanitizeId(params.memberUid)), limit(30))
+      : null;
+
+  if (!q) {
+    params.onData([]);
+    return () => {};
+  }
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: PrivacyArcoRequest[] = snapshot.docs
+        .map((snap) => {
+          const d = snap.data();
+          const rightType: PrivacyArcoRightType =
+            d.rightType === 'acceso' ||
+            d.rightType === 'rectificacion' ||
+            d.rightType === 'supresion' ||
+            d.rightType === 'oposicion' ||
+            d.rightType === 'portabilidad' ||
+            d.rightType === 'limitacion'
+              ? d.rightType
+              : 'acceso';
+          const status: PrivacyArcoRequest['status'] =
+            d.status === 'en-proceso' || d.status === 'completada' ? d.status : 'pendiente';
+          return {
+            id: snap.id,
+            memberId: String(d.memberId ?? ''),
+            memberCode: String(d.memberCode ?? ''),
+            memberName: String(d.memberName ?? 'Socio'),
+            memberEmail: typeof d.memberEmail === 'string' && d.memberEmail.trim() ? d.memberEmail.trim() : undefined,
+            rightType,
+            details: String(d.details ?? ''),
+            status,
+            createdAtIso: String(d.createdAtIso ?? ''),
+            deadlineDateIso: String(d.deadlineDateIso ?? ''),
+            resolutionNote: typeof d.resolutionNote === 'string' ? d.resolutionNote : undefined,
+            resolvedByName: typeof d.resolvedByName === 'string' ? d.resolvedByName : undefined,
+            resolvedAtIso: typeof d.resolvedAtIso === 'string' ? d.resolvedAtIso : undefined,
+          };
+        })
+        .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+      params.onData(list);
+    },
+    (error) => {
+      console.error('[FitnessDreams] Error suscripción privacyRequests:', error);
+    }
+  );
+}
+
+export async function updatePrivacyArcoRequestStatusInCloud(params: {
+  requestId: string;
+  status: 'pendiente' | 'en-proceso' | 'completada';
+  resolutionNote?: string;
+  resolvedByName?: string;
+}): Promise<void> {
+  const cleanId = sanitizeId(params.requestId);
+  const patch: Record<string, unknown> = {
+    status: params.status,
+    updatedAt: serverTimestamp(),
+  };
+  if (params.resolutionNote?.trim()) {
+    patch.resolutionNote = clampText(params.resolutionNote.trim(), 600);
+  }
+  if (params.resolvedByName?.trim()) {
+    patch.resolvedByName = clampText(params.resolvedByName.trim(), 80);
+  }
+  if (params.status === 'completada') {
+    patch.resolvedAtIso = new Date().toISOString();
+  }
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'privacyRequests', cleanId), patch),
+      'actualizar la solicitud RGPD'
+    );
+  } catch (error) {
+    throw new Error(formatFirestoreErrorMessage(error, 'actualizar la solicitud RGPD'));
+  }
+}
+
 
 
 

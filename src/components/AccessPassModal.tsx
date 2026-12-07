@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   DoorOpen,
   Nfc,
@@ -12,6 +13,7 @@ import type { MemberProfile } from '../types/gym';
 import {
   evaluateTurnstileAccess,
   formatDateEsFromIso,
+  getMembershipExpirationAlert,
   isMembershipExpiredByDate,
   resolveEffectiveFeeStatus,
 } from '../utils/gymLogic';
@@ -68,6 +70,8 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
       : sanitizeMemberCode(rawCode);
   const qrPayload = buildMemberQrPayload(memberUid, memberCode);
   const accessEvaluation = evaluateTurnstileAccess(profile.feeStatus, profile.paidUntilDateIso);
+  const expirationAlert = getMembershipExpirationAlert(profile.feeStatus, profile.paidUntilDateIso);
+  const isExpiringSoon = expirationAlert.kind === 'expiring-soon';
   const isOverdue = !accessEvaluation.allowed;
   const isExpiredByDate = isMembershipExpiredByDate(profile.paidUntilDateIso);
   const formattedPaidUntil = formatDateEsFromIso(profile.paidUntilDateIso);
@@ -138,7 +142,7 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
             </div>
             <div className="text-right shrink-0">
               <p className="text-[11px] text-slate-400">
-                {formattedPaidUntil ? 'Fin mes pagado' : 'Estado cuota'}
+                {formattedPaidUntil ? 'Próximo pago' : 'Estado cuota'}
               </p>
               <p
                 className={`text-xs font-bold ${
@@ -168,6 +172,22 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
             </span>
             <span className="font-mono text-[#33C1FF] shrink-0">{memberCode}</span>
           </div>
+
+          {/* AMBER 3-DAY EXPIRATION WARNING BANNER (FOR ALL MEMBERSHIPS) */}
+          {!isOverdue && isExpiringSoon && (
+            <div
+              role="alert"
+              className="rounded-xl bg-amber-500/15 border-2 border-amber-400/60 p-3.5 space-y-1.5"
+            >
+              <div className="flex items-center gap-2 text-amber-300 font-bold text-sm">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                <span>{expirationAlert.title}</span>
+              </div>
+              <p className="text-xs text-amber-100 leading-relaxed">
+                {expirationAlert.message}
+              </p>
+            </div>
+          )}
 
           {/* RED ALARM BANNER WHEN TURNSTILE BLOCKS OVERDUE MEMBER */}
           {(alarmTriggered || isOverdue) && (

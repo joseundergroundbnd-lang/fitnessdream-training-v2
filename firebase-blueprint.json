@@ -137,6 +137,10 @@
           "type": "string",
           "maxLength": 128
         },
+        "privacyConsents": {
+          "type": "object",
+          "description": "Timestamped RGPD/LOPDGDD consent proof (policy version, age >= 14, optional internal photo, social media image release, and marketing)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -1659,6 +1663,96 @@
         "updatedByUid",
         "updatedAt"
       ]
+    },
+    "PrivacyArcoRequest": {
+      "title": "PrivacyArcoRequest",
+      "description": "Auditable RGPD/LOPDGDD ARCO-POL rights exercise request submitted by a member with 30-day statutory response deadline.",
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "memberEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "rightType": {
+          "type": "string",
+          "enum": ["acceso", "rectificacion", "supresion", "oposicion", "portabilidad", "limitacion"]
+        },
+        "details": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pendiente", "en-proceso", "completada"]
+        },
+        "createdAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "deadlineDateIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "resolutionNote": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "resolvedByName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "resolvedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "requestId",
+        "memberId",
+        "memberCode",
+        "memberName",
+        "rightType",
+        "details",
+        "status",
+        "createdAtIso",
+        "deadlineDateIso",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1745,6 +1839,10 @@
     "/gymLockers/{lockerId}": {
       "schema": { "$ref": "#/entities/GymLocker" },
       "description": "Numbered gym locker rentals (1-50) tracking availability, current tenant, monthly renewal, and release/re-sale."
+    },
+    "/privacyRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PrivacyArcoRequest" },
+      "description": "Immutable RGPD/LOPDGDD ARCO-POL rights requests submitted by members and resolved by Direccion within 30 days."
     }
   }
 }

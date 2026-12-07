@@ -12,12 +12,17 @@ import {
   X,
 } from 'lucide-react';
 import { BULL_AVATAR_URL, CHALLENGE_PEDESTAL_IMG, TELJU_LOGO_URL } from '../data/seedData';
-import type { MemberEmailLink, MemberProfile } from '../types/gym';
+import type { MemberEmailLink, MemberPrivacyConsents, MemberProfile } from '../types/gym';
 import {
   buildAndroidChromeIntentUrl,
   detectMobileBrowserAuthContext,
 } from '../utils/mobileBrowserAuth';
+import {
+  createPrivacyConsentsRecord,
+  isRealUploadedMemberPhoto,
+} from '../utils/privacyCompliance';
 import { BrandLogo } from './BrandLogo';
+import { PrivacyPolicyModal } from './PrivacyPolicyModal';
 import { PWAInstallButton } from './PWAInstallPrompt';
 
 import type { User } from 'firebase/auth';
@@ -40,6 +45,7 @@ interface RegistrationViewProps {
     goal: string;
     avatarUrl: string;
     receptionEmailLink?: MemberEmailLink | null;
+    privacyConsents: MemberPrivacyConsents;
   }) => void | Promise<void>;
   onQuickDemoEnter: () => void;
 }
@@ -76,6 +82,15 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [heroVideoVoice, setHeroVideoVoice] = useState<'Enceladus' | 'Erinome'>('Enceladus');
   const [copiedAppLink, setCopiedAppLink] = useState(false);
+
+  // RGPD / LOPDGDD / LO 1/1982 Granular Consents — ALL UNCHECKED BY DEFAULT (AEPD requirement)
+  const [privacyPolicyAccepted, setPrivacyPolicyAccepted] = useState(false);
+  const [ageConfirmed14Plus, setAgeConfirmed14Plus] = useState(false);
+  const [internalPhotoConsent, setInternalPhotoConsent] = useState(false);
+  const [socialMediaImageConsent, setSocialMediaImageConsent] = useState(false);
+  const [marketingConsent, setMarketingConsent] = useState(false);
+  const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
+  const [privacyModalTab, setPrivacyModalTab] = useState<'resumen' | 'completa' | 'imagen' | 'derechos'>('resumen');
 
   const mobileBrowserCtx = useMemo(() => detectMobileBrowserAuthContext(), []);
   const androidChromeIntentUrl = useMemo(
@@ -245,6 +260,35 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
       setFormError('Introduce un correo electrónico válido para guardar tus progresos.');
       return;
     }
+    if (!privacyPolicyAccepted) {
+      setFormError(
+        'Para cumplir con el RGPD/LOPDGDD debes leer y aceptar la Política de Privacidad antes de crear tu ficha.'
+      );
+      return;
+    }
+    if (!ageConfirmed14Plus) {
+      setFormError(
+        'Debes confirmar que tienes al menos 14 años o cuentas con autorización de tu padre/madre/tutor legal (Art. 7 LOPDGDD).'
+      );
+      return;
+    }
+    const usingRealPhoto = isRealUploadedMemberPhoto(avatarUrl);
+    if (usingRealPhoto && !internalPhotoConsent) {
+      setFormError(
+        'Has añadido una fotografía real: marca la casilla de autorización de foto interna o pulsa «Usar Toro Avatar» si prefieres no subir foto.'
+      );
+      return;
+    }
+
+    const privacyConsents = createPrivacyConsentsRecord({
+      privacyPolicyAccepted: true,
+      ageConfirmed14Plus: true,
+      internalPhotoConsent: usingRealPhoto ? internalPhotoConsent : internalPhotoConsent,
+      socialMediaImageConsent,
+      marketingConsent,
+      source: 'app-socio',
+    });
+
     setFormError(null);
     stopCamera();
     onCompleteRegistration({
@@ -261,8 +305,9 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
           : receptionEmailLink?.memberCode || memberNumberInput
         ).trim() || undefined,
       goal: receptionEmailLink?.goal || goal,
-      avatarUrl,
+      avatarUrl: usingRealPhoto && internalPhotoConsent ? avatarUrl : BULL_AVATAR_URL,
       receptionEmailLink,
+      privacyConsents,
     });
   };
 
@@ -848,24 +893,163 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
               )}
             </div>
 
+            {/* RGPD / LOPDGDD / LO 1/1982 Granular Consent Block (All unchecked by default) */}
+            <div className="rounded-xl bg-[#06080D] border border-[#00A8FF]/35 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-[#33C1FF] shrink-0" />
+                  <span>Protección de Datos e Imagen (RGPD / LOPDGDD)</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrivacyModalTab('resumen');
+                    setPrivacyModalOpen(true);
+                  }}
+                  className="text-[11px] font-bold text-[#33C1FF] hover:underline cursor-pointer"
+                >
+                  Leer Política de Privacidad
+                </button>
+              </div>
+
+              <div className="space-y-2.5 text-xs text-slate-300">
+                {/* Mandatory 1: Privacy Policy */}
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={privacyPolicyAccepted}
+                    onChange={(e) => setPrivacyPolicyAccepted(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded accent-[#00A8FF] shrink-0 cursor-pointer"
+                  />
+                  <span className="leading-snug">
+                    <strong className="text-white">[Obligatorio]</strong> He leído y acepto la{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPrivacyModalTab('resumen');
+                        setPrivacyModalOpen(true);
+                      }}
+                      className="text-[#33C1FF] font-semibold underline cursor-pointer"
+                    >
+                      Política de Privacidad
+                    </button>{' '}
+                    para gestionar mi alta, acceso QR (no biométrico), clases y rutinas.
+                  </span>
+                </label>
+
+                {/* Mandatory 2: Age >= 14 */}
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ageConfirmed14Plus}
+                    onChange={(e) => setAgeConfirmed14Plus(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded accent-[#00A8FF] shrink-0 cursor-pointer"
+                  />
+                  <span className="leading-snug">
+                    <strong className="text-white">[Obligatorio]</strong> Confirmo que soy mayor de{' '}
+                    <strong className="text-white">14 años</strong> (o cuento con autorización firmada
+                    de padre/madre/tutor legal en recepción, Art. 7 LOPDGDD).
+                  </span>
+                </label>
+
+                <div className="pt-2 border-t border-white/10 space-y-2">
+                  <p className="text-[11px] font-semibold text-slate-400">
+                    Consentimientos voluntarios y revocables en cualquier momento (opcionales):
+                  </p>
+
+                  {/* Optional 3: Real photo internal identification */}
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={internalPhotoConsent}
+                      onChange={(e) => setInternalPhotoConsent(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded accent-amber-400 shrink-0 cursor-pointer"
+                    />
+                    <span className="leading-snug text-slate-300">
+                      <strong className="text-amber-300">[Opcional]</strong> Autorizo guardar mi{' '}
+                      <strong className="text-white">foto real de perfil</strong> para identificación
+                      interna en recepción/torno (si no la marcas, puedes usar el Avatar Toro sin problema).
+                    </span>
+                  </label>
+
+                  {/* Optional 4: Social Media / Reels Image Consent (LO 1/1982) */}
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={socialMediaImageConsent}
+                      onChange={(e) => setSocialMediaImageConsent(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded accent-amber-400 shrink-0 cursor-pointer"
+                    />
+                    <span className="leading-snug text-slate-300">
+                      <strong className="text-amber-300">[Opcional · LO 1/1982]</strong> Autorizo que
+                      mi imagen pueda aparecer en{' '}
+                      <strong className="text-white">fotos o vídeos de Redes Sociales / Web</strong>{' '}
+                      del club.{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPrivacyModalTab('imagen');
+                          setPrivacyModalOpen(true);
+                        }}
+                        className="text-[#33C1FF] underline cursor-pointer"
+                      >
+                        Más info
+                      </button>
+                      .
+                    </span>
+                  </label>
+
+                  {/* Optional 5: Commercial promotions */}
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={marketingConsent}
+                      onChange={(e) => setMarketingConsent(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded accent-amber-400 shrink-0 cursor-pointer"
+                    />
+                    <span className="leading-snug text-slate-300">
+                      <strong className="text-amber-300">[Opcional]</strong> Autorizo recibir avisos de
+                      promociones y eventos especiales del club.
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
             <button
               type="submit"
               className="w-full min-h-[48px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <UserCheck className="w-4 h-4" />
               {isLockedByReception
-                ? 'Confirmar mi foto y entrar a mi perfil'
-                : 'Registrarme y entrar a mi perfil'}
+                ? 'Confirmar privacidad, foto y entrar'
+                : 'Aceptar, registrarme y entrar'}
               <ArrowRight className="w-4 h-4" />
             </button>
 
-            <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1.5">
+            <p className="text-[11px] text-slate-500 flex flex-wrap items-center justify-center gap-1.5 text-center">
               <ShieldCheck className="w-3.5 h-3.5 text-[#00A8FF]" />
-              Tus progresos, rutinas y marcas se guardan automáticamente en tu perfil.
+              <span>Tus datos están aislados por usuario (RGPD/LOPDGDD).</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPrivacyModalTab('derechos');
+                  setPrivacyModalOpen(true);
+                }}
+                className="text-[#33C1FF] hover:underline cursor-pointer"
+              >
+                Derechos ARCO-POL
+              </button>
             </p>
           </form>
         </div>
       </div>
+
+      <PrivacyPolicyModal
+        isOpen={privacyModalOpen}
+        onClose={() => setPrivacyModalOpen(false)}
+        initialTab={privacyModalTab}
+      />
     </div>
   );
 };

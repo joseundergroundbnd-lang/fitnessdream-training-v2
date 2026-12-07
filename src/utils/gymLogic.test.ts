@@ -13,7 +13,9 @@ import {
   evaluateTurnstileAccess,
   formatSecondsClock,
   getAtRiskMembers,
+  getDaysUntilExpiration,
   getMancuernaChallengeTier,
+  getMembershipExpirationAlert,
   resolveEffectiveFeeStatus,
   sortChallengeLeaderboard,
   sortStrengthLeaderboard,
@@ -417,6 +419,37 @@ test('matchMemberForQrPayload resolves live members by UID, memberCode, and igno
   );
   assert.equal(unknown, null);
 });
+
+test('getMembershipExpirationAlert warns 3 days before expiry across all memberships and turns QR red on due date', () => {
+  assert.equal(getDaysUntilExpiration('2027-03-07', '2027-03-03'), 4);
+  assert.equal(getDaysUntilExpiration('2027-03-07', '2027-03-04'), 3);
+  assert.equal(getDaysUntilExpiration('2027-03-07', '2027-03-07'), 0);
+
+  // 4 days before expiry -> still ok (no warning yet)
+  const fourDaysLeft = getMembershipExpirationAlert('al-dia', '2027-03-07', '2027-03-03');
+  assert.equal(fourDaysLeft.kind, 'ok');
+  assert.equal(fourDaysLeft.daysLeft, 4);
+
+  // 3 days before expiry -> amber warning triggered
+  const threeDaysLeft = getMembershipExpirationAlert('al-dia', '2027-03-07', '2027-03-04');
+  assert.equal(threeDaysLeft.kind, 'expiring-soon');
+  assert.equal(threeDaysLeft.daysLeft, 3);
+  assert.match(threeDaysLeft.title, /en 3 días/i);
+
+  // 1 day before expiry -> warns "mañana" while QR is still green
+  const oneDayLeft = getMembershipExpirationAlert('al-dia', '2027-03-07', '2027-03-06');
+  assert.equal(oneDayLeft.kind, 'expiring-soon');
+  assert.equal(oneDayLeft.daysLeft, 1);
+  assert.match(oneDayLeft.title, /mañana/i);
+  assert.equal(resolveEffectiveFeeStatus('al-dia', '2027-03-07', '2027-03-06'), 'al-dia');
+
+  // Exact due date -> automatically turns QR red ('pendiente' / 'expired')
+  const onDueDate = getMembershipExpirationAlert('al-dia', '2027-03-07', '2027-03-07');
+  assert.equal(onDueDate.kind, 'expired');
+  assert.equal(onDueDate.daysLeft, 0);
+  assert.equal(resolveEffectiveFeeStatus('al-dia', '2027-03-07', '2027-03-07'), 'pendiente');
+});
+
 
 
 

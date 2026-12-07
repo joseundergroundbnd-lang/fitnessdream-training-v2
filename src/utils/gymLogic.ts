@@ -76,6 +76,88 @@ export function resolveEffectiveFeeStatus(
   return 'al-dia';
 }
 
+export interface MembershipExpirationAlert {
+  kind: 'ok' | 'expiring-soon' | 'expired';
+  daysLeft: number | null;
+  paidUntilDateIso?: string;
+  formattedDate: string;
+  title: string;
+  message: string;
+}
+
+/**
+ * Returns the exact number of calendar days between `todayIso` and `paidUntilDateIso`.
+ * Positive = days remaining until QR locks; 0 = expires/locks today; negative = days overdue.
+ */
+export function getDaysUntilExpiration(
+  paidUntilDateIso?: string | null,
+  todayIso: string = getTodayLocalDateIso()
+): number | null {
+  if (!isValidIsoDate(paidUntilDateIso) || !isValidIsoDate(todayIso)) return null;
+  const [ey, em, ed] = paidUntilDateIso.trim().split('-').map(Number);
+  const [ty, tm, td] = todayIso.trim().split('-').map(Number);
+  const endUtc = Date.UTC(ey, em - 1, ed);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  return Math.round((endUtc - todayUtc) / 86400000);
+}
+
+/**
+ * Evaluates whether any membership (mensual, trimestral, semestral, anual, Jiu-Jitsu, Boxeo, Premium)
+ * is already expired (QR red) or within `warnDays` (default 3 days) of expiring.
+ */
+export function getMembershipExpirationAlert(
+  feeStatus: FeeStatus,
+  paidUntilDateIso?: string | null,
+  todayIso: string = getTodayLocalDateIso(),
+  warnDays = 3
+): MembershipExpirationAlert {
+  const effectiveStatus = resolveEffectiveFeeStatus(feeStatus, paidUntilDateIso, todayIso);
+  const daysLeft = getDaysUntilExpiration(paidUntilDateIso, todayIso);
+  const formattedDate = formatDateEsFromIso(paidUntilDateIso);
+  const cleanIso = isValidIsoDate(paidUntilDateIso) ? paidUntilDateIso.trim() : undefined;
+
+  if (effectiveStatus === 'pendiente') {
+    const expiredByDate = isMembershipExpiredByDate(paidUntilDateIso, todayIso);
+    return {
+      kind: 'expired',
+      daysLeft,
+      paidUntilDateIso: cleanIso,
+      formattedDate,
+      title:
+        expiredByDate && formattedDate
+          ? `Membresía caducada (${formattedDate}) · QR en rojo`
+          : 'Cuota pendiente · QR en rojo',
+      message:
+        expiredByDate && formattedDate
+          ? `Tu periodo pagado finalizó el ${formattedDate} y el QR se ha puesto automáticamente en rojo. Renueva en Recepción para volver a ponerlo en verde.`
+          : 'Tu cuota está pendiente de renovación. Pasa por Recepción para activar tu QR en verde.',
+    };
+  }
+
+  if (daysLeft !== null && daysLeft >= 1 && daysLeft <= warnDays) {
+    const dayWord = daysLeft === 1 ? 'mañana' : `en ${daysLeft} días`;
+    return {
+      kind: 'expiring-soon',
+      daysLeft,
+      paidUntilDateIso: cleanIso,
+      formattedDate,
+      title: `Aviso: tu membresía caduca ${dayWord}`,
+      message: `Tu periodo pagado vence el ${formattedDate}. Pasa por Recepción antes de ese día para renovar y mantener tu QR en verde sin cortes.`,
+    };
+  }
+
+  return {
+    kind: 'ok',
+    daysLeft,
+    paidUntilDateIso: cleanIso,
+    formattedDate,
+    title: formattedDate ? `QR Verde hasta el ${formattedDate}` : 'QR Verde · Cuota al día',
+    message: formattedDate
+      ? `Tu acceso está activo hasta el ${formattedDate}.`
+      : 'Tu membresía está al corriente de pago.',
+  };
+}
+
 /**
  * Computes the default next payment due date ("fin de mes pagado / próximo pago")
  * based on the tariff charged in TPV. If the member already has a valid future paidUntilDateIso

@@ -1,6 +1,15 @@
 import React, { useState } from 'react';
-import { ArrowRight, CalendarCheck, Coffee, Dumbbell, Eye, Layers, Plus } from 'lucide-react';
-import { TELJU_LOGO_URL } from '../data/seedData';
+import {
+  AlertTriangle,
+  ArrowRight,
+  CalendarCheck,
+  Coffee,
+  Dumbbell,
+  Eye,
+  Layers,
+  Plus,
+} from 'lucide-react';
+import { PEKE_GYM_LOGO_URL, TELJU_LOGO_URL } from '../data/seedData';
 import { GYM_ZONES, TELJU_MACHINES } from '../data/teljuCatalog';
 import type { GymZoneId, MainTab, TeljuMachine } from '../types/gym';
 
@@ -44,7 +53,7 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
               Mapa del Gimnasio y Maquinaria
             </h1>
             <p className="text-sm text-slate-400 mt-1">
-              Toca cualquier zona para ver las máquinas Telju exactas, mancuernas, Sala Multifunción o la Cafetería Fit Café.
+              Toca cualquier zona para ver las máquinas Telju exactas, mancuernas, Sala Multifunción, Cafetería Fit Café o el Peke Gym infantil 3×3 m.
             </p>
           </div>
         </div>
@@ -178,50 +187,82 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
                               fillOpacity={isActive ? 0.35 : 0.18}
                             />
                           )}
-                          <text
-                            x={r.labelX}
-                            y={r.labelY - 4}
-                            textAnchor="middle"
-                            fill={isActive ? '#FFFFFF' : '#CBD5E1'}
-                            fontSize="16"
-                            fontWeight="700"
-                            fontFamily="Barlow Condensed, sans-serif"
-                            letterSpacing="0.03em"
-                          >
-                            {zone.shortName}
-                          </text>
-                          <text
-                            x={r.labelX}
-                            y={r.labelY + 14}
-                            textAnchor="middle"
-                            fill={isActive ? '#BAE6FD' : '#64748B'}
-                            fontSize="11"
-                            fontFamily="Plus Jakarta Sans, sans-serif"
-                          >
-                            {zone.id === 'multifuncion'
-                              ? 'Jiu-Jitsu · Boxeo · Jump'
-                              : zone.id === 'cafeteria'
-                                ? 'Protein Bar -15%'
-                                : zone.id === 'fuerza-telju'
-                                  ? 'Telju Shock & 4SHP'
-                                  : zone.id === 'cardio'
-                                    ? 'Línea 4HP / 4CA'
-                                    : zone.id === 'peso-libre'
-                                      ? 'Bancos & Multipower'
-                                      : zone.id === 'funcional'
-                                        ? 'TRX · Plyo · Ropes'
-                                        : zone.id === 'recepcion'
-                                          ? 'Torno QR / NFC'
-                                          : 'Duchas & Taquillas'}
-                          </text>
+                          {/* Peke Gym 3x3m baby bull corner badge beside Cafetería */}
+                          {zone.id === 'peke-gym' ? (
+                            <>
+                              <clipPath id="peke-gym-logo-clip">
+                                <rect x={r.x + 11} y={r.y + 5} width="40" height="40" rx="8" />
+                              </clipPath>
+                              <image
+                                href={PEKE_GYM_LOGO_URL}
+                                x={r.x + 11}
+                                y={r.y + 5}
+                                width="40"
+                                height="40"
+                                preserveAspectRatio="xMidYMid slice"
+                                clipPath="url(#peke-gym-logo-clip)"
+                              />
+                              <text
+                                x={r.labelX}
+                                y={r.y + 57}
+                                textAnchor="middle"
+                                fill={isActive ? '#FFFFFF' : '#7DD3FC'}
+                                fontSize="11"
+                                fontWeight="700"
+                                fontFamily="Barlow Condensed, sans-serif"
+                                letterSpacing="0.03em"
+                              >
+                                PEKE 3×3m
+                              </text>
+                            </>
+                          ) : (
+                            <>
+                              <text
+                                x={r.labelX}
+                                y={r.labelY - 4}
+                                textAnchor="middle"
+                                fill={isActive ? '#FFFFFF' : '#CBD5E1'}
+                                fontSize={zone.id === 'cafeteria' ? '14' : '16'}
+                                fontWeight="700"
+                                fontFamily="Barlow Condensed, sans-serif"
+                                letterSpacing="0.03em"
+                              >
+                                {zone.shortName}
+                              </text>
+                              <text
+                                x={r.labelX}
+                                y={r.labelY + 14}
+                                textAnchor="middle"
+                                fill={isActive ? '#BAE6FD' : '#64748B'}
+                                fontSize={zone.id === 'cafeteria' ? '10' : '11'}
+                                fontFamily="Plus Jakarta Sans, sans-serif"
+                              >
+                                {zone.id === 'multifuncion'
+                                  ? 'Jiu-Jitsu · Boxeo · Jump'
+                                  : zone.id === 'cafeteria'
+                                    ? 'Fit Café'
+                                    : zone.id === 'fuerza-telju'
+                                      ? 'Telju Shock & 4SHP'
+                                      : zone.id === 'cardio'
+                                        ? 'Línea 4HP / 4CA'
+                                        : zone.id === 'peso-libre'
+                                          ? 'Bancos & Multipower'
+                                          : zone.id === 'funcional'
+                                            ? 'TRX · Plyo · Ropes'
+                                            : zone.id === 'recepcion'
+                                              ? 'Torno QR / NFC'
+                                              : 'Duchas & Taquillas'}
+                              </text>
+                            </>
+                          )}
                         </g>
                       );
                     })}
                   </svg>
                 </div>
 
-                {/* Accessible symmetrical 4x2 zone selector grid below map */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-white/8">
+                {/* Accessible symmetrical 3x3 zone selector grid below map (9 zones) */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-3 border-t border-white/8">
                   {GYM_ZONES.map((zone) => {
                     const isActive = zone.id === selectedZoneId;
                     return (
@@ -283,6 +324,46 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
             ))}
           </ul>
 
+          {/* Peke Gym Baby Bull Logo & Mandatory Parental Supervision Notice */}
+          {selectedZone.id === 'peke-gym' && (
+            <div className="space-y-3 border-t border-white/8 pt-4">
+              <div className="rounded-xl bg-[#06080D] border border-[#00A8FF]/40 p-4 flex items-center gap-4">
+                <img
+                  src={PEKE_GYM_LOGO_URL}
+                  alt="Logo Toro Cachorro Peke Gym con mini mancuerna de juguete Telju"
+                  referrerPolicy="no-referrer"
+                  className="w-20 h-20 rounded-xl object-cover border border-[#00A8FF]/50 shrink-0"
+                />
+                <div className="min-w-0 space-y-1">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#33C1FF]">
+                    Peke Gym · 3×3 m junto a Fit Café
+                  </p>
+                  <p className="text-sm font-bold text-white">
+                    Mini Gym de juguete marca Telju
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    Zona acotada con mini mancuernas y equipamiento de juguete Telju para que los pequeños se entretengan mientras entrenas.
+                  </p>
+                </div>
+              </div>
+
+              <div
+                role="alert"
+                className="rounded-xl bg-amber-950/45 border-2 border-amber-400/60 p-4 flex items-start gap-3"
+              >
+                <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+                <div className="space-y-1 text-xs leading-relaxed">
+                  <p className="font-bold text-amber-200">
+                    Aviso obligatorio · Sin personal ni monitor del centro
+                  </p>
+                  <p className="text-amber-100/90">
+                    El centro no dispone de ninguna persona ni monitor al cuidado de esta zona. Los pequeños deben permanecer siempre bajo la exclusiva vigilancia y responsabilidad de sus padres o tutores durante todo el entrenamiento.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Contextual zone actions */}
           {selectedZone.id === 'multifuncion' && (
             <button
@@ -303,7 +384,7 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
               className="w-full min-h-[46px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <Coffee className="w-4 h-4" />
-              Ver carta Cafetería con -15% Socio Fundador
+              Ver carta Cafetería Fit Café
               <ArrowRight className="w-4 h-4" />
             </button>
           )}

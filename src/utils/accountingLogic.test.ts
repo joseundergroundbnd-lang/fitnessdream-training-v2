@@ -20,6 +20,7 @@ import {
   computeMemberPaymentSummary,
   computePaidUntilDateIsoForBillingPeriod,
   consumeGymAccessToroToken,
+  evaluateMemberClassDisciplineAccess,
   extractBillingPeriodKeyFromTransaction,
   extractPaidUntilDateIsoFromTransaction,
   filterInvoicesForMember,
@@ -1044,5 +1045,125 @@ test('new GYM Semestral/Anual, Jiu-Jitsu, Boxeo, PREMIUM tariffs, discounts (Jub
   assert.equal(cuerposConCortesia.discountAmountEur, 9);
   assert.equal(cuerposConCortesia.finalTotalEur, 36);
 });
+
+test('multi-month memberships (Trimestral 3m, Semestral 6m, Anual 12m) anchor exact next payment dates', () => {
+  assert.equal(
+    computePaidUntilDateIsoForBillingPeriod('2026-12', 'trimestral', 5, '2026-12-07', 'GYM Trimestral'),
+    '2027-03-07'
+  );
+  assert.equal(
+    computePaidUntilDateIsoForBillingPeriod('2026-12', 'semestral', 5, '2026-12-07', 'GYM Semestral'),
+    '2027-06-07'
+  );
+  assert.equal(
+    computePaidUntilDateIsoForBillingPeriod('2026-12', 'anual', 5, '2026-12-07', 'GYM Anual'),
+    '2027-12-07'
+  );
+  // Concept hint fallback when legacy category is mensualidad but concept says Semestral
+  assert.equal(
+    computePaidUntilDateIsoForBillingPeriod('2026-12', 'mensualidad', 5, '2026-12-07', 'Cuota Semestral 6 meses'),
+    '2027-06-07'
+  );
+});
+
+test('evaluateMemberClassDisciplineAccess gates Jiu-Jitsu and Boxeo to contracted monthly activity or PREMIUM', () => {
+  const gymOnlyMember = {
+    tier: 'Trimestral' as const,
+    feeStatus: 'al-dia' as const,
+    paidUntilDateIso: '2027-03-07',
+    billingDay: 5,
+  };
+  assert.equal(
+    evaluateMemberClassDisciplineAccess({
+      profile: gymOnlyMember,
+      discipline: 'Jiu-Jitsu',
+      paymentHistory: [],
+      todayIso: '2026-12-07',
+    }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateMemberClassDisciplineAccess({
+      profile: gymOnlyMember,
+      discipline: 'Boxeo',
+      paymentHistory: [],
+      todayIso: '2026-12-07',
+    }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateMemberClassDisciplineAccess({
+      profile: gymOnlyMember,
+      discipline: 'Jumping Fitness',
+      paymentHistory: [],
+      todayIso: '2026-12-07',
+    }).allowed,
+    true
+  );
+
+  // Member with paid Jiu-Jitsu monthly plan -> allowed for Jiu-Jitsu, blocked for Boxeo
+  const bjjMember = {
+    tier: 'Jiu-Jitsu' as const,
+    feeStatus: 'al-dia' as const,
+    paidUntilDateIso: '2027-01-07',
+    billingDay: 5,
+  };
+  assert.equal(
+    evaluateMemberClassDisciplineAccess({
+      profile: bjjMember,
+      discipline: 'Jiu-Jitsu',
+      paymentHistory: [],
+      todayIso: '2026-12-07',
+    }).allowed,
+    true
+  );
+  assert.equal(
+    evaluateMemberClassDisciplineAccess({
+      profile: bjjMember,
+      discipline: 'Boxeo',
+      paymentHistory: [],
+      todayIso: '2026-12-07',
+    }).allowed,
+    false
+  );
+
+  // Member with paid PREMIUM -> allowed for both Jiu-Jitsu and Boxeo
+  const premiumMember = {
+    tier: 'Premium' as const,
+    feeStatus: 'al-dia' as const,
+    paidUntilDateIso: '2027-01-07',
+    billingDay: 5,
+  };
+  assert.equal(
+    evaluateMemberClassDisciplineAccess({
+      profile: premiumMember,
+      discipline: 'Jiu-Jitsu',
+      paymentHistory: [],
+      todayIso: '2026-12-07',
+    }).allowed,
+    true
+  );
+  assert.equal(
+    evaluateMemberClassDisciplineAccess({
+      profile: premiumMember,
+      discipline: 'Boxeo',
+      paymentHistory: [],
+      todayIso: '2026-12-07',
+    }).allowed,
+    true
+  );
+
+  // Expired PREMIUM member -> blocked once due date arrives
+  assert.equal(
+    evaluateMemberClassDisciplineAccess({
+      profile: premiumMember,
+      discipline: 'Jiu-Jitsu',
+      paymentHistory: [],
+      todayIso: '2027-01-07',
+    }).allowed,
+    false
+  );
+});
+
 
 

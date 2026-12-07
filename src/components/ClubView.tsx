@@ -9,7 +9,6 @@ import {
   ChevronRight,
   Clock,
   Coffee,
-  Crown,
   Disc3,
   Dumbbell,
   ExternalLink,
@@ -62,7 +61,6 @@ import {
   calculateFounderPrice,
   formatSecondsClock,
   getMancuernaChallengeTier,
-  resolveEffectiveFeeStatus,
   sortChallengeLeaderboard,
   sortStrengthLeaderboard,
 } from '../utils/gymLogic';
@@ -71,7 +69,6 @@ import {
   isNewDumbbellChallengeLeader,
   isNewStrengthLiftLeader,
 } from '../utils/memberExperience';
-import { BrandLogo } from './BrandLogo';
 import { CommunitySocialPanel } from './CommunitySocialPanel';
 
 interface ClubViewProps {
@@ -89,7 +86,7 @@ interface ClubViewProps {
   monthlyChallenges: MonthlyClubChallenge[];
   onToggleJoinMonthlyChallenge: (challengeId: string) => void;
   guestPasses: GuestPass[];
-  onCreateGuestPass: (guestName: string) => void;
+  onCreateGuestPass: (guestName: string) => Promise<{ sentToReception: boolean } | void> | void;
   friends: ClubFriendProfile[];
   peerChallenges: PeerWorkoutChallenge[];
   gymBroMessages: GymBroMessage[];
@@ -166,7 +163,7 @@ const CARTA_PAGES = [
   {
     pageNumber: 3,
     title: 'Página 2 · Café, Matcha, Batidos & Dulces',
-    subtitle: 'Barra líquida pre/post entreno con descuento Socio Fundador',
+    subtitle: 'Barra líquida pre/post entreno con descuento de socio',
     type: 'drinks' as const,
   },
 ];
@@ -264,9 +261,10 @@ export const ClubView: React.FC<ClubViewProps> = ({
   const [liftReps, setLiftReps] = useState<number>(1);
   const [liftSavedMsg, setLiftSavedMsg] = useState<string | null>(null);
 
-  // Guest pass
+  // Courtesy guest pass (Pase Cortesía)
   const [guestName, setGuestName] = useState('');
   const [guestError, setGuestError] = useState<string | null>(null);
+  const [guestSuccess, setGuestSuccess] = useState<string | null>(null);
 
   // Fit Café Digital Page-Flip State
   const [cartaPageIdx, setCartaPageIdx] = useState<number>(0);
@@ -426,19 +424,26 @@ export const ClubView: React.FC<ClubViewProps> = ({
     window.setTimeout(() => setLiftSavedMsg(null), 4000);
   };
 
-  const handleCreateGuest = (e: React.FormEvent) => {
+  const handleCreateGuest = async (e: React.FormEvent) => {
     e.preventDefault();
+    setGuestSuccess(null);
     if (remainingGuestPasses <= 0) {
-      setGuestError('Ya has utilizado tus 2 pases de invitado gratuitos de este mes.');
+      setGuestError('Ya has utilizado tus 2 pases de cortesía gratuitos de este mes.');
       return;
     }
-    if (!guestName.trim()) {
-      setGuestError('Introduce el nombre completo de tu invitado.');
+    const cleanFullName = guestName.trim().replace(/\s+/g, ' ');
+    const nameWords = cleanFullName.split(' ').filter((w) => w.length >= 2);
+    if (!cleanFullName || nameWords.length < 2) {
+      setGuestError('Introduce el nombre completo (nombre y apellidos) de tu invitado para control de aforo.');
       return;
     }
     setGuestError(null);
-    onCreateGuestPass(guestName.trim());
+    await onCreateGuestPass(cleanFullName);
     setGuestName('');
+    setGuestSuccess(
+      `Pase de cortesía generado para ${cleanFullName} y enviado automáticamente al chat de Dirección para su registro y control de aforo.`
+    );
+    window.setTimeout(() => setGuestSuccess(null), 6000);
   };
 
   const handleOrderCafe = (itemName: string, standardPrice: number) => {
@@ -525,8 +530,8 @@ export const ClubView: React.FC<ClubViewProps> = ({
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            <Crown className="w-3.5 h-3.5 shrink-0" />
-            <span>Pase Fundador</span>
+            <Gift className="w-3.5 h-3.5 shrink-0" />
+            <span>Pase Cortesía</span>
           </button>
           <button
             type="button"
@@ -1094,119 +1099,102 @@ export const ClubView: React.FC<ClubViewProps> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* SUBTAB 3: PASE FUNDADOR & 2 INVITACIONES (KEPT INTACT)                */}
+      {/* SUBTAB 3: PASE CORTESÍA · 2 INVITACIONES AL MES -> CHAT DIRECCIÓN     */}
       {/* ===================================================================== */}
       {subtab === 'fundador' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-6 rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-6 space-y-5">
-            <div className="flex items-start justify-between gap-4">
-              <div className="space-y-3">
-                <BrandLogo variant="lockup" className="h-14 w-auto" />
-                <div className="flex items-center gap-3">
-                  <MemberAvatarBadge name={myAlias} avatarUrl={profile.avatarUrl} highlight />
-                  <div>
-                    <p className="text-xs font-medium text-[#33C1FF]">
-                      Membresía {profile.tier} ·{' '}
-                      {resolveEffectiveFeeStatus(profile.feeStatus, profile.paidUntilDateIso) ===
-                      'al-dia'
-                        ? 'Al corriente'
-                        : 'Cuota pendiente'}
-                    </p>
-                    <h2 className="text-2xl font-bold text-white">
-                      {profile.tier} {profile.founderNumber}
-                    </h2>
-                  </div>
-                </div>
-              </div>
-              <Crown className="w-7 h-7 text-[#00A8FF] shrink-0" />
+        <div className="max-w-3xl mx-auto rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-6 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-white/8">
+            <div className="space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#33C1FF]">
+                Invitaciones Mensuales · Control de Aforo
+              </p>
+              <h2 className="text-2xl font-bold text-white">Pase Cortesía</h2>
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Dispones de <strong className="text-white">2 invitaciones gratuitas al mes</strong>{' '}
+                para traer a quien quieras a entrenar contigo. Te quedan{' '}
+                <strong className="text-[#33C1FF] font-mono">{remainingGuestPasses} de 2</strong>{' '}
+                este mes.
+              </p>
             </div>
-
-            <div className="grid grid-cols-2 gap-4 py-4 border-y border-white/10">
-              <div>
-                <p className="text-xs text-slate-400">Tu cuota</p>
-                <p className="text-2xl font-bold font-mono text-white mt-1">
-                  {profile.monthlyFee.toFixed(2)} €<span className="text-xs text-slate-400">/mes</span>
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-slate-400">Día de cobro</p>
-                <p className="text-2xl font-bold font-mono text-[#33C1FF] mt-1">
-                  Día {profile.billingDay}
-                </p>
-              </div>
+            <div className="rounded-xl bg-[#06080D] border border-[#00A8FF]/30 px-4 py-2.5 text-center shrink-0">
+              <p className="text-[10px] uppercase tracking-wider text-slate-400">Disponibles</p>
+              <p className="text-2xl font-mono font-black text-[#33C1FF]">
+                {remainingGuestPasses}/2
+              </p>
             </div>
-
-            <ul className="space-y-2.5 text-sm text-slate-200">
-              <li className="flex items-center gap-2.5">
-                <Check className="w-4 h-4 text-[#00A8FF] shrink-0" />
-                <span>-{profile.founderDiscountCafePct}% en Fit Café &amp; Protein Bar</span>
-              </li>
-              <li className="flex items-center gap-2.5">
-                <Check className="w-4 h-4 text-[#00A8FF] shrink-0" />
-                <span>-{profile.founderDiscountMerchPct}% en ropa FitnessDreams y suplementación</span>
-              </li>
-              <li className="flex items-center gap-2.5">
-                <Check className="w-4 h-4 text-[#00A8FF] shrink-0" />
-                <span>2 pases de invitado gratis cada mes</span>
-              </li>
-            </ul>
           </div>
 
-          <div className="lg:col-span-6 rounded-2xl bg-[#0D121B] border border-white/10 p-6 space-y-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-2xl font-bold text-white">Invitaciones Mensuales</h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Te quedan{' '}
-                  <strong className="text-[#33C1FF] font-mono">{remainingGuestPasses} de 2</strong>{' '}
-                  invitaciones este mes.
-                </p>
-              </div>
-              <Gift className="w-5 h-5 text-[#00A8FF]" />
+          <div className="rounded-xl bg-[#06080D] border border-white/10 p-3.5 flex items-start gap-2.5 text-xs text-slate-300 leading-relaxed">
+            <Send className="w-4 h-4 text-[#33C1FF] shrink-0 mt-0.5" />
+            <p>
+              Introduce el <strong className="text-white">nombre completo</strong> (nombre y
+              apellidos) de tu invitado. Al generar el pase, se enviará automáticamente un mensaje
+              al <strong className="text-white">chat de Dirección</strong> para emitir su pase de
+              cortesía y registrar el control de aforo.
+            </p>
+          </div>
+
+          <form onSubmit={(e) => void handleCreateGuest(e)} className="space-y-3">
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                placeholder="Nombre completo del invitado (ej. María López García)"
+                aria-label="Nombre completo del invitado"
+                value={guestName}
+                onChange={(e) => setGuestName(e.target.value)}
+                className="flex-1 min-h-[46px] rounded-xl bg-[#06080D] border border-white/15 px-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
+              />
+              <button
+                type="submit"
+                disabled={remainingGuestPasses <= 0}
+                className="min-h-[46px] px-5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-40 text-[#04070D] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <UserPlus className="w-4 h-4" />
+                Solicitar Pase Cortesía
+              </button>
             </div>
-
-            <form onSubmit={handleCreateGuest} className="space-y-3">
-              <div className="flex flex-col sm:flex-row gap-2.5">
-                <input
-                  type="text"
-                  placeholder="Nombre de tu invitado (ej. María López)"
-                  aria-label="Nombre de tu invitado"
-                  value={guestName}
-                  onChange={(e) => setGuestName(e.target.value)}
-                  className="flex-1 min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-[#00A8FF]"
-                />
-                <button
-                  type="submit"
-                  disabled={remainingGuestPasses <= 0}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-40 text-[#04070D] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  Generar pase
-                </button>
+            {guestError && (
+              <p role="alert" className="text-xs text-rose-400 font-medium">
+                {guestError}
+              </p>
+            )}
+            {guestSuccess && (
+              <div
+                role="status"
+                className="rounded-xl bg-emerald-950/50 border border-emerald-500/45 px-3.5 py-2.5 text-xs font-semibold text-emerald-100 flex items-start gap-2"
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <span>{guestSuccess}</span>
               </div>
-              {guestError && (
-                <p role="alert" className="text-xs text-rose-400">
-                  {guestError}
-                </p>
-              )}
-            </form>
+            )}
+          </form>
 
-            <div className="divide-y divide-white/8 border-t border-white/8 pt-2">
-              {guestPasses.map((pass) => (
-                <div key={pass.id} className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-medium text-white">{pass.guestName}</p>
-                    <p className="text-xs text-slate-400">
-                      Creado {pass.createdAt} · {pass.status}
-                    </p>
+          <div className="space-y-2 border-t border-white/8 pt-4">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+              Pases de cortesía emitidos este mes ({guestPasses.length})
+            </h3>
+            {guestPasses.length === 0 ? (
+              <p className="text-xs text-slate-400 py-2">
+                Todavía no has solicitado ningún pase de cortesía este mes.
+              </p>
+            ) : (
+              <div className="divide-y divide-white/8">
+                {guestPasses.map((pass) => (
+                  <div key={pass.id} className="py-3 flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-white">{pass.guestName}</p>
+                      <p className="text-xs text-slate-400">
+                        Enviado a Dirección · {pass.createdAt} · {pass.status}
+                      </p>
+                    </div>
+                    <span className="text-xs font-mono font-bold text-[#33C1FF] flex items-center gap-1.5 shrink-0">
+                      <Ticket className="w-3.5 h-3.5" />
+                      {pass.code}
+                    </span>
                   </div>
-                  <span className="text-xs font-mono text-[#33C1FF] flex items-center gap-1.5">
-                    <Ticket className="w-3.5 h-3.5" />
-                    {pass.code}
-                  </span>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

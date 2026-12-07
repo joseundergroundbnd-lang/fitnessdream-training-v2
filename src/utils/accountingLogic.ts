@@ -3,9 +3,11 @@ import type {
   AccountingTransaction,
   ActivityPack,
   CashDenominationCounts,
+  ClassDiscipline,
   DailyCashClosure,
   FeeStatus,
   MemberInvoice,
+  MemberProfile,
   MembershipTier,
   PaymentMethod,
 } from '../types/gym';
@@ -1828,17 +1830,35 @@ export function isAccessGrantingTransaction(
   );
 }
 
+export function inferMembershipDurationMonths(
+  category?: AccountingSaleCategory | string | null,
+  concept?: string | null,
+  tier?: string | null
+): number {
+  const combined = `${category ?? ''} ${concept ?? ''} ${tier ?? ''}`.toLowerCase();
+  if (category === 'anual' || combined.includes('anual') || combined.includes('12 meses')) {
+    return 12;
+  }
+  if (category === 'semestral' || combined.includes('semestral') || combined.includes('6 meses')) {
+    return 6;
+  }
+  if (category === 'trimestral' || combined.includes('trimestral') || combined.includes('3 meses')) {
+    return 3;
+  }
+  return 1;
+}
+
 /**
  * Computes the exact paid-until ISO date (YYYY-MM-DD, the next due day when QR locks)
  * for a billing month key (YYYY-MM) + tariff category + member billing day.
- * E.g. paying period "2027-02" (Febrero 2027) with billingDay 5 covers all of February
- * and sets next due date to "2027-03-05".
+ * Guarantees exact 3-month (Trimestral), 6-month (Semestral), and 12-month (Anual) coverage.
  */
 export function computePaidUntilDateIsoForBillingPeriod(
   periodKey: string,
   category: AccountingSaleCategory | string,
   billingDay = 5,
-  paymentDateIso?: string
+  paymentDateIso?: string,
+  conceptHint?: string
 ): string {
   const safePaymentIso = isValidIsoDate(paymentDateIso)
     ? paymentDateIso.trim()
@@ -1854,17 +1874,25 @@ export function computePaidUntilDateIsoForBillingPeriod(
     return getTodayLocalDateIso(dt);
   }
 
-  const monthsCovered =
-    category === 'anual'
-      ? 12
-      : category === 'semestral'
-        ? 6
-        : category === 'trimestral'
-          ? 3
-          : 1;
+  const monthsCovered = inferMembershipDurationMonths(category, conceptHint);
+  const durationCat =
+    monthsCovered === 12
+      ? 'anual'
+      : monthsCovered === 6
+        ? 'semestral'
+        : monthsCovered === 3
+          ? 'trimestral'
+          : 'mensualidad';
   const validPeriodKey = /^\d{4}-\d{2}$/.test(periodKey)
     ? periodKey
     : safePaymentIso.slice(0, 7);
+
+  // For multi-month plans (3m / 6m / 12m) paid in the current month, anchor directly to exact
+  // +3 / +6 / +12 calendar months from the payment date so next payment always matches the full term.
+  if (monthsCovered > 1 && validPeriodKey === safePaymentIso.slice(0, 7)) {
+    return computeDefaultPaidUntilDateIso(durationCat, { fromDateIso: safePaymentIso });
+  }
+
   const nextDueMonthKey = addMonthsToMonthKey(validPeriodKey, monthsCovered);
   const [dueY, dueM] = nextDueMonthKey.split('-').map(Number);
   const safeDay = Math.max(1, Math.min(28, Math.round(billingDay || 5)));
@@ -1874,16 +1902,9 @@ export function computePaidUntilDateIsoForBillingPeriod(
 
   // Never shorten a member's paid window if they paid the current month after their nominal billingDay
   if (validPeriodKey === safePaymentIso.slice(0, 7)) {
-    const rollingDueIso = computeDefaultPaidUntilDateIso(
-      category === 'anual'
-        ? 'anual'
-        : category === 'semestral'
-          ? 'semestral'
-          : category === 'trimestral'
-            ? 'trimestral'
-            : 'mensualidad',
-      { fromDateIso: safePaymentIso }
-    );
+    const rollingDueIso = computeDefaultPaidUntilDateIso(durationCat, {
+      fromDateIso: safePaymentIso,
+    });
     return rollingDueIso > periodDueIso ? rollingDueIso : periodDueIso;
   }
 
@@ -1910,8 +1931,8 @@ function parseExplicitPaidUntilIsoFromNotes(notes?: string | null): string | nul
 
 /**
  * Derives the latest valid paid-until ISO date (YYYY-MM-DD) granted by a single paid transaction.
- * Takes the later of explicit note date vs billing-period date so advance payments (e.g. Febrero)
- * are always honored in full even if an older TPV note had a shorter default date.
+ * Takes the later of explicit note date vs billing-period date so advance payments and 3/6/12-month
+ * memberships are always honored in full.
  */
 export function extractPaidUntilDateIsoFromTransaction(
   tx: Pick<AccountingTransaction, 'status' | 'category' | 'source' | 'concept' | 'notes' | 'dateIso'>,
@@ -1926,7 +1947,8 @@ export function extractPaidUntilDateIsoFromTransaction(
     periodKey,
     tx.category,
     billingDay,
-    tx.dateIso
+    tx.dateIso,
+    tx.concept
   );
 
   if (explicitNoteIso && explicitNoteIso > periodDueIso) {
@@ -2056,5 +2078,119 @@ export function reconcileMemberPaymentQrState(
     syncedFromPayments: fallbackEffective !== member.feeStatus,
   };
 }
+
+export interface ClassDisciplineAccessResult {
+  allowed: boolean;
+  badgeText: string;
+  reason: string;
+}
+
+/**
+ * Enforces monthly discipline entitlement for class booking:
+ * - Jiu-Jitsu classes require paid monthly Jiu-Jitsu (45 €/mes) OR paid PREMIUM (75 €/mes).
+ * - Boxeo classes require paid monthly Boxeo (45 €/mes) OR paid PREMIUM (75 €/mes).
+ * - Jumping Fitness requires an active paid membership ('al-dia').
+ */
+export function evaluateMemberClassDisciplineAccess(params: {
+  profile: Pick<MemberProfile, 'tier' | 'feeStatus' | 'paidUntilDateIso' | 'billingDay'>;
+  discipline: ClassDiscipline;
+  paymentHistory?: AccountingTransaction[];
+  todayIso?: string;
+}): ClassDisciplineAccessResult {
+  const { profile, discipline, paymentHistory = [] } = params;
+  const todayIso = isValidIsoDate(params.todayIso)
+    ? params.todayIso.trim()
+    : getTodayLocalDateIso();
+  const billingDay = profile.billingDay ?? 5;
+  const effectiveStatus = resolveEffectiveFeeStatus(
+    profile.feeStatus,
+    profile.paidUntilDateIso,
+    todayIso
+  );
+  const isPaid = effectiveStatus === 'al-dia';
+
+  const hasActivePaidCategoryTx = (targetCat: 'jiu-jitsu' | 'boxeo' | 'premium'): boolean => {
+    return paymentHistory.some((tx) => {
+      if (tx.status !== 'cobrada') return false;
+      const conceptLower = (tx.concept || '').toLowerCase();
+      const matchesCat =
+        tx.category === targetCat ||
+        (targetCat === 'jiu-jitsu' && (conceptLower.includes('jiu-jitsu') || conceptLower.includes('jiujitsu'))) ||
+        (targetCat === 'boxeo' && conceptLower.includes('boxeo')) ||
+        (targetCat === 'premium' && conceptLower.includes('premium'));
+      if (!matchesCat) return false;
+      const untilIso = extractPaidUntilDateIsoFromTransaction(tx, billingDay);
+      return Boolean(untilIso && !isMembershipExpiredByDate(untilIso, todayIso));
+    });
+  };
+
+  const hasActivePremium =
+    (isPaid && profile.tier === 'Premium') || hasActivePaidCategoryTx('premium');
+
+  if (discipline === 'Jiu-Jitsu') {
+    const hasActiveJiuJitsu =
+      (isPaid && profile.tier === 'Jiu-Jitsu') || hasActivePaidCategoryTx('jiu-jitsu');
+    if (hasActivePremium) {
+      return {
+        allowed: true,
+        badgeText: 'Incluido en PREMIUM',
+        reason: '',
+      };
+    }
+    if (hasActiveJiuJitsu) {
+      return {
+        allowed: true,
+        badgeText: 'Cuota Jiu-Jitsu activa',
+        reason: '',
+      };
+    }
+    return {
+      allowed: false,
+      badgeText: 'Plan no contratado',
+      reason:
+        'Para reservar clases de Jiu-Jitsu necesitas tener pagado el mes de Jiu-Jitsu (45 €/mes) o la membresía PREMIUM (75 €/mes). Contrátalo en Recepción.',
+    };
+  }
+
+  if (discipline === 'Boxeo') {
+    const hasActiveBoxeo =
+      (isPaid && profile.tier === 'Boxeo') || hasActivePaidCategoryTx('boxeo');
+    if (hasActivePremium) {
+      return {
+        allowed: true,
+        badgeText: 'Incluido en PREMIUM',
+        reason: '',
+      };
+    }
+    if (hasActiveBoxeo) {
+      return {
+        allowed: true,
+        badgeText: 'Cuota Boxeo activa',
+        reason: '',
+      };
+    }
+    return {
+      allowed: false,
+      badgeText: 'Plan no contratado',
+      reason:
+        'Para reservar clases de Boxeo necesitas tener pagado el mes de Boxeo (45 €/mes) o la membresía PREMIUM (75 €/mes). Contrátalo en Recepción.',
+    };
+  }
+
+  if (isPaid) {
+    return {
+      allowed: true,
+      badgeText: 'Incluido en tu cuota',
+      reason: '',
+    };
+  }
+  return {
+    allowed: false,
+    badgeText: 'Cuota pendiente',
+    reason:
+      'Tu cuota no está activa o ha caducado. Pasa por Recepción para renovar y volver a reservar clases.',
+  };
+}
+
 
 
