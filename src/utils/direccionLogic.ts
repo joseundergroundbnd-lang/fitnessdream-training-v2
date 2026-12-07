@@ -279,8 +279,10 @@ export function getOnDutyCoachDisplayLabel(onDutyCoachId: OnDutyCoachId): string
       return 'Coach Javi Busta en sala';
     case 'coach-joel':
       return 'Coach Joel en sala';
+    case 'coach-miguel':
+      return 'Coach Miguel en sala';
     case 'ambos':
-      return 'Javi Busta y Joel en sala';
+      return 'Javi, Joel y Miguel en sala';
     case 'ninguno':
       return 'Sin coach presencial ahora (solicitud asíncrona)';
   }

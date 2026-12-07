@@ -339,7 +339,11 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
     });
 
     const assignedCoachName =
-      clubOperationsConfig.onDutyCoachId === 'coach-joel' ? 'Joel' : 'Javi Busta';
+      clubOperationsConfig.onDutyCoachId === 'coach-joel'
+        ? 'Joel'
+        : clubOperationsConfig.onDutyCoachId === 'coach-miguel'
+          ? 'Miguel'
+          : 'Javi Busta';
 
     setCreating(true);
     setFormNotice(null);
@@ -582,7 +586,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {COACH_TEAM.map((coach) => {
             const coachKey = coach.id as OnDutyCoachId;
             const isSelected = clubOperationsConfig.onDutyCoachId === coachKey;
@@ -624,9 +628,9 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
                 : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/25'
             }`}
           >
-            <p className="text-sm font-bold text-white">Ambos en sala</p>
+            <p className="text-sm font-bold text-white">Todos en sala</p>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Javi Busta y Joel disponibles a la vez
+              Javi, Joel y Miguel disponibles a la vez
             </p>
           </button>
 

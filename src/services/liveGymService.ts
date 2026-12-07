@@ -2612,6 +2612,7 @@ function mapClubOperationsConfigDoc(d: DocumentData): ClubOperationsConfig {
   const onDutyCoachId: OnDutyCoachId =
     rawCoach === 'coach-javi' ||
     rawCoach === 'coach-joel' ||
+    rawCoach === 'coach-miguel' ||
     rawCoach === 'ambos' ||
     rawCoach === 'ninguno'
       ? rawCoach

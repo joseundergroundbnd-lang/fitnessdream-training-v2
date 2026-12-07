@@ -10,6 +10,7 @@ test('resolveTutorialAppKey maps standalone app IDs to their dedicated tutorial 
   assert.equal(resolveTutorialAppKey('socio'), 'socio');
   assert.equal(resolveTutorialAppKey('coach-javi'), 'coach');
   assert.equal(resolveTutorialAppKey('coach-joel'), 'coach');
+  assert.equal(resolveTutorialAppKey('coach-miguel'), 'coach');
   assert.equal(resolveTutorialAppKey('direccion'), 'direccion');
 });
 
@@ -38,6 +39,7 @@ test('getAppTutorialAsset returns matching gold theme for direccion and cyan for
   assert.equal(getAppTutorialAsset('socio').accentColor, 'cyan');
   assert.equal(getAppTutorialAsset('coach-javi').accentColor, 'cyan');
   assert.equal(getAppTutorialAsset('coach-joel').accentColor, 'cyan');
+  assert.equal(getAppTutorialAsset('coach-miguel').accentColor, 'cyan');
 });
 
 test('lector-qr tutorial asset configures Tera HW0001 HD Enceladus video, poster, and 7 timestamped chapters', () => {

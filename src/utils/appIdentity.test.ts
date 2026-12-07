@@ -14,9 +14,11 @@ test('resolves all 4 standalone connected apps strictly from URL query params', 
   assert.equal(resolveStandaloneAppId('?autostart=1'), 'socio');
   assert.equal(resolveStandaloneAppId('?mode=coach-javi'), 'coach-javi');
   assert.equal(resolveStandaloneAppId('?mode=coach-joel'), 'coach-joel');
+  assert.equal(resolveStandaloneAppId('?mode=coach-miguel'), 'coach-miguel');
   assert.equal(resolveStandaloneAppId('?mode=direccion'), 'direccion');
   assert.equal(resolveStandaloneAppId('?mode=lector'), 'lector');
   assert.equal(resolveStandaloneAppId('?mode=coach&coach=joel'), 'coach-joel');
+  assert.equal(resolveStandaloneAppId('?mode=coach&coach=miguel'), 'coach-miguel');
   assert.equal(resolveStandaloneAppId('?mode=coach'), 'coach-javi');
 });
 
@@ -54,6 +56,17 @@ test('Coach Javi and Coach Joel apps are locked to each coach with their own pho
     buildStandaloneInstallUrl('coach-joel', 'http://localhost:3000'),
     'https://fitnessdream-training.vercel.app/?mode=coach-joel'
   );
+
+  const miguel = resolveStandaloneAppConfigFromSearch('?mode=coach-miguel');
+  assert.equal(miguel.lockedCoachId, 'coach-miguel');
+  assert.equal(miguel.manifestHref, '/manifest-coach-miguel.webmanifest');
+  assert.equal(miguel.appleTouchIconHref, '/icon-coach-miguel-180.png');
+  assert.equal(miguel.icon192Href, '/icon-coach-miguel-192.png');
+  assert.equal(miguel.allowReceptionKit, false);
+  assert.equal(
+    buildStandaloneInstallUrl('coach-miguel', 'http://localhost:3000'),
+    'https://fitnessdream-training.vercel.app/?mode=coach-miguel'
+  );
 });
 
 test('Dirección app uses the golden dumbbell pedestal icon, dedicated manifest, and enables reception kit', () => {
@@ -74,6 +87,7 @@ test('all dedicated web manifests and PNG icons exist on disk and declare distin
   const manifestFiles = [
     { file: 'manifest-coach-javi.webmanifest', expectedStart: '/?mode=coach-javi' },
     { file: 'manifest-coach-joel.webmanifest', expectedStart: '/?mode=coach-joel' },
+    { file: 'manifest-coach-miguel.webmanifest', expectedStart: '/?mode=coach-miguel' },
     { file: 'manifest-direccion.webmanifest', expectedStart: '/?mode=direccion' },
   ];
 
@@ -97,6 +111,7 @@ test('all dedicated web manifests and PNG icons exist on disk and declare distin
     'icon-pedestal-180.png',
     'icon-coach-javi-180.png',
     'icon-coach-joel-180.png',
+    'icon-coach-miguel-180.png',
     'icon-direccion-180.png',
   ]) {
     assert.ok(

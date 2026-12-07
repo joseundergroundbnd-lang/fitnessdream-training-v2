@@ -348,7 +348,7 @@ export type MembershipTier =
   | 'Socio Fundador'
   | 'Socio Club';
 
-export type OnDutyCoachId = 'coach-javi' | 'coach-joel' | 'ambos' | 'ninguno';
+export type OnDutyCoachId = 'coach-javi' | 'coach-joel' | 'coach-miguel' | 'ambos' | 'ninguno';
 
 export interface ClubOperationsConfig {
   configId: string;

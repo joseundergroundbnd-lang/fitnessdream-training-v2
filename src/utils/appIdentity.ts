@@ -5,6 +5,7 @@ export type StandaloneAppId =
   | 'socio'
   | 'coach-javi'
   | 'coach-joel'
+  | 'coach-miguel'
   | 'coach-jiujitsu'
   | 'coach-boxeo'
   | 'direccion'
@@ -13,7 +14,13 @@ export type StandaloneAppId =
 export interface StandaloneAppConfig {
   appId: StandaloneAppId;
   workspaceMode: AppWorkspaceMode;
-  lockedCoachId: 'coach-javi' | 'coach-joel' | 'coach-jiujitsu' | 'coach-boxeo' | null;
+  lockedCoachId:
+    | 'coach-javi'
+    | 'coach-joel'
+    | 'coach-miguel'
+    | 'coach-jiujitsu'
+    | 'coach-boxeo'
+    | null;
   displayName: string;
   shortName: string;
   documentTitle: string;
@@ -83,6 +90,24 @@ const APP_CONFIGS: Record<StandaloneAppId, StandaloneAppConfig> = {
     installIconLabel: 'tu foto de Coach Joel',
     accentColor: 'amber',
     queryString: '?mode=coach-joel',
+    isStaffApp: true,
+    allowReceptionKit: false,
+  },
+  'coach-miguel': {
+    appId: 'coach-miguel',
+    workspaceMode: 'coach',
+    lockedCoachId: 'coach-miguel',
+    displayName: 'Coach Miguel · FitnessDreams',
+    shortName: 'Coach Miguel',
+    documentTitle: 'Coach Miguel · FitnessDreams',
+    manifestHref: '/manifest-coach-miguel.webmanifest',
+    appleTouchIconHref: '/icon-coach-miguel-180.png',
+    icon192Href: '/icon-coach-miguel-192.png',
+    icon512Href: '/icon-coach-miguel-512.png',
+    installSubtitle: 'App Exclusiva Coach Miguel',
+    installIconLabel: 'tu foto de Coach Miguel',
+    accentColor: 'amber',
+    queryString: '?mode=coach-miguel',
     isStaffApp: true,
     allowReceptionKit: false,
   },
@@ -195,8 +220,12 @@ export function resolveStandaloneAppId(search: string, pathname?: string): Stand
   }
   if (mode === 'coach-javi') return 'coach-javi';
   if (mode === 'coach-joel') return 'coach-joel';
+  if (mode === 'coach-miguel' || mode === 'miguel' || cleanPath === '/coach-miguel') {
+    return 'coach-miguel';
+  }
   if (mode === 'coach') {
     if (coach === 'joel' || coach === 'coach-joel') return 'coach-joel';
+    if (coach === 'miguel' || coach === 'coach-miguel') return 'coach-miguel';
     if (coach === 'pepe' || coach === 'jiujitsu' || coach === 'coach-jiujitsu') {
       return 'coach-jiujitsu';
     }

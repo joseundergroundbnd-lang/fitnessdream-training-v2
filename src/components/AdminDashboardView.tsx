@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import {
   COACH_BOXEO_AVATAR,
+  COACH_TEAM,
   INITIAL_HOURLY_OCCUPANCY,
   PEPE_SENSEI_AVATAR,
   RECEPTION_CHAT_PROFILE,
@@ -416,10 +417,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [resendingInvoiceId, setResendingInvoiceId] = useState<string | null>(null);
   const [memberInvoiceNotice, setMemberInvoiceNotice] = useState<string | null>(null);
   const [copiedCoachLink, setCopiedCoachLink] = useState<
-    'coach-jiujitsu' | 'coach-boxeo' | null
+    'coach-javi' | 'coach-joel' | 'coach-miguel' | 'coach-jiujitsu' | 'coach-boxeo' | null
   >(null);
 
-  const handleCopyExternalCoachLink = (appId: 'coach-jiujitsu' | 'coach-boxeo') => {
+  const handleCopyExternalCoachLink = (
+    appId: 'coach-javi' | 'coach-joel' | 'coach-miguel' | 'coach-jiujitsu' | 'coach-boxeo'
+  ) => {
     const url = buildStandaloneInstallUrl(appId);
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(url).catch(() => undefined);
@@ -1480,6 +1483,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               >
                                 <option value="Javi Busta">Javi Busta</option>
                                 <option value="Joel">Joel</option>
+                                <option value="Miguel">Miguel</option>
                               </select>
                             </label>
                           </div>
@@ -1772,6 +1776,64 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* TAB 3: CONTROL HORARIO LEGAL OBLIGATORIO — FICHAJE DE EMPLEADOS */}
       {subtab === 'fichajes' && (
         <div className="space-y-5">
+          <section className="rounded-2xl bg-[#0D121B] border border-cyan-500/35 p-4 sm:p-5 space-y-3">
+            <div>
+              <p className="text-xs font-bold text-cyan-300">
+                Apps Independientes de Coaches de Sala · Icono con Foto Uniformada
+              </p>
+              <h3 className="text-base font-bold text-white">
+                Enlaces de instalación para Javi Busta, Joel y Miguel
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Pásale a cada entrenador su enlace directo para instalar su app en el móvil. Recuerda autorizar su correo Gmail en Recepción → Correos autorizados (rol Coach / Entrenador).
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {COACH_TEAM.map((coach) => {
+                const coachAppId = coach.id as 'coach-javi' | 'coach-joel' | 'coach-miguel';
+                const installUrl = buildStandaloneInstallUrl(coachAppId);
+                return (
+                  <div
+                    key={coach.id}
+                    className="rounded-xl bg-[#07090F] border border-white/10 p-3.5 flex flex-col justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={coach.avatarUrl}
+                        alt={`Coach ${coach.name} con uniforme FitnessDreams`}
+                        referrerPolicy="no-referrer"
+                        className="w-12 h-12 rounded-xl object-cover object-top border border-cyan-400/60 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-white truncate">Coach {coach.name}</p>
+                        <p className="text-[11px] font-mono text-slate-400 truncate">
+                          {installUrl}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyExternalCoachLink(coachAppId)}
+                      className="w-full min-h-[38px] px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedCoachLink === coachAppId ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          Enlace copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copiar enlace de instalación
+                        </>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
           <section className="rounded-2xl bg-[#0D121B] border border-red-500/35 p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>

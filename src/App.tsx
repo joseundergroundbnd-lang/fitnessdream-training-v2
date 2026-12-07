@@ -387,7 +387,15 @@ function getInitialWorkspaceMode(): AppWorkspaceMode {
   if (mode === 'coach-boxeo' || mode === 'boxeo') {
     return 'coach-boxeo';
   }
-  if (mode === 'coach' || mode === 'coach-javi' || mode === 'coach-joel') return 'coach';
+  if (
+    mode === 'coach' ||
+    mode === 'coach-javi' ||
+    mode === 'coach-joel' ||
+    mode === 'coach-miguel' ||
+    mode === 'miguel'
+  ) {
+    return 'coach';
+  }
   return 'socio';
 }
 
@@ -396,9 +404,11 @@ function getInitialCoachIdFromUrl(): string | null {
   const mode = new URLSearchParams(window.location.search).get('mode');
   if (mode === 'coach-javi') return 'coach-javi';
   if (mode === 'coach-joel') return 'coach-joel';
+  if (mode === 'coach-miguel' || mode === 'miguel') return 'coach-miguel';
   const coachParam = new URLSearchParams(window.location.search).get('coach');
   if (coachParam === 'javi' || coachParam === 'coach-javi') return 'coach-javi';
   if (coachParam === 'joel' || coachParam === 'coach-joel') return 'coach-joel';
+  if (coachParam === 'miguel' || coachParam === 'coach-miguel') return 'coach-miguel';
   return null;
 }
 
@@ -418,8 +428,11 @@ function loadInitialState(): PersistedState {
     modeParam === 'coach' ||
     modeParam === 'coach-javi' ||
     modeParam === 'coach-joel' ||
+    modeParam === 'coach-miguel' ||
+    modeParam === 'miguel' ||
     modeParam === 'coach-jiujitsu' ||
     modeParam === 'coach-boxeo' ||
+    cleanPath === '/coach-miguel' ||
     cleanPath === '/jiujitsu' ||
     cleanPath === '/coach-jiujitsu' ||
     cleanPath === '/boxeo' ||
@@ -5285,7 +5298,9 @@ export default function App() {
               ? '/?mode=coach-boxeo'
               : msg.coachId === 'coach-joel'
                 ? '/?mode=coach-joel'
-                : '/?mode=coach-javi';
+                : msg.coachId === 'coach-miguel'
+                  ? '/?mode=coach-miguel'
+                  : '/?mode=coach-javi';
       const targetIcon = isCoachSender
         ? '/icon-pedestal-192.png'
         : isReceptionThread
@@ -5296,7 +5311,9 @@ export default function App() {
               ? '/icon-coach-boxeo-192.png'
               : msg.coachId === 'coach-joel'
                 ? '/icon-coach-joel-192.png'
-                : '/icon-coach-javi-192.png';
+                : msg.coachId === 'coach-miguel'
+                  ? '/icon-coach-miguel-192.png'
+                  : '/icon-coach-javi-192.png';
 
       void dispatchBackgroundPush({
         user: authUser,
@@ -5825,7 +5842,9 @@ export default function App() {
   // Strict isolation: ONLY Coach and Dirección standalone apps get staff workspace switching.
   // Regular members opening App Socio (/) NEVER see Coach or Dirección buttons.
   const isStartedFromCoachApp =
-    standaloneAppId === 'coach-javi' || standaloneAppId === 'coach-joel';
+    standaloneAppId === 'coach-javi' ||
+    standaloneAppId === 'coach-joel' ||
+    standaloneAppId === 'coach-miguel';
   const isStartedFromDireccionApp = standaloneAppId === 'direccion';
   const canUseStaffWorkspaceSwitcher = isStartedFromCoachApp || isStartedFromDireccionApp;
   const staffCoachLabel = isStartedFromCoachApp ? appConfig.shortName : 'Coach';
@@ -6394,12 +6413,14 @@ export default function App() {
           </div>
         )}
 
-        {/* DEDICATED COACH APPS (?mode=coach-javi & ?mode=coach-joel) */}
+        {/* DEDICATED COACH APPS (?mode=coach-javi, ?mode=coach-joel & ?mode=coach-miguel) */}
         {workspaceMode === 'coach' ? (
           <CoachRoutineBuilder
             isStandaloneCoachPortal
             lockedCoachId={
-              appConfig.lockedCoachId === 'coach-javi' || appConfig.lockedCoachId === 'coach-joel'
+              appConfig.lockedCoachId === 'coach-javi' ||
+              appConfig.lockedCoachId === 'coach-joel' ||
+              appConfig.lockedCoachId === 'coach-miguel'
                 ? appConfig.lockedCoachId
                 : null
             }

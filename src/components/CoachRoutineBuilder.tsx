@@ -137,7 +137,7 @@ interface CoachRoutineBuilderProps {
   onPreviewRoutinesInMemberView?: () => void;
   onOpenPresentationKit: (tab: PresentationKitTab) => void;
   isStandaloneCoachPortal?: boolean;
-  lockedCoachId?: 'coach-javi' | 'coach-joel' | null;
+  lockedCoachId?: 'coach-javi' | 'coach-joel' | 'coach-miguel' | null;
   clubAnnouncements?: ClubAnnouncement[];
   memberSuggestions?: MemberSuggestion[];
   onPublishAnnouncement?: (input: {
@@ -442,6 +442,11 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
         key: 'coach-joel',
         label: 'Enlace directo Coach Joel',
         url: buildCoachPortalUrl(publicBaseUrl, 'joel'),
+      },
+      {
+        key: 'coach-miguel',
+        label: 'Enlace directo Coach Miguel',
+        url: buildCoachPortalUrl(publicBaseUrl, 'miguel'),
       },
       {
         key: 'reception-pc',

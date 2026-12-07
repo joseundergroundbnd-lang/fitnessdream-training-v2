@@ -717,7 +717,7 @@ service cloud.firestore {
           'updatedAt'
         ])
         && isValidId(data.configId)
-        && data.onDutyCoachId in ['coach-javi', 'coach-joel', 'ambos', 'ninguno']
+        && data.onDutyCoachId in ['coach-javi', 'coach-joel', 'coach-miguel', 'ambos', 'ninguno']
         && data.onDutyCoachLabel is string && data.onDutyCoachLabel.size() >= 1 && data.onDutyCoachLabel.size() <= 80
         && (!('shiftNote' in data) || (data.shiftNote is string && data.shiftNote.size() <= 200))
         && data.nextMemberNumber is number && data.nextMemberNumber >= 1 && data.nextMemberNumber <= 999999

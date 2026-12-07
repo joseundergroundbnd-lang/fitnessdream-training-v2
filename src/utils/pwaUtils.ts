@@ -97,9 +97,13 @@ export function buildReceptionPcUrl(baseUrl: string): string {
  * Builds the dedicated Coach Portal URL (?mode=coach, ?mode=coach-javi, ?mode=coach-joel)
  * so coaches enter straight into the member database & routine builder with their own link.
  */
-export function buildCoachPortalUrl(baseUrl: string, coachSlug?: 'javi' | 'joel'): string {
+export function buildCoachPortalUrl(
+  baseUrl: string,
+  coachSlug?: 'javi' | 'joel' | 'miguel'
+): string {
   const clean = sanitizeCustomPosterUrl(baseUrl);
   if (coachSlug === 'javi') return `${clean}/?mode=coach-javi`;
   if (coachSlug === 'joel') return `${clean}/?mode=coach-joel`;
+  if (coachSlug === 'miguel') return `${clean}/?mode=coach-miguel`;
   return `${clean}/?mode=coach`;
 }

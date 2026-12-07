@@ -34,6 +34,9 @@ export const COACH_JAVI_AVATAR =
 export const COACH_JOEL_AVATAR =
   '/src/assets/images/joel_coach_uniform_1795613383080.jpg';
 
+export const COACH_MIGUEL_AVATAR =
+  '/src/assets/images/miguel_coach_uniform_1796673654884.jpg';
+
 export const PEPE_SENSEI_AVATAR =
   '/src/assets/images/pepe_sensei_kimono_1796645103866.jpg';
 
@@ -146,6 +149,14 @@ export const COACH_TEAM: CoachProfile[] = [
     avatarUrl: COACH_JOEL_AVATAR,
     accessLevel: 'Acceso total · Dirección y Rutinas',
   },
+  {
+    id: 'coach-miguel',
+    name: 'Miguel',
+    role: 'Coach FitnessDreams · Sala y Rutinas',
+    specialty: 'Fuerza · Hipertrofia Telju · Técnica y Rendimiento',
+    avatarUrl: COACH_MIGUEL_AVATAR,
+    accessLevel: 'Acceso total · Dirección y Rutinas',
+  },
 ];
 
 export const DISCIPLINE_COACH_PROFILES: Record<'coach-jiujitsu' | 'coach-boxeo', CoachProfile> = {
@@ -190,6 +201,13 @@ export const INITIAL_STAFF_EMPLOYEES: StaffEmployee[] = [
     role: 'Coach Sala & Atención Socio',
     avatarUrl: COACH_JOEL_AVATAR,
     defaultShiftLabel: '14:00 - 22:00',
+  },
+  {
+    id: 'emp-miguel',
+    name: 'Miguel',
+    role: 'Coach Sala & Atención Socio',
+    avatarUrl: COACH_MIGUEL_AVATAR,
+    defaultShiftLabel: '10:00 - 18:00',
   },
   {
     id: 'emp-recepcion',

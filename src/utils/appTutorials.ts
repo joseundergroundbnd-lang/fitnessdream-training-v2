@@ -334,6 +334,7 @@ export function resolveTutorialAppKey(
   if (
     appId === 'coach-javi' ||
     appId === 'coach-joel' ||
+    appId === 'coach-miguel' ||
     appId === 'coach-jiujitsu' ||
     appId === 'coach-boxeo' ||
     appId === 'coach'
