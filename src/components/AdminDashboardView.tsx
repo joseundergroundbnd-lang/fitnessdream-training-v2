@@ -15,6 +15,7 @@ import {
   Flame,
   Hash,
   HeartPulse,
+  Image as ImageIcon,
   Mail,
   MessageSquare,
   Pencil,
@@ -128,6 +129,7 @@ import {
   MemberPhotoLightbox,
 } from './MemberPhotoTools';
 import { RealQrCode } from './RealQrCode';
+import { GymSignageAndPromoPanel } from './GymSignageAndPromoPanel';
 import { ReceptionLivePanel, type WalkInMemberCreateInput } from './ReceptionLivePanel';
 import { StaffTimeClockPanel } from './StaffTimeClockPanel';
 
@@ -138,7 +140,8 @@ export type DireccionSubtab =
   | 'fichajes'
   | 'tablon'
   | 'estadisticas'
-  | 'retos';
+  | 'retos'
+  | 'vinilos';
 
 interface AdminDashboardViewProps {
   members: ClubMemberRecord[];
@@ -799,6 +802,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               badge: lowDemandClasses.length > 0 ? lowDemandClasses.length : undefined,
             },
             { id: 'retos', label: `Retos y Premios (${activeChallenges.length})`, icon: Trophy },
+            { id: 'vinilos', label: 'Vinilos, Mapa y Vídeo', icon: ImageIcon },
           ] as Array<{
             id: DireccionSubtab;
             label: string;
@@ -2489,6 +2493,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* TAB 8: VINILOS DE ZONA, MAPA GIGANTE DE PARED Y VÍDEO PROMO DEL TORO */}
+      {subtab === 'vinilos' && <GymSignageAndPromoPanel />}
 
       {/* Full-size Photo Lightbox when clicking any member's avatar */}
       <MemberPhotoLightbox

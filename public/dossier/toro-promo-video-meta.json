@@ -1,0 +1,121 @@
+{
+  "generatedAt": "2026-12-07T16:45:20.598Z",
+  "voice": "Enceladus",
+  "language": "es-ES",
+  "mp4Url": "/dossier/Video-Promo-Instalaciones-Toro-FitnessDreams-Enceladus.mp4",
+  "webmUrl": "/dossier/Video-Promo-Instalaciones-Toro-FitnessDreams-Enceladus.webm",
+  "posterUrl": "/dossier/toro-promo-video-poster.png",
+  "durationSec": 205.43,
+  "mp4SizeBytes": 7944254,
+  "webmSizeBytes": 16191023,
+  "chapters": [
+    {
+      "id": "00_intro",
+      "order": 0,
+      "label": "Bienvenida del Toro",
+      "badge": "FITNESSDREAMS BENIDORM",
+      "startSec": 0,
+      "shotBStartSec": 7.28,
+      "durationSec": 16.55
+    },
+    {
+      "id": "01_recepcion",
+      "order": 1,
+      "label": "01 · Recepción y QR",
+      "badge": "ZONA 01 · ACCESO",
+      "zoneId": "recepcion",
+      "startSec": 16.55,
+      "shotBStartSec": 24.1,
+      "durationSec": 17.15
+    },
+    {
+      "id": "02_cardio",
+      "order": 2,
+      "label": "02 · Zona Cardio",
+      "badge": "ZONA 02 · CARDIO",
+      "zoneId": "cardio",
+      "startSec": 33.7,
+      "shotBStartSec": 43.31,
+      "durationSec": 21.83
+    },
+    {
+      "id": "03_fuerza_telju",
+      "order": 3,
+      "label": "03 · Fuerza Telju y Piernas",
+      "badge": "ZONA 03 · FUERZA",
+      "zoneId": "fuerza-telju",
+      "startSec": 55.53,
+      "shotBStartSec": 65.64,
+      "durationSec": 22.96
+    },
+    {
+      "id": "04_peso_libre",
+      "order": 4,
+      "label": "04 · Peso Libre",
+      "badge": "ZONA 04 · HIERRO",
+      "zoneId": "peso-libre",
+      "startSec": 78.49,
+      "shotBStartSec": 86.81,
+      "durationSec": 18.91
+    },
+    {
+      "id": "05_funcional",
+      "order": 5,
+      "label": "05 · Zona Funcional",
+      "badge": "ZONA 05 · HÍBRIDO",
+      "zoneId": "funcional",
+      "startSec": 97.41,
+      "shotBStartSec": 105.43,
+      "durationSec": 18.24
+    },
+    {
+      "id": "06_multifuncion",
+      "order": 6,
+      "label": "06 · Sala Multifunción",
+      "badge": "ZONA 06 · COMBATE",
+      "zoneId": "multifuncion",
+      "startSec": 115.64,
+      "shotBStartSec": 123.74,
+      "durationSec": 18.39
+    },
+    {
+      "id": "07_cafeteria",
+      "order": 7,
+      "label": "07 · Fit Café",
+      "badge": "ZONA 07 · NUTRICIÓN",
+      "zoneId": "cafeteria",
+      "startSec": 134.04,
+      "shotBStartSec": 142,
+      "durationSec": 18.09
+    },
+    {
+      "id": "08_peke_gym",
+      "order": 8,
+      "label": "08 · Peke Gym 3×3 m",
+      "badge": "ZONA 08 · FAMILIAS",
+      "zoneId": "peke-gym",
+      "startSec": 152.13,
+      "shotBStartSec": 160.15,
+      "durationSec": 18.23
+    },
+    {
+      "id": "09_vestuarios",
+      "order": 9,
+      "label": "09 · Vestuarios Blue Edition",
+      "badge": "ZONA 09 · CONFORT",
+      "zoneId": "vestuarios",
+      "startSec": 170.36,
+      "shotBStartSec": 177.45,
+      "durationSec": 16.11
+    },
+    {
+      "id": "10_cierre",
+      "order": 10,
+      "label": "Cierre · Ven a Conocernos",
+      "badge": "ÚNETE AL CLUB",
+      "startSec": 186.47,
+      "shotBStartSec": 194.78,
+      "durationSec": 18.9
+    }
+  ]
+}

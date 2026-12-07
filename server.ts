@@ -10,6 +10,13 @@ import { buildGestionTutorialVideo } from './src/server/gestionTutorialBuilder';
 import { buildScannerTutorialVideo } from './src/server/scannerTutorialBuilder';
 import { buildSetupTutorialVideo } from './src/server/setupTutorialBuilder';
 import { buildNarratedSpotVideo } from './src/server/spotAudioBuilder';
+import { buildToroPromoVideo } from './src/server/toroPromoVideoBuilder';
+import {
+  TORO_PROMO_VIDEO_META_FILE,
+  TORO_PROMO_VIDEO_MP4_FILE,
+  TORO_PROMO_VIDEO_POSTER_FILE,
+  TORO_PROMO_VIDEO_WEBM_FILE,
+} from './src/utils/zoneSignageCatalog';
 import {
   getPublicPushConfig,
   handleSendPushRequest,
@@ -119,6 +126,45 @@ async function startServer() {
     try {
       const forceRegenerate = Boolean(req.body?.forceRegenerate);
       const result = await buildScannerTutorialVideo(__dirname, forceRegenerate);
+      res.json({ ok: true, ...result });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      res.status(500).json({ ok: false, error: message });
+    }
+  });
+
+  app.get('/api/promo-video/status', (_req, res) => {
+    const dossierDir = path.join(__dirname, 'public', 'dossier');
+    const mp4File = path.join(dossierDir, TORO_PROMO_VIDEO_MP4_FILE);
+    const webmFile = path.join(dossierDir, TORO_PROMO_VIDEO_WEBM_FILE);
+    const posterFile = path.join(dossierDir, TORO_PROMO_VIDEO_POSTER_FILE);
+    const metaFile = path.join(dossierDir, TORO_PROMO_VIDEO_META_FILE);
+    let meta: Record<string, unknown> | null = null;
+    if (fs.existsSync(metaFile)) {
+      try {
+        meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')) as Record<string, unknown>;
+      } catch {
+        meta = null;
+      }
+    }
+    res.json({
+      hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+      mp4Exists: fs.existsSync(mp4File),
+      mp4SizeBytes: fs.existsSync(mp4File) ? fs.statSync(mp4File).size : 0,
+      webmExists: fs.existsSync(webmFile),
+      webmSizeBytes: fs.existsSync(webmFile) ? fs.statSync(webmFile).size : 0,
+      posterExists: fs.existsSync(posterFile),
+      mp4Url: `/dossier/${TORO_PROMO_VIDEO_MP4_FILE}`,
+      webmUrl: `/dossier/${TORO_PROMO_VIDEO_WEBM_FILE}`,
+      posterUrl: `/dossier/${TORO_PROMO_VIDEO_POSTER_FILE}`,
+      meta,
+    });
+  });
+
+  app.post('/api/promo-video/build', async (req, res) => {
+    try {
+      const forceRegenerate = Boolean(req.body?.forceRegenerate);
+      const result = await buildToroPromoVideo(__dirname, forceRegenerate);
       res.json({ ok: true, ...result });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
