@@ -209,7 +209,7 @@ export const ZONE_SIGNAGE_SPECS: ZoneSignageSpec[] = [
     accentHex: '#38BDF8',
     legendSide: 'right',
     toroPersonaLabel: 'Toro Cachorro · Mini Gym Telju',
-    avatarFileName: 'toro_cachorro_peke_gym_1796635228444.jpg',
+    avatarFileName: 'toro_cachorro_peke_gym_v2_1796670942064.jpg',
     keyHighlights: [
       'Espacio infantil acotado de 3×3 metros con visibilidad directa',
       'Mini mancuernas y equipamiento de juguete seguro marca Telju',
@@ -452,7 +452,7 @@ export const TORO_PROMO_VIDEO_CHAPTERS: ToroPromoChapterSpec[] = [
     narrationText:
       '¿Vienes con niños? Mira qué rincón tan especial hemos preparado junto a la cafetería: el Peke Gym de tres por tres metros, con un mini gym de juguete marca Telju para que se entretengan mientras entrenas. Recuerda siempre que es una zona sin monitor y los peques están en todo momento bajo la vigilancia de sus padres.',
     accentHex: '#38BDF8',
-    avatarFileName: 'toro_cachorro_peke_gym_1796635228444.jpg',
+    avatarFileName: 'toro_cachorro_peke_gym_v2_1796670942064.jpg',
     backdropFile: 'public/assets/images/fitnessdreams_sala_3d_render.jpg',
   },
   {

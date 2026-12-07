@@ -217,10 +217,10 @@ export async function renderZoneVinylPngDataUrl(
   ctx.fillText('FITNESSDREAMS BENIDORM', pad + 214, pad + 77);
   ctx.fillStyle = '#7DD3FC';
   ctx.font = '600 20px "Plus Jakarta Sans", Arial, sans-serif';
-  ctx.fillText(`SEÑALÉTICA OFICIAL  ·  HORARIO ${spec.schedule}`, pad + 214, pad + 109);
+  ctx.fillText(`HORARIO ${spec.schedule}`, pad + 214, pad + 109);
 
   // Hero Toro Zone Avatar
-  const avSize = 510;
+  const avSize = 524;
   const avX = Math.round((W - avSize) / 2);
   const avY = 216;
   ctx.save();
@@ -238,38 +238,23 @@ export async function renderZoneVinylPngDataUrl(
     drawCoverImageRounded(ctx, avatarImg, avX, avY, avSize, avSize, 34);
   }
 
-  // Persona ribbon pill over bottom of avatar
-  const pillW = 470;
-  const pillX = Math.round((W - pillW) / 2);
-  const pillY = avY + avSize - 26;
-  drawRoundedRectPath(ctx, pillX, pillY, pillW, 48, 14);
-  ctx.fillStyle = '#060A13';
-  ctx.fill();
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = spec.accentHex;
-  ctx.stroke();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#E0F2FE';
-  ctx.font = '700 21px "Plus Jakarta Sans", Arial, sans-serif';
-  ctx.fillText(spec.toroPersonaLabel.toUpperCase(), W / 2, pillY + 31);
-
   // Giant Zone Title + Subtitle
   ctx.textAlign = 'center';
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '900 62px "Barlow Condensed", Impact, sans-serif';
-  ctx.fillText(spec.vinylTitle, W / 2, 822, W - 160);
+  ctx.fillText(spec.vinylTitle, W / 2, 814, W - 160);
 
   ctx.fillStyle = spec.accentHex;
   ctx.font = '700 25px "Plus Jakarta Sans", Arial, sans-serif';
-  ctx.fillText(spec.vinylSubtitle, W / 2, 864, W - 180);
+  ctx.fillText(spec.vinylSubtitle, W / 2, 856, W - 180);
 
   // Location / Direction indicator strip
-  drawRoundedRectPath(ctx, 180, 886, W - 360, 44, 12);
+  drawRoundedRectPath(ctx, 180, 880, W - 360, 44, 12);
   ctx.fillStyle = 'rgba(0, 168, 255, 0.14)';
   ctx.fill();
   ctx.fillStyle = '#BAE6FD';
   ctx.font = '700 20px "Plus Jakarta Sans", Arial, sans-serif';
-  ctx.fillText(`➜  ${spec.directionHint.toUpperCase()}`, W / 2, 915);
+  ctx.fillText(`➜  ${spec.directionHint.toUpperCase()}`, W / 2, 909);
 
   // Extra combat mini trio when Multifunción
   let contentStartY = 958;
@@ -815,13 +800,12 @@ function buildSingleVinylPageMarkup(spec: ZoneSignageSpec): string {
       <div class="zone-badge">ZONA ${escapeHtml(spec.badgeNumber)}</div>
       <div class="brand-meta">
         <div class="club-name">FITNESSDREAMS BENIDORM</div>
-        <div class="club-sub">SEÑALÉTICA OFICIAL · HORARIO ${escapeHtml(spec.schedule)}</div>
+        <div class="club-sub">HORARIO ${escapeHtml(spec.schedule)}</div>
       </div>
     </header>
 
     <div class="avatar-hero">
       <img src="${avatarUrl}" alt="${escapeHtml(spec.vinylTitle)}" />
-      <div class="persona-pill">${escapeHtml(spec.toroPersonaLabel.toUpperCase())}</div>
     </div>
 
     <div class="title-block">

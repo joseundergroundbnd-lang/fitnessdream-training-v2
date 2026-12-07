@@ -1,13 +1,13 @@
 {
-  "generatedAt": "2026-12-07T16:45:20.598Z",
+  "generatedAt": "2026-12-07T19:24:46.104Z",
   "voice": "Enceladus",
   "language": "es-ES",
   "mp4Url": "/dossier/Video-Promo-Instalaciones-Toro-FitnessDreams-Enceladus.mp4",
   "webmUrl": "/dossier/Video-Promo-Instalaciones-Toro-FitnessDreams-Enceladus.webm",
   "posterUrl": "/dossier/toro-promo-video-poster.png",
-  "durationSec": 205.43,
-  "mp4SizeBytes": 7944254,
-  "webmSizeBytes": 16191023,
+  "durationSec": 203.17,
+  "mp4SizeBytes": 7980591,
+  "webmSizeBytes": 16030131,
   "chapters": [
     {
       "id": "00_intro",
@@ -15,8 +15,8 @@
       "label": "Bienvenida del Toro",
       "badge": "FITNESSDREAMS BENIDORM",
       "startSec": 0,
-      "shotBStartSec": 7.28,
-      "durationSec": 16.55
+      "shotBStartSec": 7.2,
+      "durationSec": 16.37
     },
     {
       "id": "01_recepcion",
@@ -24,9 +24,9 @@
       "label": "01 · Recepción y QR",
       "badge": "ZONA 01 · ACCESO",
       "zoneId": "recepcion",
-      "startSec": 16.55,
-      "shotBStartSec": 24.1,
-      "durationSec": 17.15
+      "startSec": 16.37,
+      "shotBStartSec": 24.33,
+      "durationSec": 18.08
     },
     {
       "id": "02_cardio",
@@ -34,9 +34,9 @@
       "label": "02 · Zona Cardio",
       "badge": "ZONA 02 · CARDIO",
       "zoneId": "cardio",
-      "startSec": 33.7,
-      "shotBStartSec": 43.31,
-      "durationSec": 21.83
+      "startSec": 34.46,
+      "shotBStartSec": 43.3,
+      "durationSec": 20.1
     },
     {
       "id": "03_fuerza_telju",
@@ -44,9 +44,9 @@
       "label": "03 · Fuerza Telju y Piernas",
       "badge": "ZONA 03 · FUERZA",
       "zoneId": "fuerza-telju",
-      "startSec": 55.53,
-      "shotBStartSec": 65.64,
-      "durationSec": 22.96
+      "startSec": 54.55,
+      "shotBStartSec": 63.87,
+      "durationSec": 21.17
     },
     {
       "id": "04_peso_libre",
@@ -54,9 +54,9 @@
       "label": "04 · Peso Libre",
       "badge": "ZONA 04 · HIERRO",
       "zoneId": "peso-libre",
-      "startSec": 78.49,
-      "shotBStartSec": 86.81,
-      "durationSec": 18.91
+      "startSec": 75.73,
+      "shotBStartSec": 84.08,
+      "durationSec": 18.99
     },
     {
       "id": "05_funcional",
@@ -64,9 +64,9 @@
       "label": "05 · Zona Funcional",
       "badge": "ZONA 05 · HÍBRIDO",
       "zoneId": "funcional",
-      "startSec": 97.41,
-      "shotBStartSec": 105.43,
-      "durationSec": 18.24
+      "startSec": 94.72,
+      "shotBStartSec": 101.84,
+      "durationSec": 16.2
     },
     {
       "id": "06_multifuncion",
@@ -74,9 +74,9 @@
       "label": "06 · Sala Multifunción",
       "badge": "ZONA 06 · COMBATE",
       "zoneId": "multifuncion",
-      "startSec": 115.64,
-      "shotBStartSec": 123.74,
-      "durationSec": 18.39
+      "startSec": 110.92,
+      "shotBStartSec": 118.94,
+      "durationSec": 18.22
     },
     {
       "id": "07_cafeteria",
@@ -84,9 +84,9 @@
       "label": "07 · Fit Café",
       "badge": "ZONA 07 · NUTRICIÓN",
       "zoneId": "cafeteria",
-      "startSec": 134.04,
-      "shotBStartSec": 142,
-      "durationSec": 18.09
+      "startSec": 129.14,
+      "shotBStartSec": 137.25,
+      "durationSec": 18.43
     },
     {
       "id": "08_peke_gym",
@@ -94,9 +94,9 @@
       "label": "08 · Peke Gym 3×3 m",
       "badge": "ZONA 08 · FAMILIAS",
       "zoneId": "peke-gym",
-      "startSec": 152.13,
-      "shotBStartSec": 160.15,
-      "durationSec": 18.23
+      "startSec": 147.57,
+      "shotBStartSec": 155.92,
+      "durationSec": 18.99
     },
     {
       "id": "09_vestuarios",
@@ -104,18 +104,18 @@
       "label": "09 · Vestuarios Blue Edition",
       "badge": "ZONA 09 · CONFORT",
       "zoneId": "vestuarios",
-      "startSec": 170.36,
-      "shotBStartSec": 177.45,
-      "durationSec": 16.11
+      "startSec": 166.56,
+      "shotBStartSec": 173.9,
+      "durationSec": 16.68
     },
     {
       "id": "10_cierre",
       "order": 10,
       "label": "Cierre · Ven a Conocernos",
       "badge": "ÚNETE AL CLUB",
-      "startSec": 186.47,
-      "shotBStartSec": 194.78,
-      "durationSec": 18.9
+      "startSec": 183.23,
+      "shotBStartSec": 191.99,
+      "durationSec": 19.9
     }
   ]
 }

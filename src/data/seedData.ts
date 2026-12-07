@@ -68,7 +68,7 @@ export const BULL_AVATAR_URL =
   '/assets/aistudio/Imagen_10-11-26_a_las_17.57_a0e66a25.jpg';
 
 export const PEKE_GYM_LOGO_URL =
-  '/src/assets/images/toro_cachorro_peke_gym_1796635228444.jpg';
+  '/src/assets/images/toro_cachorro_peke_gym_v2_1796670942064.jpg';
 
 export const TORO_ZONA_CARDIO_AVATAR =
   '/src/assets/images/toro_zona_cardio_1796659143083.jpg';

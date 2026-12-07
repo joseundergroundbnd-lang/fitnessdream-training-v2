@@ -89,26 +89,64 @@ export const GymSignageAndPromoPanel: React.FC = () => {
   const [busyMapAction, setBusyMapAction] = useState<'png' | 'print' | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  // Promo video state
+  // Promo video state — always reads static /dossier files so it works identically on Vercel & Express
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [videoStatus, setVideoStatus] = useState<PromoVideoStatusResponse | null>(null);
-  const [videoCacheBust, setVideoCacheBust] = useState<number>(() => Date.now());
+  const [videoMeta, setVideoMeta] = useState<{
+    durationSec?: number;
+    mp4SizeBytes?: number;
+    webmSizeBytes?: number;
+    chapters?: PromoChapterMeta[];
+  } | null>(null);
+  const [canRegenerateOnServer, setCanRegenerateOnServer] = useState<boolean>(false);
+  const [videoCacheBust, setVideoCacheBust] = useState<number>(1);
   const [isBuildingVideo, setIsBuildingVideo] = useState<boolean>(false);
   const [videoError, setVideoError] = useState<string | null>(null);
+  const [videoLoadFailed, setVideoLoadFailed] = useState<boolean>(false);
 
-  const fetchVideoStatus = async () => {
+  const loadPromoVideoInfo = async (cacheKey?: number) => {
+    const suffix = cacheKey ? `?v=${cacheKey}` : '';
     try {
-      const res = await fetch('/api/promo-video/status');
-      if (!res.ok) return;
-      const data = (await res.json()) as PromoVideoStatusResponse;
-      setVideoStatus(data);
+      const metaRes = await fetch(`/dossier/toro-promo-video-meta.json${suffix}`);
+      const metaType = metaRes.headers.get('content-type') || '';
+      if (metaRes.ok && metaType.includes('application/json')) {
+        const parsed = (await metaRes.json()) as {
+          durationSec?: number;
+          mp4SizeBytes?: number;
+          webmSizeBytes?: number;
+          chapters?: PromoChapterMeta[];
+        };
+        setVideoMeta(parsed);
+        setVideoLoadFailed(false);
+      }
     } catch {
-      // Ignore transient network errors
+      // Static metadata optional — video still plays directly
+    }
+
+    // Optionally detect local/AI Studio Express backend for regeneration without failing on static Vercel
+    try {
+      const statusRes = await fetch('/api/promo-video/status');
+      const statusType = statusRes.headers.get('content-type') || '';
+      if (statusRes.ok && statusType.includes('application/json')) {
+        const data = (await statusRes.json()) as PromoVideoStatusResponse;
+        setCanRegenerateOnServer(Boolean(data.hasGeminiKey));
+        if (data.meta) {
+          setVideoMeta({
+            durationSec: data.meta.durationSec,
+            mp4SizeBytes: data.mp4SizeBytes,
+            webmSizeBytes: data.webmSizeBytes,
+            chapters: data.meta.chapters,
+          });
+        }
+      } else {
+        setCanRegenerateOnServer(false);
+      }
+    } catch {
+      setCanRegenerateOnServer(false);
     }
   };
 
   useEffect(() => {
-    void fetchVideoStatus();
+    void loadPromoVideoInfo();
   }, []);
 
   const showTempNotice = (msg: string) => {
@@ -203,12 +241,19 @@ export const GymSignageAndPromoPanel: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ forceRegenerate }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          'La regeneración en directo solo está disponible desde el servidor de desarrollo; el vídeo MP4 ya está listo para reproducir y descargar aquí.'
+        );
+      }
       const data = (await res.json()) as { ok?: boolean; error?: string; durationSec?: number };
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'No se pudo generar el vídeo promocional.');
       }
-      await fetchVideoStatus();
-      setVideoCacheBust(Date.now());
+      const nextBust = Date.now();
+      setVideoCacheBust(nextBust);
+      await loadPromoVideoInfo(nextBust);
       showTempNotice(
         `Vídeo promocional generado con voz Enceladus (${formatSecondsMmSs(data.durationSec ?? 0)}).`
       );
@@ -232,7 +277,7 @@ export const GymSignageAndPromoPanel: React.FC = () => {
 
   const leftSpecs = ZONE_SIGNAGE_SPECS.filter((s) => s.legendSide === 'left');
   const rightSpecs = ZONE_SIGNAGE_SPECS.filter((s) => s.legendSide === 'right');
-  const chaptersMeta = videoStatus?.meta?.chapters ?? [];
+  const chaptersMeta = videoMeta?.chapters ?? [];
 
   return (
     <div className="space-y-6">
@@ -246,7 +291,7 @@ export const GymSignageAndPromoPanel: React.FC = () => {
           />
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-[#33C1FF]">
-              Imprenta, Señalética Mural y Publicidad · FitnessDreams Benidorm
+              Imprenta, Cartelería de Club y Publicidad · FitnessDreams Benidorm
             </p>
             <h2 className="text-2xl sm:text-3xl font-bold text-white mt-0.5">
               Vinilos de Zona, Mapa Gigante y Vídeo del Toro
@@ -379,10 +424,7 @@ export const GymSignageAndPromoPanel: React.FC = () => {
                           className="w-40 h-40 rounded-xl object-cover"
                         />
                       </div>
-                      <span className="-mt-3 px-3 py-1 rounded-lg bg-[#05080F] border border-[#00A8FF]/60 text-[10px] font-bold uppercase tracking-wider text-[#7DD3FC]">
-                        {spec.toroPersonaLabel}
-                      </span>
-                      <h3 className="text-xl font-extrabold text-white mt-2.5 tracking-tight">
+                      <h3 className="text-xl font-extrabold text-white mt-3 tracking-tight">
                         {spec.vinylTitle}
                       </h3>
                       <p className="text-xs font-semibold text-[#33C1FF]">
@@ -792,33 +834,31 @@ export const GymSignageAndPromoPanel: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {videoStatus?.mp4Exists && (
-                  <a
-                    href={`/dossier/${TORO_PROMO_VIDEO_MP4_FILE}?download=1`}
-                    download={TORO_PROMO_VIDEO_MP4_FILE}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Download className="w-4 h-4" />
-                    Descargar MP4 ({formatMb(videoStatus.mp4SizeBytes)})
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleBuildPromoVideo(true)}
-                  disabled={isBuildingVideo}
-                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#131C2E] hover:bg-[#1C2A44] disabled:opacity-60 text-white border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                <a
+                  href={`/dossier/${TORO_PROMO_VIDEO_MP4_FILE}`}
+                  download={TORO_PROMO_VIDEO_MP4_FILE}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  {isBuildingVideo ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-[#00A8FF]" />
-                  ) : (
-                    <RefreshCw className="w-4 h-4 text-[#00A8FF]" />
-                  )}
-                  {isBuildingVideo
-                    ? 'Generando vídeo con Enceladus...'
-                    : videoStatus?.mp4Exists
-                      ? 'Regenerar con Voz Enceladus'
-                      : 'Generar Vídeo con Voz Enceladus'}
-                </button>
+                  <Download className="w-4 h-4" />
+                  Descargar MP4{videoMeta?.mp4SizeBytes ? ` (${formatMb(videoMeta.mp4SizeBytes)})` : ''}
+                </a>
+                {canRegenerateOnServer && (
+                  <button
+                    type="button"
+                    onClick={() => void handleBuildPromoVideo(true)}
+                    disabled={isBuildingVideo}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#131C2E] hover:bg-[#1C2A44] disabled:opacity-60 text-white border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    {isBuildingVideo ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#00A8FF]" />
+                    ) : (
+                      <RefreshCw className="w-4 h-4 text-[#00A8FF]" />
+                    )}
+                    {isBuildingVideo
+                      ? 'Generando vídeo con Enceladus...'
+                      : 'Regenerar con Voz Enceladus'}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -831,64 +871,65 @@ export const GymSignageAndPromoPanel: React.FC = () => {
               </div>
             )}
 
-            {/* 16:9 Video Player */}
+            {/* 16:9 Video Player — loads static MP4/WebM directly (works on Vercel, mobile & desktop) */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               <div className="lg:col-span-8 space-y-3">
                 <div className="rounded-2xl overflow-hidden bg-[#05080F] border-2 border-[#00A8FF]/45 aspect-video relative">
-                  {videoStatus?.mp4Exists ? (
-                    <video
-                      key={videoCacheBust}
-                      ref={videoRef}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      poster={`/dossier/${TORO_PROMO_VIDEO_POSTER_FILE}?v=${videoCacheBust}`}
-                      className="w-full h-full object-contain bg-black"
-                    >
-                      <source
-                        src={`/dossier/${TORO_PROMO_VIDEO_MP4_FILE}?v=${videoCacheBust}`}
-                        type="video/mp4"
-                      />
-                      {videoStatus.webmExists && (
-                        <source
-                          src={`/dossier/${TORO_PROMO_VIDEO_WEBM_FILE}?v=${videoCacheBust}`}
-                          type="video/webm"
-                        />
-                      )}
-                    </video>
-                  ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center gap-3">
-                      <Film className="w-12 h-12 text-[#00A8FF]" />
+                  <video
+                    key={videoCacheBust}
+                    ref={videoRef}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    poster={`/dossier/${TORO_PROMO_VIDEO_POSTER_FILE}?v=${videoCacheBust}`}
+                    onError={() => setVideoLoadFailed(true)}
+                    onLoadedMetadata={() => setVideoLoadFailed(false)}
+                    className="w-full h-full object-contain bg-black"
+                  >
+                    <source
+                      src={`/dossier/${TORO_PROMO_VIDEO_MP4_FILE}?v=${videoCacheBust}`}
+                      type="video/mp4"
+                    />
+                    <source
+                      src={`/dossier/${TORO_PROMO_VIDEO_WEBM_FILE}?v=${videoCacheBust}`}
+                      type="video/webm"
+                    />
+                  </video>
+                  {videoLoadFailed && (
+                    <div className="absolute inset-0 bg-[#05080F]/92 flex flex-col items-center justify-center p-6 text-center gap-3">
+                      <Film className="w-10 h-10 text-[#00A8FF]" />
                       <p className="text-sm font-bold text-white">
-                        Vídeo promocional listo para renderizar con voz Enceladus
+                        No se pudo cargar la vista previa del vídeo en este navegador
                       </p>
-                      <p className="text-xs text-slate-400 max-w-md">
-                        Pulsa «Generar Vídeo con Voz Enceladus» para crear el archivo MP4 HD con las 22 tomas del Toro y el recorrido virtual Telju.
-                      </p>
+                      <a
+                        href={`/dossier/${TORO_PROMO_VIDEO_MP4_FILE}`}
+                        download={TORO_PROMO_VIDEO_MP4_FILE}
+                        className="px-4 py-2 rounded-xl bg-[#00A8FF] text-[#04070D] text-xs font-bold flex items-center gap-1.5"
+                      >
+                        <Download className="w-4 h-4" />
+                        Descargar Vídeo MP4 directamente
+                      </a>
                     </div>
                   )}
                 </div>
 
-                {videoStatus?.mp4Exists && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 px-1">
-                    <span>
-                      Duración total:{' '}
-                      <strong className="text-white">
-                        {formatSecondsMmSs(videoStatus.meta?.durationSec ?? 0)}
-                      </strong>{' '}
-                      · 1280×720 HD · MP4 H.264 listo para Instagram, WhatsApp y pantallas TV del gimnasio.
-                    </span>
-                    {videoStatus.webmExists && (
-                      <a
-                        href={`/dossier/${TORO_PROMO_VIDEO_WEBM_FILE}?download=1`}
-                        download={TORO_PROMO_VIDEO_WEBM_FILE}
-                        className="text-[#38BDF8] hover:underline font-semibold"
-                      >
-                        Descargar versión WebM ({formatMb(videoStatus.webmSizeBytes)})
-                      </a>
-                    )}
-                  </div>
-                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 px-1">
+                  <span>
+                    Duración total:{' '}
+                    <strong className="text-white">
+                      {formatSecondsMmSs(videoMeta?.durationSec ?? 205)}
+                    </strong>{' '}
+                    · 1280×720 HD · MP4 H.264 listo para Instagram, WhatsApp y pantallas TV del gimnasio.
+                  </span>
+                  <a
+                    href={`/dossier/${TORO_PROMO_VIDEO_WEBM_FILE}`}
+                    download={TORO_PROMO_VIDEO_WEBM_FILE}
+                    className="text-[#38BDF8] hover:underline font-semibold"
+                  >
+                    Descargar versión WebM
+                    {videoMeta?.webmSizeBytes ? ` (${formatMb(videoMeta.webmSizeBytes)})` : ''}
+                  </a>
+                </div>
               </div>
 
               {/* Interactive Chapters List */}
