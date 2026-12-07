@@ -37,6 +37,9 @@ export const COACH_JOEL_AVATAR =
 export const PEPE_SENSEI_AVATAR =
   '/src/assets/images/pepe_sensei_kimono_1796645103866.jpg';
 
+export const COACH_BOXEO_AVATAR =
+  '/src/assets/images/coach_boxeo_portrait_1796648089849.jpg';
+
 export const SINEGO_LOGO_URL =
   '/assets/aistudio/sinego_d71726c8.jpeg';
 
@@ -118,7 +121,7 @@ export const DISCIPLINE_COACH_PROFILES: Record<'coach-jiujitsu' | 'coach-boxeo',
     name: 'Coach Diego Morales',
     role: 'Head Coach · FitnessDreams Boxeo',
     specialty: 'Boxeo Técnico · Saco · Manoplas · Sparring Controlado',
-    avatarUrl: TORO_BOXEO_AVATAR,
+    avatarUrl: COACH_BOXEO_AVATAR,
     accessLevel: 'App Coach Boxeo · Clases y Alumnos',
   },
 };
@@ -165,7 +168,7 @@ export const INITIAL_STAFF_EMPLOYEES: StaffEmployee[] = [
     id: 'emp-diego',
     name: 'Diego Morales',
     role: 'Instructor Toro Boxeo',
-    avatarUrl: TORO_BOXEO_AVATAR,
+    avatarUrl: COACH_BOXEO_AVATAR,
     defaultShiftLabel: '09:00 - 13:00 / 16:00 - 22:00',
   },
   {

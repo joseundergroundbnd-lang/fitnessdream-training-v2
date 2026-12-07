@@ -157,6 +157,7 @@ import {
 } from './utils/notifications';
 import {
   BULL_AVATAR_URL,
+  COACH_BOXEO_AVATAR,
   COACH_TEAM,
   INITIAL_ACTIVE_WORKOUT,
   INITIAL_CHALLENGE_LEADERBOARD,
@@ -180,13 +181,13 @@ import {
   INITIAL_STAFF_TIME_LOGS,
   INITIAL_STRENGTH_LEADERBOARD,
   PEPE_SENSEI_AVATAR,
-  TORO_BOXEO_AVATAR,
 } from './data/seedData';
 import {
   buildCoachAutoReplyMessage,
   buildStudentBookingMartialMessage,
   getDisciplineCoachId,
   loadDisciplineCoachSettings,
+  reconcileRealClassBookings,
 } from './utils/disciplineCoachLogic';
 import { getMachineByCode } from './data/teljuCatalog';
 import type {
@@ -499,7 +500,7 @@ function loadInitialState(): PersistedState {
         Array.isArray(parsed.classes) &&
         parsed.classes.length >= 150 &&
         parsed.classes.some((c) => c.instructor.includes('Sensei Pepe'))
-          ? parsed.classes
+          ? parsed.classes.map((c) => ({ ...c, bookedCount: 0 }))
           : defaults.classes,
       classCancellations: Array.isArray(parsed.classCancellations)
         ? parsed.classCancellations
@@ -680,9 +681,6 @@ export default function App() {
   } | null>(null);
   const [requestedWorkoutSubtab, setRequestedWorkoutSubtab] = useState<
     'activo' | 'coach' | 'mensajes' | 'catalogo' | null
-  >(null);
-  const [requestedDisciplineChatId, setRequestedDisciplineChatId] = useState<
-    'coach-jiujitsu' | 'coach-boxeo' | null
   >(null);
   const [requestedRingDateIso, setRequestedRingDateIso] = useState<string | null>(null);
   const workspaceModeRef = useRef<AppWorkspaceMode>(workspaceMode);
@@ -4486,8 +4484,14 @@ export default function App() {
     setActiveTab('entreno');
   };
 
+  // 100% real reconciled class attendance (ZERO fictitious enrolled counts)
+  const reconciledClasses = useMemo(
+    () => reconcileRealClassBookings(state.classes, liveClassBookings, authUser?.uid),
+    [state.classes, liveClassBookings, authUser?.uid]
+  );
+
   const handleBookClass = (classId: string): string | null => {
-    const target = state.classes.find((c) => c.id === classId);
+    const target = reconciledClasses.find((c) => c.id === classId);
     if (!target) return 'Clase no encontrada.';
     if (target.isBookedByUser) return null;
     if (target.bookedCount >= target.capacity) {
@@ -4504,9 +4508,7 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       classes: prev.classes.map((c) =>
-        c.id === classId
-          ? { ...c, isBookedByUser: true, bookedCount: Math.min(c.capacity, c.bookedCount + 1) }
-          : c
+        c.id === classId ? { ...c, isBookedByUser: true } : c
       ),
     }));
 
@@ -4563,7 +4565,7 @@ export default function App() {
           senderRole: 'coach',
           senderName: coachProfile.name,
           senderAvatar:
-            disciplineCoachId === 'coach-jiujitsu' ? PEPE_SENSEI_AVATAR : TORO_BOXEO_AVATAR,
+            disciplineCoachId === 'coach-jiujitsu' ? PEPE_SENSEI_AVATAR : COACH_BOXEO_AVATAR,
           kind: 'text',
           text: autoReplyMsg,
           topicTag: 'Seguimiento',
@@ -4590,7 +4592,7 @@ export default function App() {
   };
 
   const handleCancelClass = (classId: string, reason: string): string | null => {
-    const target = state.classes.find((c) => c.id === classId);
+    const target = reconciledClasses.find((c) => c.id === classId);
     if (!target || !target.isBookedByUser) return 'No tienes reserva activa en esta clase.';
     const cleanReason = reason.trim();
     if (cleanReason.length < 3) return 'Indica el motivo para anular tu plaza.';
@@ -4609,9 +4611,7 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       classes: prev.classes.map((c) =>
-        c.id === classId
-          ? { ...c, isBookedByUser: false, bookedCount: Math.max(0, c.bookedCount - 1) }
-          : c
+        c.id === classId ? { ...c, isBookedByUser: false } : c
       ),
       classCancellations: [record, ...prev.classCancellations].slice(0, 12),
     }));
@@ -4960,9 +4960,9 @@ export default function App() {
         : isReceptionThread
           ? '/icon-direccion-192.png'
           : msg.coachId === 'coach-jiujitsu'
-            ? '/assets/aistudio/sinego_d71726c8.jpeg'
+            ? '/icon-coach-jiujitsu-192.png'
             : msg.coachId === 'coach-boxeo'
-              ? TORO_BOXEO_AVATAR
+              ? '/icon-coach-boxeo-192.png'
               : msg.coachId === 'coach-joel'
                 ? '/icon-coach-joel-192.png'
                 : '/icon-coach-javi-192.png';
@@ -5455,17 +5455,17 @@ export default function App() {
     );
   }
 
-  // Dedicated Simple Discipline Coach Apps (?mode=coach-jiujitsu & ?mode=coach-boxeo)
+  // Dedicated Independent External Discipline Coach Apps (?mode=coach-jiujitsu & ?mode=coach-boxeo)
+  // External contractors: ZERO access to Dirección or gym staff switchers.
   if (workspaceMode === 'coach-jiujitsu' || workspaceMode === 'coach-boxeo') {
     const activeDiscipline = workspaceMode === 'coach-jiujitsu' ? 'Jiu-Jitsu' : 'Boxeo';
     return (
       <>
         <DisciplineCoachAppView
           discipline={activeDiscipline}
-          classes={state.classes}
+          classes={reconciledClasses}
           liveClassBookings={liveClassBookings}
           liveMembers={reconciledLiveMembers}
-          localDemoMembers={state.clubMembers}
           currentMemberProfile={{
             id: authUser?.uid || state.profile.memberId || 'current-user',
             name: state.profile.name,
@@ -5481,7 +5481,6 @@ export default function App() {
           isLiveAdmin={isLiveAdmin}
           isSigningIn={isSigningIn}
           onSignInGoogle={handleSignInGoogle}
-          onOpenDireccion={() => setWorkspaceMode('direccion')}
         />
         <PWAEntryManager appId={workspaceMode} />
       </>
@@ -5565,7 +5564,7 @@ export default function App() {
     );
   }
 
-  const bookedClasses = state.classes.filter((c) => c.isBookedByUser);
+  const bookedClasses = reconciledClasses.filter((c) => c.isBookedByUser);
   const todayPeerChallenges = state.peerChallenges.filter(
     (c) =>
       c.scheduledForToday &&
@@ -6082,7 +6081,7 @@ export default function App() {
             liveAccessLogs={liveAccessLogs}
             liveWorkoutLogs={liveWorkoutLogs}
             liveClassBookings={liveClassBookings}
-            classes={state.classes}
+            classes={reconciledClasses}
             gymLockers={effectiveGymLockers}
             currentMemberAvatarUrl={state.profile.avatarUrl}
             coachRoutines={mergedCoachRoutines}
@@ -6114,7 +6113,7 @@ export default function App() {
         ) : workspaceMode === 'direccion' ? (
           <AdminDashboardView
             members={state.clubMembers}
-            classes={state.classes}
+            classes={reconciledClasses}
             monthlyChallenges={state.monthlyChallenges}
             coachRoutines={mergedCoachRoutines}
             mancuernaLeaderboard={state.leaderboard}
@@ -6261,24 +6260,25 @@ export default function App() {
                 onTestNotification={handleTestNotification}
                 requestedSubtab={requestedWorkoutSubtab}
                 onConsumeRequestedSubtab={() => setRequestedWorkoutSubtab(null)}
-                requestedDisciplineChatId={requestedDisciplineChatId}
-                onConsumeRequestedDisciplineChat={() => setRequestedDisciplineChatId(null)}
                 clubOperationsConfig={effectiveOperationsConfig}
               />
             )}
 
             {activeTab === 'clases' && (
               <ClassesView
-                classes={state.classes}
+                classes={reconciledClasses}
                 profile={reconciledMemberProfile}
                 paymentHistory={memberPaymentHistory}
                 cancellationHistory={state.classCancellations}
                 onBookClass={handleBookClass}
                 onCancelClass={handleCancelClass}
-                onOpenDisciplineChat={(targetCoachId) => {
-                  setRequestedDisciplineChatId(targetCoachId);
-                  setActiveTab('entreno');
-                }}
+                directMessages={mergedDirectMessages}
+                onSendDirectMessage={handleSendDirectMessage}
+                authUser={authUser}
+                onSignInGoogle={handleSignInGoogle}
+                notificationPermission={notificationPermission}
+                onRequestNotificationPermission={handleRequestNotificationPermission}
+                onTestNotification={handleTestNotification}
               />
             )}
 

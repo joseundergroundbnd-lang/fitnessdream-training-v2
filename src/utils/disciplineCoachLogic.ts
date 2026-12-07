@@ -347,16 +347,10 @@ export function generateFullWeeklyClassSchedule(): GymClassSession[] {
   ];
 
   configs.forEach(({ discipline, prefix, instructor, slots }) => {
-    WEEK_DAYS_MON_SAT.forEach((day, dayIndex) => {
+    WEEK_DAYS_MON_SAT.forEach((day) => {
       const daySlug = DAY_SLUG_MAP[day];
-      slots.forEach((slot, slotIndex) => {
+      slots.forEach((slot) => {
         const timeSlug = slot.time.replace(':', '');
-        // Subtle deterministic variance across days so occupancy looks realistic
-        const variance = ((dayIndex * 3 + slotIndex) % 3) - 1;
-        const bookedCount = Math.max(
-          2,
-          Math.min(slot.capacity - 2, slot.baseBooked + variance)
-        );
         result.push({
           id: `cls-${prefix}-${daySlug}-${timeSlug}`,
           discipline,
@@ -366,7 +360,7 @@ export function generateFullWeeklyClassSchedule(): GymClassSession[] {
           time: slot.time,
           durationMin: slot.durationMin,
           capacity: slot.capacity,
-          bookedCount,
+          bookedCount: 0,
           isBookedByUser: false,
           level: slot.level,
           description: slot.description,
@@ -376,6 +370,229 @@ export function generateFullWeeklyClassSchedule(): GymClassSession[] {
   });
 
   return result;
+}
+
+export interface MinimalLiveClassBooking {
+  classId: string;
+  memberId: string;
+  status: 'confirmada' | 'anulada';
+  createdAtMs?: number;
+}
+
+/**
+ * Reconciles every class session's bookedCount strictly from REAL confirmed bookings
+ * (Firestore liveClassBookings + any local offline isBookedByUser flag).
+ * Never injects fictitious or seeded dummy counts.
+ */
+export function reconcileRealClassBookings(
+  classes: GymClassSession[],
+  liveBookings: MinimalLiveClassBooking[],
+  currentUserUid?: string | null
+): GymClassSession[] {
+  const membersByClass = new Map<string, Set<string>>();
+  for (const b of liveBookings) {
+    if (b.status !== 'confirmada') continue;
+    let set = membersByClass.get(b.classId);
+    if (!set) {
+      set = new Set<string>();
+      membersByClass.set(b.classId, set);
+    }
+    set.add(b.memberId);
+  }
+
+  return classes.map((session) => {
+    const confirmedMembers = membersByClass.get(session.id);
+    const liveCount = confirmedMembers ? confirmedMembers.size : 0;
+    const isInLiveAsCurrentUser = Boolean(
+      currentUserUid && confirmedMembers?.has(currentUserUid)
+    );
+    const isBookedByUser = isInLiveAsCurrentUser || Boolean(session.isBookedByUser);
+    const localExtra = isBookedByUser && !isInLiveAsCurrentUser ? 1 : 0;
+    return {
+      ...session,
+      bookedCount: Math.min(session.capacity, liveCount + localExtra),
+      isBookedByUser,
+    };
+  });
+}
+
+export type AttendanceChartPeriod = 'dia' | 'semana' | 'mes';
+
+export interface AttendanceBarDatum {
+  id: string;
+  label: string;
+  sublabel: string;
+  booked: number;
+  capacity: number;
+  occupancyPct: number;
+  isHighest: boolean;
+  isLowest: boolean;
+}
+
+export interface ClassAttendanceAnalyticsResult {
+  period: AttendanceChartPeriod;
+  bars: AttendanceBarDatum[];
+  totalBookings: number;
+  totalCapacity: number;
+  avgOccupancyPct: number;
+  highestSlot: AttendanceBarDatum | null;
+  lowestSlot: AttendanceBarDatum | null;
+}
+
+export function computeClassAttendanceAnalytics(params: {
+  classes: GymClassSession[];
+  liveBookings: MinimalLiveClassBooking[];
+  period: AttendanceChartPeriod;
+  discipline?: ClassDiscipline | 'ALL';
+  selectedDay?: GymClassSession['day'];
+  referenceDate?: Date;
+}): ClassAttendanceAnalyticsResult {
+  const {
+    classes,
+    liveBookings,
+    period,
+    discipline = 'ALL',
+    selectedDay = 'Lun',
+    referenceDate = new Date(),
+  } = params;
+
+  const scopedClasses =
+    discipline === 'ALL' ? classes : classes.filter((c) => c.discipline === discipline);
+  const scopedClassIds = new Set(scopedClasses.map((c) => c.id));
+
+  let rawBars: Array<{
+    id: string;
+    label: string;
+    sublabel: string;
+    booked: number;
+    capacity: number;
+  }> = [];
+
+  if (period === 'dia') {
+    const dayClasses = scopedClasses
+      .filter((c) => c.day === selectedDay)
+      .sort((a, b) => a.time.localeCompare(b.time));
+
+    if (discipline === 'ALL') {
+      // Aggregate across all disciplines per time slot on that day
+      const byTime = new Map<
+        string,
+        { booked: number; capacity: number; count: number }
+      >();
+      for (const s of dayClasses) {
+        const cur = byTime.get(s.time) ?? { booked: 0, capacity: 0, count: 0 };
+        cur.booked += s.bookedCount;
+        cur.capacity += s.capacity;
+        cur.count += 1;
+        byTime.set(s.time, cur);
+      }
+      rawBars = Array.from(byTime.entries())
+        .sort(([t1], [t2]) => t1.localeCompare(t2))
+        .map(([time, agg]) => ({
+          id: `${selectedDay}_${time}`,
+          label: time,
+          sublabel: `${selectedDay} · ${agg.count} clases`,
+          booked: agg.booked,
+          capacity: agg.capacity,
+        }));
+    } else {
+      rawBars = dayClasses.map((s) => ({
+        id: s.id,
+        label: s.time,
+        sublabel: s.title,
+        booked: s.bookedCount,
+        capacity: s.capacity,
+      }));
+    }
+  } else if (period === 'semana') {
+    rawBars = WEEK_DAYS_MON_SAT.map((day) => {
+      const dayClasses = scopedClasses.filter((c) => c.day === day);
+      const booked = dayClasses.reduce((sum, s) => sum + s.bookedCount, 0);
+      const capacity = dayClasses.reduce((sum, s) => sum + s.capacity, 0);
+      return {
+        id: `week_${day}`,
+        label: day,
+        sublabel: `${dayClasses.length} clases`,
+        booked,
+        capacity,
+      };
+    });
+  } else {
+    // 'mes': 4 weeks of current month using liveBookings timestamps + current week local bookings
+    const year = referenceDate.getFullYear();
+    const month = referenceDate.getMonth();
+    const currentWeekIdx = Math.min(3, Math.floor((referenceDate.getDate() - 1) / 7));
+    const weeklyCapacity = scopedClasses.reduce((sum, s) => sum + s.capacity, 0);
+    const weekBuckets = [0, 0, 0, 0];
+
+    const countedLiveIds = new Set<string>();
+    for (const b of liveBookings) {
+      if (b.status !== 'confirmada' || !scopedClassIds.has(b.classId)) continue;
+      countedLiveIds.add(`${b.classId}_${b.memberId}`);
+      const d = b.createdAtMs ? new Date(b.createdAtMs) : referenceDate;
+      if (d.getFullYear() === year && d.getMonth() === month) {
+        const wIdx = Math.min(3, Math.floor((d.getDate() - 1) / 7));
+        weekBuckets[wIdx] += 1;
+      } else {
+        // Active recurring weekly reservation counts in current week
+        weekBuckets[currentWeekIdx] += 1;
+      }
+    }
+
+    // Account for any local-only bookings not yet synced to Firestore
+    const totalFromClasses = scopedClasses.reduce((sum, s) => sum + s.bookedCount, 0);
+    const totalInBuckets = weekBuckets.reduce((a, b) => a + b, 0);
+    if (totalFromClasses > totalInBuckets) {
+      weekBuckets[currentWeekIdx] += totalFromClasses - totalInBuckets;
+    }
+
+    const weekLabels = ['Sem 1', 'Sem 2', 'Sem 3', 'Sem 4'];
+    const weekRanges = ['Días 1–7', 'Días 8–14', 'Días 15–21', 'Días 22–31'];
+    rawBars = weekBuckets.map((booked, idx) => ({
+      id: `month_w${idx + 1}`,
+      label: weekLabels[idx],
+      sublabel: weekRanges[idx],
+      booked,
+      capacity: weeklyCapacity,
+    }));
+  }
+
+  const totalBookings = rawBars.reduce((sum, b) => sum + b.booked, 0);
+  const totalCapacity = rawBars.reduce((sum, b) => sum + b.capacity, 0);
+  const avgOccupancyPct =
+    totalCapacity > 0 ? Math.round((totalBookings / totalCapacity) * 100) : 0;
+
+  let maxBooked = -1;
+  let minBooked = Number.POSITIVE_INFINITY;
+  for (const b of rawBars) {
+    if (b.booked > maxBooked) maxBooked = b.booked;
+    if (b.booked < minBooked) minBooked = b.booked;
+  }
+
+  const hasAnyBookings = totalBookings > 0;
+  const bars: AttendanceBarDatum[] = rawBars.map((b) => ({
+    ...b,
+    occupancyPct: b.capacity > 0 ? Math.round((b.booked / b.capacity) * 100) : 0,
+    isHighest: hasAnyBookings && b.booked === maxBooked,
+    isLowest: hasAnyBookings && b.booked === minBooked && minBooked < maxBooked,
+  }));
+
+  const highestSlot = hasAnyBookings
+    ? (bars.find((b) => b.isHighest) ?? null)
+    : null;
+  const lowestSlot = hasAnyBookings
+    ? ([...bars].reverse().find((b) => b.booked === minBooked) ?? null)
+    : null;
+
+  return {
+    period,
+    bars,
+    totalBookings,
+    totalCapacity,
+    avgOccupancyPct,
+    highestSlot,
+    lowestSlot,
+  };
 }
 
 export function getDisciplineCoachId(

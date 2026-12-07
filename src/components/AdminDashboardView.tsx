@@ -7,6 +7,7 @@ import {
   Camera,
   Check,
   Clock,
+  Copy,
   Download,
   Dumbbell,
   Eye,
@@ -30,14 +31,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  COACH_BOXEO_AVATAR,
   INITIAL_HOURLY_OCCUPANCY,
   PEPE_SENSEI_AVATAR,
   RECEPTION_CHAT_PROFILE,
   SINEGO_LOGO_URL,
   TELJU_LOGO_URL,
-  TORO_BOXEO_AVATAR,
 } from '../data/seedData';
 import { buildStandaloneInstallUrl } from '../utils/appIdentity';
+import { ClassAttendanceAnalyticsPanel } from './ClassAttendanceAnalyticsPanel';
 import type {
   AccountingTransaction,
   ActivityPack,
@@ -399,6 +401,20 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [pendingPosMemberId, setPendingPosMemberId] = useState<string | null>(null);
   const [resendingInvoiceId, setResendingInvoiceId] = useState<string | null>(null);
   const [memberInvoiceNotice, setMemberInvoiceNotice] = useState<string | null>(null);
+  const [copiedCoachLink, setCopiedCoachLink] = useState<
+    'coach-jiujitsu' | 'coach-boxeo' | null
+  >(null);
+
+  const handleCopyExternalCoachLink = (appId: 'coach-jiujitsu' | 'coach-boxeo') => {
+    const url = buildStandaloneInstallUrl(appId);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url).catch(() => undefined);
+    }
+    setCopiedCoachLink(appId);
+    window.setTimeout(() => {
+      setCopiedCoachLink((curr) => (curr === appId ? null : curr));
+    }, 3000);
+  };
 
   // Users directory + 360 dossier + Reception Chat state
   const [userSearch, setUserSearch] = useState('');
@@ -1740,21 +1756,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <section className="rounded-2xl bg-[#0D121B] border border-red-500/35 p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-xs font-bold text-red-400">Apps Independientes de Disciplinas</p>
+                <p className="text-xs font-bold text-red-400">
+                  Apps Externas Independientes · Sin acceso a Dirección
+                </p>
                 <h3 className="text-base font-bold text-white">
-                  App Coach Jiu-Jitsu (Sensei Pepe) y App Coach Boxeo
+                  Enlaces de instalación para Sensei Pepe (Jiu-Jitsu) y Coach Diego (Boxeo)
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Acceso simple con QR de entrada, calendario semanal/mensual de reservas, chat automático «OK, let&apos;s fight!!!» y aviso de confirmación.
+                  Pásales su enlace directo para que se instalen su app en el móvil. Solo ven sus clases, reservas, gráfica de aforo, chat con sus alumnos y su QR de entrada.
                 </p>
               </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="rounded-xl bg-[#07090F] border border-white/10 p-3.5 flex items-center justify-between gap-3">
+              <div className="rounded-xl bg-[#07090F] border border-white/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <img
                     src={PEPE_SENSEI_AVATAR}
-                    alt="Sensei Pepe · SIN EGO Jiu-Jitsu"
+                    alt="Sensei Pepe con kimono blanco · SIN EGO Jiu-Jitsu"
                     referrerPolicy="no-referrer"
                     className="w-12 h-12 rounded-xl object-cover object-top border border-red-500/60 shrink-0"
                   />
@@ -1766,42 +1784,80 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   />
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-white truncate">Sensei Pepe · Jiu-Jitsu</p>
-                    <p className="text-[11px] text-slate-400 truncate">
+                    <p className="text-[11px] font-mono text-slate-400 truncate">
                       {buildStandaloneInstallUrl('coach-jiujitsu')}
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onOpenDisciplineCoachApp?.('coach-jiujitsu')}
-                  className="min-h-[42px] px-3.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
-                >
-                  Abrir App
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyExternalCoachLink('coach-jiujitsu')}
+                    className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    {copiedCoachLink === 'coach-jiujitsu' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        Copiado
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copiar enlace
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenDisciplineCoachApp?.('coach-jiujitsu')}
+                    className="min-h-[40px] px-3 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                  >
+                    Vista previa
+                  </button>
+                </div>
               </div>
 
-              <div className="rounded-xl bg-[#07090F] border border-white/10 p-3.5 flex items-center justify-between gap-3">
+              <div className="rounded-xl bg-[#07090F] border border-white/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <img
-                    src={TORO_BOXEO_AVATAR}
+                    src={COACH_BOXEO_AVATAR}
                     alt="Coach Diego Morales · Boxeo"
                     referrerPolicy="no-referrer"
-                    className="w-12 h-12 rounded-xl object-cover border border-red-500/60 shrink-0"
+                    className="w-12 h-12 rounded-xl object-cover object-top border border-red-500/60 shrink-0"
                   />
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-white truncate">Coach Diego · Boxeo</p>
-                    <p className="text-[11px] text-slate-400 truncate">
+                    <p className="text-[11px] font-mono text-slate-400 truncate">
                       {buildStandaloneInstallUrl('coach-boxeo')}
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onOpenDisciplineCoachApp?.('coach-boxeo')}
-                  className="min-h-[42px] px-3.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
-                >
-                  Abrir App
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyExternalCoachLink('coach-boxeo')}
+                    className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    {copiedCoachLink === 'coach-boxeo' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        Copiado
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copiar enlace
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenDisciplineCoachApp?.('coach-boxeo')}
+                    className="min-h-[40px] px-3 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                  >
+                    Vista previa
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -1838,9 +1894,67 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         />
       )}
 
-      {/* TAB 5: ESTADÍSTICAS, CLASES <20%, MÁS DEMANDADAS, HORAS PICO Y RETENCIÓN */}
+      {/* TAB 5: ESTADÍSTICAS, ASISTENCIA DÍA/SEMANA/MES, CLASES <20%, MÁS DEMANDADAS Y HORAS PICO */}
       {subtab === 'estadisticas' && (
         <div className="space-y-6">
+          {/* SHARED LIVE CLASS ATTENDANCE ANALYTICS (Same real-time data as Jiu-Jitsu & Boxeo coach apps) */}
+          <ClassAttendanceAnalyticsPanel
+            classes={classes}
+            liveBookings={liveClassBookings}
+            accentTheme="blue"
+            title="Asistencia Real y Aforo de Clases (Día · Semana · Mes)"
+            subtitle="Exactamente los mismos datos en directo que ven Sensei Pepe (Jiu-Jitsu) y Coach Diego (Boxeo), más Jumping Fitness."
+          />
+
+          {/* REAL CONFIRMED BOOKINGS REGISTER */}
+          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  Reservas reales confirmadas en clases dirigidas
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Solo aparecen reservas reales realizadas por socios (0 alumnos ficticios).
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/35 text-xs font-mono font-bold text-[#33C1FF]">
+                {liveClassBookings.filter((b) => b.status === 'confirmada').length} activas
+              </span>
+            </div>
+            {liveClassBookings.filter((b) => b.status === 'confirmada').length === 0 ? (
+              <p className="text-xs text-slate-400 py-2">
+                Aún no hay socios apuntados en clases. En cuanto un socio reserve desde su App Socio aparecerá aquí y en la app de su profesor.
+              </p>
+            ) : (
+              <div className="divide-y divide-white/8 text-xs max-h-64 overflow-y-auto">
+                {liveClassBookings
+                  .filter((b) => b.status === 'confirmada')
+                  .slice(0, 30)
+                  .map((b) => (
+                    <div
+                      key={b.id}
+                      className="py-2.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div>
+                        <p className="font-bold text-white">
+                          {b.memberName}{' '}
+                          <span className="font-mono text-slate-400 font-normal">
+                            ({b.memberCode})
+                          </span>
+                        </p>
+                        <p className="text-slate-400">
+                          {b.discipline} · {b.classTitle}
+                        </p>
+                      </div>
+                      <span className="font-mono font-bold text-emerald-300">
+                        {b.day} · {b.time}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+
           {/* ALERT CARD: CLASES CON BAJA DEMANDA (<20% OCUPACIÓN) */}
           <div className="rounded-2xl bg-gradient-to-r from-rose-950/45 via-[#0D121B] to-[#0D121B] border-2 border-rose-500/50 p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

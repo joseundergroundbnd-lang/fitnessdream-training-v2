@@ -9,18 +9,22 @@ import {
   buildPreClassConfirmationMessage,
   buildStudentBookingMartialMessage,
   buildStudentConfirmAttendanceReply,
+  computeClassAttendanceAnalytics,
   computeHoursUntilClassSession,
   generateFullWeeklyClassSchedule,
   getDisciplineCoachId,
   isMorningClassTime,
+  reconcileRealClassBookings,
   shouldTriggerPreClassReminder,
 } from './disciplineCoachLogic';
 import { resolveStandaloneAppId } from './appIdentity';
 
-test('generates full Mon-Sat schedule with 4 morning (09:00-13:00) and 5 afternoon (16:00-22:00) classes per day per discipline', () => {
+test('generates full Mon-Sat schedule with 4 morning (09:00-13:00) and 5 afternoon (16:00-22:00) classes per day per discipline and 0 fake bookings', () => {
   const schedule = generateFullWeeklyClassSchedule();
   // 3 disciplines × 6 days × 9 classes/day = 162 classes
   assert.equal(schedule.length, 162);
+  // Zero fictitious/demo bookings on initial launch
+  assert.ok(schedule.every((c) => c.bookedCount === 0 && !c.isBookedByUser));
 
   const disciplines = ['Jiu-Jitsu', 'Boxeo', 'Jumping Fitness'] as const;
   for (const discipline of disciplines) {
@@ -62,6 +66,83 @@ test('generates full Mon-Sat schedule with 4 morning (09:00-13:00) and 5 afterno
       .filter((c) => c.discipline === 'Jumping Fitness')
       .every((c) => c.instructor.includes('Sofía Herrero'))
   );
+});
+
+test('reconcileRealClassBookings counts only confirmed real bookings and ignores legacy fake counts or cancellations', () => {
+  const schedule = generateFullWeeklyClassSchedule().map((c) => ({
+    ...c,
+    bookedCount: 11, // simulated legacy fake value
+  }));
+  const targetId = schedule.find((c) => c.discipline === 'Jiu-Jitsu' && c.day === 'Lun' && c.time === '18:30')!.id;
+
+  const reconciled = reconcileRealClassBookings(
+    schedule,
+    [
+      { classId: targetId, memberId: 'u1', status: 'confirmada' },
+      { classId: targetId, memberId: 'u2', status: 'confirmada' },
+      { classId: targetId, memberId: 'u2', status: 'confirmada' }, // duplicate ignored
+      { classId: targetId, memberId: 'u3', status: 'anulada' }, // cancelled ignored
+    ],
+    'u1'
+  );
+
+  const targetSession = reconciled.find((c) => c.id === targetId)!;
+  assert.equal(targetSession.bookedCount, 2);
+  assert.equal(targetSession.isBookedByUser, true);
+
+  const otherSessions = reconciled.filter((c) => c.id !== targetId);
+  assert.ok(otherSessions.every((c) => c.bookedCount === 0));
+});
+
+test('computeClassAttendanceAnalytics aggregates day, week, and month bars and highlights highest/lowest attendance slots', () => {
+  const base = generateFullWeeklyClassSchedule();
+  const jjLun1830 = base.find((c) => c.discipline === 'Jiu-Jitsu' && c.day === 'Lun' && c.time === '18:30')!;
+  const jjLun0900 = base.find((c) => c.discipline === 'Jiu-Jitsu' && c.day === 'Lun' && c.time === '09:00')!;
+  const jjVie1945 = base.find((c) => c.discipline === 'Jiu-Jitsu' && c.day === 'Vie' && c.time === '19:45')!;
+
+  const bookings = [
+    { classId: jjLun1830.id, memberId: 'm1', discipline: 'Jiu-Jitsu' as const, day: 'Lun' as const, time: '18:30', status: 'confirmada' as const, updatedAtMs: Date.now() },
+    { classId: jjLun1830.id, memberId: 'm2', discipline: 'Jiu-Jitsu' as const, day: 'Lun' as const, time: '18:30', status: 'confirmada' as const, updatedAtMs: Date.now() },
+    { classId: jjLun1830.id, memberId: 'm3', discipline: 'Jiu-Jitsu' as const, day: 'Lun' as const, time: '18:30', status: 'confirmada' as const, updatedAtMs: Date.now() },
+    { classId: jjLun0900.id, memberId: 'm4', discipline: 'Jiu-Jitsu' as const, day: 'Lun' as const, time: '09:00', status: 'confirmada' as const, updatedAtMs: Date.now() },
+    { classId: jjVie1945.id, memberId: 'm5', discipline: 'Jiu-Jitsu' as const, day: 'Vie' as const, time: '19:45', status: 'confirmada' as const, updatedAtMs: Date.now() },
+  ];
+  const reconciled = reconcileRealClassBookings(base, bookings);
+
+  const dayReport = computeClassAttendanceAnalytics({
+    classes: reconciled,
+    liveBookings: bookings,
+    period: 'dia',
+    discipline: 'Jiu-Jitsu',
+    selectedDay: 'Lun',
+  });
+  assert.equal(dayReport.bars.length, 9);
+  assert.equal(dayReport.totalBookings, 4);
+  assert.equal(dayReport.highestSlot?.label, '18:30');
+  assert.equal(dayReport.highestSlot?.booked, 3);
+  assert.equal(dayReport.lowestSlot?.booked, 0);
+
+  const weekReport = computeClassAttendanceAnalytics({
+    classes: reconciled,
+    liveBookings: bookings,
+    period: 'semana',
+    discipline: 'Jiu-Jitsu',
+    selectedDay: 'Lun',
+  });
+  assert.equal(weekReport.bars.length, 6);
+  assert.equal(weekReport.totalBookings, 5);
+  assert.equal(weekReport.highestSlot?.label, 'Lun');
+  assert.equal(weekReport.highestSlot?.booked, 4);
+
+  const monthReport = computeClassAttendanceAnalytics({
+    classes: reconciled,
+    liveBookings: bookings,
+    period: 'mes',
+    discipline: 'Jiu-Jitsu',
+    selectedDay: 'Lun',
+  });
+  assert.equal(monthReport.bars.length, 4);
+  assert.equal(monthReport.totalBookings, 5);
 });
 
 test('martial-arts booking messages, instant OK lets fight auto-reply, and confirmation reminders format cleanly', () => {
@@ -141,19 +222,27 @@ test('configurable pre-class reminder triggers only within defined hours window 
   assert.equal(duplicate.shouldSend, false);
 });
 
-test('monthly calendar grid aggregates Mon-Sat classes and leaves Sundays at 0 classes', () => {
+test('monthly calendar grid aggregates Mon-Sat classes with 0 fake bookings by default and counts real bookings', () => {
   const jjClasses = generateFullWeeklyClassSchedule().filter(
     (c) => c.discipline === 'Jiu-Jitsu'
   );
-  const cells = buildMonthlyCalendarGrid(2026, 11, jjClasses);
-  assert.equal(cells.length, 42);
+  const emptyCells = buildMonthlyCalendarGrid(2026, 11, jjClasses);
+  assert.equal(emptyCells.length, 42);
 
-  const sundays = cells.filter((c) => c.dayLabel === 'Dom');
+  const sundays = emptyCells.filter((c) => c.dayLabel === 'Dom');
   assert.ok(sundays.length >= 4);
   assert.ok(sundays.every((c) => c.classCount === 0 && c.totalBooked === 0));
 
-  const mondays = cells.filter((c) => c.dayLabel === 'Lun');
-  assert.ok(mondays.every((c) => c.classCount === 9 && c.totalBooked > 0));
+  const mondaysEmpty = emptyCells.filter((c) => c.dayLabel === 'Lun');
+  assert.ok(mondaysEmpty.every((c) => c.classCount === 9 && c.totalBooked === 0));
+
+  const mondaySessionId = jjClasses.find((c) => c.day === 'Lun' && c.time === '18:30')!.id;
+  const bookedClasses = reconcileRealClassBookings(jjClasses, [
+    { classId: mondaySessionId, memberId: 'mem-real-1', status: 'confirmada' },
+  ]);
+  const populatedCells = buildMonthlyCalendarGrid(2026, 11, bookedClasses);
+  const mondaysBooked = populatedCells.filter((c) => c.dayLabel === 'Lun');
+  assert.ok(mondaysBooked.every((c) => c.classCount === 9 && c.totalBooked === 1));
 });
 
 test('standalone app identity resolves coach-jiujitsu and coach-boxeo modes cleanly', () => {

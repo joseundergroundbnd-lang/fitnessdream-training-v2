@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   BellRing,
   Calendar,
   CalendarDays,
@@ -26,6 +27,7 @@ import type { User } from 'firebase/auth';
 import {
   BOXEO_BANNER_URL,
   BULL_AVATAR_URL,
+  COACH_BOXEO_AVATAR,
   DISCIPLINE_COACH_PROFILES,
   JIUJITSU_BANNER_URL,
   PEPE_SENSEI_AVATAR,
@@ -34,7 +36,6 @@ import {
   TORO_JIUJITSU_AVATAR,
 } from '../data/seedData';
 import type {
-  ClubMemberRecord,
   DirectMessage,
   GymClassSession,
   StaffEmployee,
@@ -58,6 +59,7 @@ import {
 } from '../utils/disciplineCoachLogic';
 import { buildStaffQrPayload, formatMinutesAsHours } from '../utils/direccionLogic';
 import { BrandLogo } from './BrandLogo';
+import { ClassAttendanceAnalyticsPanel } from './ClassAttendanceAnalyticsPanel';
 import { RealQrCode } from './RealQrCode';
 import { PWAInstallButton } from './PWAInstallPrompt';
 import type { SendDirectMessageResult } from './CoachMessageThread';
@@ -69,7 +71,6 @@ interface DisciplineCoachAppViewProps {
   classes: GymClassSession[];
   liveClassBookings: LiveClassBookingDoc[];
   liveMembers: LiveGymMember[];
-  localDemoMembers: ClubMemberRecord[];
   currentMemberProfile: {
     id: string;
     name: string;
@@ -87,7 +88,6 @@ interface DisciplineCoachAppViewProps {
   isLiveAdmin: boolean;
   isSigningIn: boolean;
   onSignInGoogle: () => Promise<void>;
-  onOpenDireccion?: () => void;
 }
 
 interface RosterStudent {
@@ -122,7 +122,6 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
   classes,
   liveClassBookings,
   liveMembers,
-  localDemoMembers,
   currentMemberProfile,
   directMessages,
   onSendDirectMessage,
@@ -133,7 +132,6 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
   isLiveAdmin,
   isSigningIn,
   onSignInGoogle,
-  onOpenDireccion,
 }) => {
   const isJiuJitsu = discipline === 'Jiu-Jitsu';
   const coachId = isJiuJitsu ? 'coach-jiujitsu' : 'coach-boxeo';
@@ -141,7 +139,7 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
   const employeeId = isJiuJitsu ? 'emp-pepe' : 'emp-diego';
   const bannerUrl = isJiuJitsu ? JIUJITSU_BANNER_URL : BOXEO_BANNER_URL;
   const toroMascotUrl = isJiuJitsu ? TORO_JIUJITSU_AVATAR : TORO_BOXEO_AVATAR;
-  const coachPortraitUrl = isJiuJitsu ? PEPE_SENSEI_AVATAR : TORO_BOXEO_AVATAR;
+  const coachPortraitUrl = isJiuJitsu ? PEPE_SENSEI_AVATAR : COACH_BOXEO_AVATAR;
   const appId = isJiuJitsu ? 'coach-jiujitsu' : 'coach-boxeo';
 
   const staffEmployee: StaffEmployee = useMemo(() => {
@@ -282,25 +280,7 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
       });
     }
 
-    // 4. Add local demo members who practice this discipline so the roster is never empty during testing
-    localDemoMembers.forEach((m, idx) => {
-      const matchesDiscipline =
-        m.plan === discipline ||
-        m.plan === 'Premium' ||
-        m.preferredActivity.toLowerCase().includes(isJiuJitsu ? 'jiu' : 'box') ||
-        idx < 4;
-      if (matchesDiscipline) {
-        upsert({
-          id: m.id,
-          name: m.name,
-          memberCode: m.memberTag,
-          avatarUrl: m.avatarUrl || BULL_AVATAR_URL,
-          planLabel: m.plan,
-        });
-      }
-    });
-
-    // 5. Also add anyone who has sent messages to this coachId
+    // 4. Also add anyone who has sent real messages to this coachId
     directMessages
       .filter((m) => m.coachId === coachId)
       .forEach((m) => {
@@ -325,8 +305,6 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
     directMessages,
     coachId,
     currentMemberProfile,
-    localDemoMembers,
-    isJiuJitsu,
   ]);
 
   // Helper to get enrolled students for a specific class session
@@ -385,26 +363,6 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
         confirmedAttendance:
           manualConfirmedKeys[key] !== undefined ? manualConfirmedKeys[key] : confirmedViaChat,
       });
-    }
-
-    // Deterministic preview roster from club students up to 5 samples when class has bookedCount > real bookings
-    if (enrolled.length < Math.min(5, session.bookedCount)) {
-      const seedOffset = session.id
-        .split('')
-        .reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-      const pool = disciplineStudents.filter((s) => !seen.has(s.id));
-      const needed = Math.min(pool.length, Math.min(5, session.bookedCount) - enrolled.length);
-      for (let i = 0; i < needed; i++) {
-        const picked = pool[(seedOffset + i) % pool.length];
-        if (!picked || seen.has(picked.id)) continue;
-        seen.add(picked.id);
-        const key = `${session.id}_${picked.id}`;
-        enrolled.push({
-          ...picked,
-          confirmedAttendance:
-            manualConfirmedKeys[key] !== undefined ? manualConfirmedKeys[key] : i < 3,
-        });
-      }
     }
 
     return enrolled;
@@ -544,24 +502,15 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
     }
   };
 
-  // Monthly calendar cells
-  const extraBookingsByClassId = useMemo(() => {
-    const map = new Map<string, number>();
-    activeLiveBookings.forEach((b) => {
-      map.set(b.classId, (map.get(b.classId) ?? 0) + 1);
-    });
-    return map;
-  }, [activeLiveBookings]);
-
+  // Monthly calendar cells (100% real reconciled bookings — no double counting)
   const monthlyCells = useMemo(
     () =>
       buildMonthlyCalendarGrid(
         calendarMonthDate.getFullYear(),
         calendarMonthDate.getMonth(),
-        disciplineClasses,
-        extraBookingsByClassId
+        disciplineClasses
       ),
-    [calendarMonthDate, disciplineClasses, extraBookingsByClassId]
+    [calendarMonthDate, disciplineClasses]
   );
 
   // Chat messages for this discipline coach
@@ -705,27 +654,35 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
 
         <div className="p-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center -space-x-2">
-            {roster.slice(0, 4).map((st) => (
-              <img
-                key={st.id}
-                src={st.avatarUrl}
-                alt={st.name}
-                referrerPolicy="no-referrer"
-                className="w-8 h-8 rounded-full object-cover border-2 border-[#10131C]"
-              />
-            ))}
-            {totalShown > 4 && (
-              <span className="w-8 h-8 rounded-full bg-[#192030] border-2 border-[#10131C] text-[10px] font-mono font-bold text-slate-200 flex items-center justify-center">
-                +{totalShown - 4}
-              </span>
+            {roster.length === 0 ? (
+              <span className="text-xs text-slate-500">Sin reservas aún</span>
+            ) : (
+              <>
+                {roster.slice(0, 4).map((st) => (
+                  <img
+                    key={st.id}
+                    src={st.avatarUrl}
+                    alt={st.name}
+                    referrerPolicy="no-referrer"
+                    className="w-8 h-8 rounded-full object-cover border-2 border-[#10131C]"
+                  />
+                ))}
+                {totalShown > 4 && (
+                  <span className="w-8 h-8 rounded-full bg-[#192030] border-2 border-[#10131C] text-[10px] font-mono font-bold text-slate-200 flex items-center justify-center">
+                    +{totalShown - 4}
+                  </span>
+                )}
+              </>
             )}
           </div>
 
           <div className="flex items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              {confirmedCount} confirm.
-            </span>
+            {roster.length > 0 && (
+              <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {confirmedCount} confirm.
+              </span>
+            )}
             <span className="text-red-400 font-bold">Ver lista</span>
           </div>
         </div>
@@ -791,8 +748,9 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
             })}
           </nav>
 
-          {/* Right Action Cluster: QR Turnstile + Clock */}
+          {/* Right Action Cluster: Install App + QR Turnstile */}
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact appId={appId} />
             <button
               type="button"
               onClick={() => setShowQrModal(true)}
@@ -916,19 +874,32 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
 
             {/* Mon–Sat Day Selector (Matching Reference Mockup Screen 2) */}
             <section className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-xl font-bold text-white">Mis Clases</h2>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('calendario');
-                    setCalendarViewMode('mensual');
-                  }}
-                  className="min-h-[40px] px-3 rounded-xl bg-white/6 hover:bg-white/12 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Calendar className="w-3.5 h-3.5 text-red-400" />
-                  Ver mes completo
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('calendario');
+                      setCalendarViewMode('semanal');
+                    }}
+                    className="min-h-[40px] px-3 rounded-xl bg-red-600/20 hover:bg-red-600/35 border border-red-500/40 text-xs font-bold text-red-200 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <BarChart3 className="w-3.5 h-3.5 text-red-400" />
+                    Gráfica aforo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('calendario');
+                      setCalendarViewMode('mensual');
+                    }}
+                    className="min-h-[40px] px-3 rounded-xl bg-white/6 hover:bg-white/12 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Calendar className="w-3.5 h-3.5 text-red-400" />
+                    Ver mes
+                  </button>
+                </div>
               </div>
 
               <div
@@ -1043,6 +1014,16 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Live Attendance & Occupancy Bar Chart (Día / Semana / Mes) */}
+            <ClassAttendanceAnalyticsPanel
+              classes={disciplineClasses}
+              liveBookings={activeLiveBookings}
+              lockedDiscipline={discipline}
+              accentTheme="crimson"
+              title={`Asistencia y Aforo · ${discipline}`}
+              subtitle="Compara asistencia real por día, semana o mes para detectar las clases con más y menos aforo."
+            />
 
             {calendarViewMode === 'semanal' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1208,50 +1189,62 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
             </div>
 
             <div className="rounded-2xl bg-[#10131C] border border-white/10 divide-y divide-white/8 overflow-hidden">
-              {filteredStudents.map((st) => {
-                const msgCount = coachMessages.filter(
-                  (m) =>
-                    m.memberId === st.id ||
-                    (st.id === currentMemberProfile.id && m.memberId === 'current-user')
-                ).length;
+              {filteredStudents.length === 0 ? (
+                <div className="p-8 text-center space-y-1.5">
+                  <Users className="w-8 h-8 text-slate-600 mx-auto" />
+                  <p className="text-sm font-bold text-slate-200">
+                    Sin alumnos registrados en {discipline} todavía
+                  </p>
+                  <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                    Cuando los socios contraten tu plan o reserven clase desde su App Socio aparecerán aquí automáticamente.
+                  </p>
+                </div>
+              ) : (
+                filteredStudents.map((st) => {
+                  const msgCount = coachMessages.filter(
+                    (m) =>
+                      m.memberId === st.id ||
+                      (st.id === currentMemberProfile.id && m.memberId === 'current-user')
+                  ).length;
 
-                return (
-                  <div
-                    key={st.id}
-                    className="p-3.5 sm:p-4 flex items-center justify-between gap-3 hover:bg-white/[0.03] transition-colors"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={st.avatarUrl}
-                        alt={st.name}
-                        referrerPolicy="no-referrer"
-                        className="w-11 h-11 rounded-full object-cover border border-white/15 shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-white truncate">{st.name}</p>
-                        <p className="text-xs text-slate-400 truncate">
-                          {st.planLabel} · {st.memberCode}
-                          {st.bookedClassIds.length > 0
-                            ? ` · ${st.bookedClassIds.length} reserva(s)`
-                            : ''}
-                        </p>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedChatStudentId(st.id);
-                        setActiveTab('chat');
-                      }}
-                      className="min-h-[44px] px-3.5 rounded-xl bg-red-600/20 hover:bg-red-600 border border-red-500/45 text-red-200 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                  return (
+                    <div
+                      key={st.id}
+                      className="p-3.5 sm:p-4 flex items-center justify-between gap-3 hover:bg-white/[0.03] transition-colors"
                     >
-                      <MessageSquare className="w-4 h-4" />
-                      <span>Chat{msgCount > 0 ? ` (${msgCount})` : ''}</span>
-                    </button>
-                  </div>
-                );
-              })}
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={st.avatarUrl}
+                          alt={st.name}
+                          referrerPolicy="no-referrer"
+                          className="w-11 h-11 rounded-full object-cover border border-white/15 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-white truncate">{st.name}</p>
+                          <p className="text-xs text-slate-400 truncate">
+                            {st.planLabel} · {st.memberCode}
+                            {st.bookedClassIds.length > 0
+                              ? ` · ${st.bookedClassIds.length} reserva(s)`
+                              : ''}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedChatStudentId(st.id);
+                          setActiveTab('chat');
+                        }}
+                        className="min-h-[44px] px-3.5 rounded-xl bg-red-600/20 hover:bg-red-600 border border-red-500/45 text-red-200 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                      >
+                        <MessageSquare className="w-4 h-4" />
+                        <span>Chat{msgCount > 0 ? ` (${msgCount})` : ''}</span>
+                      </button>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         )}
@@ -1627,7 +1620,7 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
                 </div>
               )}
 
-              {/* Sync & Standalone PWA Install */}
+              {/* Sync & Standalone PWA Install (External Instructor — No Dirección Access) */}
               <div className="pt-4 border-t border-white/10 flex flex-wrap items-center gap-3">
                 <PWAInstallButton appId={appId} />
                 {!authUser ? (
@@ -1637,22 +1630,13 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
                     onClick={() => void onSignInGoogle()}
                     className="min-h-[44px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold cursor-pointer"
                   >
-                    {isSigningIn ? 'Conectando...' : 'Conectar cuenta Google del Club'}
+                    {isSigningIn ? 'Conectando...' : 'Conectar cuenta Google'}
                   </button>
                 ) : (
                   <span className="text-xs text-emerald-400 flex items-center gap-1.5 font-semibold">
                     <ShieldCheck className="w-4 h-4" />
-                    Conectado ({authUser.email}){isLiveAdmin ? ' · Staff verificado' : ''}
+                    Conectado ({authUser.email}){isLiveAdmin ? ' · Sincronizado' : ''}
                   </span>
-                )}
-                {onOpenDireccion && isLiveAdmin && (
-                  <button
-                    type="button"
-                    onClick={onOpenDireccion}
-                    className="min-h-[44px] px-3.5 rounded-xl bg-white/8 hover:bg-white/15 text-xs font-semibold text-slate-200 cursor-pointer"
-                  >
-                    Abrir Dirección
-                  </button>
                 )}
               </div>
             </section>
@@ -1740,54 +1724,65 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
               </div>
 
               <div className="divide-y divide-white/8 rounded-2xl bg-[#090B10] border border-white/8 overflow-hidden">
-                {selectedSessionRoster.map((st) => {
-                  const confirmKey = `${selectedSession.id}_${st.id}`;
-                  return (
-                    <div
-                      key={st.id}
-                      className="p-3 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <img
-                          src={st.avatarUrl}
-                          alt={st.name}
-                          referrerPolicy="no-referrer"
-                          className="w-10 h-10 rounded-full object-cover border border-white/15 shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-white truncate">{st.name}</p>
-                          <p className="text-[11px] text-slate-400">{st.memberCode}</p>
+                {selectedSessionRoster.length === 0 ? (
+                  <div className="p-6 text-center space-y-1">
+                    <p className="text-sm font-bold text-slate-200">
+                      Sin alumnos inscritos en esta clase todavía
+                    </p>
+                    <p className="text-xs text-slate-400">
+                      En cuanto un socio reserve esta hora desde su App Socio aparecerá aquí al instante.
+                    </p>
+                  </div>
+                ) : (
+                  selectedSessionRoster.map((st) => {
+                    const confirmKey = `${selectedSession.id}_${st.id}`;
+                    return (
+                      <div
+                        key={st.id}
+                        className="p-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <img
+                            src={st.avatarUrl}
+                            alt={st.name}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-full object-cover border border-white/15 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-white truncate">{st.name}</p>
+                            <p className="text-[11px] text-slate-400">{st.memberCode}</p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setManualConfirmedKeys((prev) => ({
+                                ...prev,
+                                [confirmKey]: !st.confirmedAttendance,
+                              }))
+                            }
+                            className={`min-h-[38px] px-3 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer ${
+                              st.confirmedAttendance
+                                ? 'bg-emerald-600/25 border border-emerald-500/50 text-emerald-300'
+                                : 'bg-white/8 border border-white/15 text-slate-300'
+                            }`}
+                          >
+                            {st.confirmedAttendance ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                Confirmado
+                              </>
+                            ) : (
+                              'Pendiente'
+                            )}
+                          </button>
                         </div>
                       </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setManualConfirmedKeys((prev) => ({
-                              ...prev,
-                              [confirmKey]: !st.confirmedAttendance,
-                            }))
-                          }
-                          className={`min-h-[38px] px-3 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer ${
-                            st.confirmedAttendance
-                              ? 'bg-emerald-600/25 border border-emerald-500/50 text-emerald-300'
-                              : 'bg-white/8 border border-white/15 text-slate-300'
-                          }`}
-                        >
-                          {st.confirmedAttendance ? (
-                            <>
-                              <Check className="w-3.5 h-3.5" />
-                              Confirmado
-                            </>
-                          ) : (
-                            'Pendiente'
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
             </div>
 

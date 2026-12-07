@@ -1,8 +1,8 @@
 {
   "id": "/?mode=coach-jiujitsu",
   "name": "Sensei Pepe · SIN EGO Jiu-Jitsu",
-  "short_name": "Jiu-Jitsu",
-  "description": "App oficial del Coach de Jiu-Jitsu (Sensei Pepe · SIN EGO BJJ) en FitnessDreams Benidorm: acceso QR, calendario semanal y mensual de clases, reservas y chat con alumnos.",
+  "short_name": "Sensei Pepe",
+  "description": "App independiente de Sensei Pepe (SIN EGO Brazilian Jiu-Jitsu · FitnessDreams): acceso QR, calendario de clases, asistencia y chat con alumnos.",
   "theme_color": "#07080C",
   "background_color": "#07080C",
   "display": "standalone",
@@ -11,16 +11,22 @@
   "scope": "/",
   "icons": [
     {
-      "src": "/assets/aistudio/sinego_d71726c8.jpeg",
-      "sizes": "512x512",
-      "type": "image/jpeg",
-      "purpose": "any"
-    },
-    {
-      "src": "/icon-coach-javi-192.png",
+      "src": "/icon-coach-jiujitsu-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "/icon-coach-jiujitsu-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-coach-jiujitsu-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

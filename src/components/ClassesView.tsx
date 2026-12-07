@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CalendarCheck,
   Check,
+  CheckCircle2,
   Clock,
   Lock,
   MessageSquare,
@@ -13,7 +14,10 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import {
+  COACH_BOXEO_AVATAR,
+  DISCIPLINE_COACH_PROFILES,
   PEPE_SENSEI_AVATAR,
   SINEGO_LOGO_URL,
   TORO_BOXEO_AVATAR,
@@ -24,16 +28,20 @@ import type {
   AccountingTransaction,
   ClassCancellationRecord,
   ClassDiscipline,
+  DirectMessage,
   GymClassSession,
   MemberProfile,
 } from '../types/gym';
 import { evaluateMemberClassDisciplineAccess } from '../utils/accountingLogic';
 import {
   WEEK_DAYS_MON_SAT,
+  buildStudentConfirmAttendanceReply,
   getCurrentWeekDatesMonSat,
   getDayLabelFromDate,
   isMorningClassTime,
 } from '../utils/disciplineCoachLogic';
+import type { NotificationPermissionState } from '../utils/notifications';
+import { CoachMessageThread, type SendDirectMessageResult } from './CoachMessageThread';
 
 interface ClassesViewProps {
   classes: GymClassSession[];
@@ -42,7 +50,15 @@ interface ClassesViewProps {
   cancellationHistory: ClassCancellationRecord[];
   onBookClass: (classId: string) => string | null;
   onCancelClass: (classId: string, reason: string) => string | null;
-  onOpenDisciplineChat?: (coachId: 'coach-jiujitsu' | 'coach-boxeo') => void;
+  directMessages: DirectMessage[];
+  onSendDirectMessage: (
+    msg: Omit<DirectMessage, 'id' | 'timestampLabel'>
+  ) => Promise<SendDirectMessageResult | void> | SendDirectMessageResult | void;
+  authUser?: User | null;
+  onSignInGoogle?: () => Promise<void>;
+  notificationPermission?: NotificationPermissionState;
+  onRequestNotificationPermission?: () => Promise<void>;
+  onTestNotification?: () => Promise<void>;
 }
 
 const DISCIPLINE_CARDS: {
@@ -51,6 +67,7 @@ const DISCIPLINE_CARDS: {
   coachLabel: string;
   avatar: string;
   coachAvatar?: string;
+  coachChatId?: 'coach-jiujitsu' | 'coach-boxeo';
   academyLogo?: string;
 }[] = [
   {
@@ -59,6 +76,7 @@ const DISCIPLINE_CARDS: {
     coachLabel: 'Sensei Pepe',
     avatar: TORO_JIUJITSU_AVATAR,
     coachAvatar: PEPE_SENSEI_AVATAR,
+    coachChatId: 'coach-jiujitsu',
     academyLogo: SINEGO_LOGO_URL,
   },
   {
@@ -66,6 +84,8 @@ const DISCIPLINE_CARDS: {
     subtitle: 'Ring, sacos y manoplas · Lun–Sáb (9 clases/día)',
     coachLabel: 'Coach Diego Morales',
     avatar: TORO_BOXEO_AVATAR,
+    coachAvatar: COACH_BOXEO_AVATAR,
+    coachChatId: 'coach-boxeo',
   },
   {
     discipline: 'Jumping Fitness',
@@ -98,7 +118,13 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
   cancellationHistory,
   onBookClass,
   onCancelClass,
-  onOpenDisciplineChat,
+  directMessages,
+  onSendDirectMessage,
+  authUser,
+  onSignInGoogle,
+  notificationPermission,
+  onRequestNotificationPermission,
+  onTestNotification,
 }) => {
   const [selectedDiscipline, setSelectedDiscipline] = useState<ClassDiscipline>('Jiu-Jitsu');
   const [selectedDay, setSelectedDay] = useState<GymClassSession['day'] | 'ALL'>(() => {
@@ -110,6 +136,11 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
     isError?: boolean;
     chatCoachId?: 'coach-jiujitsu' | 'coach-boxeo';
   } | null>(null);
+
+  // Independent martial-arts instructor chat modal (completely separate from Gym Coaches)
+  const [activeCoachChatId, setActiveCoachChatId] = useState<
+    'coach-jiujitsu' | 'coach-boxeo' | null
+  >(null);
 
   // Cancellation modal state
   const [cancellingSession, setCancellingSession] = useState<GymClassSession | null>(null);
@@ -233,6 +264,17 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
     const isLocked = !activeAccess.allowed && !session.isBookedByUser;
     const fillPct = Math.round((session.bookedCount / session.capacity) * 100);
     const isJiuJitsu = session.discipline === 'Jiu-Jitsu';
+    const isBoxeo = session.discipline === 'Boxeo';
+    const sessionCoachChatId: 'coach-jiujitsu' | 'coach-boxeo' | null = isJiuJitsu
+      ? 'coach-jiujitsu'
+      : isBoxeo
+        ? 'coach-boxeo'
+        : null;
+    const sessionCoachPhoto = isJiuJitsu
+      ? PEPE_SENSEI_AVATAR
+      : isBoxeo
+        ? COACH_BOXEO_AVATAR
+        : null;
 
     return (
       <article
@@ -270,13 +312,31 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
                 </span>
               </p>
             </div>
-            {isJiuJitsu && (
-              <img
-                src={PEPE_SENSEI_AVATAR}
-                alt="Sensei Pepe con kimono de Jiu-Jitsu"
-                referrerPolicy="no-referrer"
-                className="w-11 h-11 rounded-xl object-cover object-top border border-red-500/45 shrink-0"
-              />
+            {sessionCoachPhoto && sessionCoachChatId && (
+              <button
+                type="button"
+                onClick={() => setActiveCoachChatId(sessionCoachChatId)}
+                title={`Abrir chat directo con ${session.instructor}`}
+                aria-label={`Abrir chat directo con ${session.instructor}`}
+                className="relative group shrink-0 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 cursor-pointer"
+              >
+                <img
+                  src={sessionCoachPhoto}
+                  alt={
+                    isJiuJitsu
+                      ? 'Sensei Pepe con kimono blanco de Jiu-Jitsu'
+                      : 'Coach Diego Morales de Boxeo'
+                  }
+                  referrerPolicy="no-referrer"
+                  className="w-12 h-12 rounded-xl object-cover object-top border-2 border-red-500/60 group-hover:border-red-400 transition-colors"
+                />
+                <span
+                  aria-hidden="true"
+                  className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-red-600 border border-[#0D121B] flex items-center justify-center shadow"
+                >
+                  <MessageSquare className="w-2.5 h-2.5 text-white" />
+                </span>
+              </button>
             )}
           </div>
 
@@ -471,15 +531,37 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
         })}
       </div>
 
-      {/* Instructor & Academy Highlight Strip */}
+      {/* Instructor & Academy Highlight Strip (Tap professor photo for independent chat) */}
       <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">
-          <img
-            src={activeDisciplineCard.coachAvatar ?? activeDisciplineCard.avatar}
-            alt={`Monitor ${activeDisciplineCard.coachLabel}`}
-            referrerPolicy="no-referrer"
-            className="w-14 h-14 rounded-xl object-cover object-top border border-white/20 shrink-0"
-          />
+          {activeDisciplineCard.coachChatId ? (
+            <button
+              type="button"
+              onClick={() => setActiveCoachChatId(activeDisciplineCard.coachChatId!)}
+              aria-label={`Pulsa en la foto para chatear con ${activeDisciplineCard.coachLabel}`}
+              className="relative group shrink-0 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 cursor-pointer"
+            >
+              <img
+                src={activeDisciplineCard.coachAvatar ?? activeDisciplineCard.avatar}
+                alt={`Monitor ${activeDisciplineCard.coachLabel}`}
+                referrerPolicy="no-referrer"
+                className="w-16 h-16 rounded-xl object-cover object-top border-2 border-red-500/75 group-hover:scale-105 transition-transform"
+              />
+              <span
+                aria-hidden="true"
+                className="absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-full bg-red-600 border-2 border-[#0D121B] flex items-center justify-center shadow"
+              >
+                <MessageSquare className="w-3 h-3 text-white" />
+              </span>
+            </button>
+          ) : (
+            <img
+              src={activeDisciplineCard.coachAvatar ?? activeDisciplineCard.avatar}
+              alt={`Monitor ${activeDisciplineCard.coachLabel}`}
+              referrerPolicy="no-referrer"
+              className="w-14 h-14 rounded-xl object-cover object-top border border-white/20 shrink-0"
+            />
+          )}
           <div className="min-w-0">
             <p className="text-xs font-semibold text-[#33C1FF]">
               {selectedDiscipline === 'Jiu-Jitsu'
@@ -492,7 +574,9 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
               Monitor: {activeDisciplineCard.coachLabel}
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              4 clases por la mañana (09:00–13:00) y 5 clases por la tarde (16:00–22:00) de Lunes a Sábado.
+              {activeDisciplineCard.coachChatId
+                ? 'Pulsa en la foto del profesor para abrir su chat privado (independiente del chat de sala).'
+                : '4 clases por la mañana (09:00–13:00) y 5 clases por la tarde (16:00–22:00) de Lunes a Sábado.'}
             </p>
           </div>
         </div>
@@ -506,21 +590,16 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
               className="w-12 h-12 rounded-full object-cover border border-red-500/50 bg-white shrink-0"
             />
           )}
-          {onOpenDisciplineChat &&
-            (selectedDiscipline === 'Jiu-Jitsu' || selectedDiscipline === 'Boxeo') && (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenDisciplineChat(
-                    selectedDiscipline === 'Jiu-Jitsu' ? 'coach-jiujitsu' : 'coach-boxeo'
-                  )
-                }
-                className="min-h-[44px] px-4 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-xs font-bold text-white flex items-center gap-2 cursor-pointer whitespace-nowrap"
-              >
-                <MessageSquare className="w-4 h-4 text-[#33C1FF]" />
-                Chat con {selectedDiscipline === 'Jiu-Jitsu' ? 'Sensei Pepe' : 'Coach Diego'}
-              </button>
-            )}
+          {activeDisciplineCard.coachChatId && (
+            <button
+              type="button"
+              onClick={() => setActiveCoachChatId(activeDisciplineCard.coachChatId!)}
+              className="min-h-[44px] px-4 rounded-xl bg-red-600 hover:bg-red-500 text-xs font-bold text-white flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <MessageSquare className="w-4 h-4" />
+              Chat con {selectedDiscipline === 'Jiu-Jitsu' ? 'Sensei Pepe' : 'Coach Diego'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -557,11 +636,11 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
           }`}
         >
           <span>{notice.text}</span>
-          {notice.chatCoachId && onOpenDisciplineChat && (
+          {notice.chatCoachId && (
             <button
               type="button"
-              onClick={() => onOpenDisciplineChat(notice.chatCoachId!)}
-              className="min-h-[38px] px-3.5 rounded-lg bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              onClick={() => setActiveCoachChatId(notice.chatCoachId!)}
+              className="min-h-[38px] px-3.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <MessageSquare className="w-3.5 h-3.5" />
               Abrir chat
@@ -789,6 +868,104 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* Dedicated Independent Martial-Arts Coach Chat Modal (Separate from Gym Coaches) */}
+      {activeCoachChatId && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Chat directo con ${DISCIPLINE_COACH_PROFILES[activeCoachChatId].name}`}
+        >
+          <div className="w-full max-w-2xl max-h-[92vh] rounded-t-3xl sm:rounded-3xl bg-[#0D121B] border border-red-500/45 overflow-hidden flex flex-col shadow-2xl">
+            {/* Modal Header */}
+            <div className="p-4 sm:p-5 bg-[#080B12] border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <img
+                  src={DISCIPLINE_COACH_PROFILES[activeCoachChatId].avatarUrl}
+                  alt={DISCIPLINE_COACH_PROFILES[activeCoachChatId].name}
+                  referrerPolicy="no-referrer"
+                  className="w-12 h-12 rounded-xl object-cover object-top border-2 border-red-500/75 shrink-0"
+                />
+                {activeCoachChatId === 'coach-jiujitsu' && (
+                  <img
+                    src={SINEGO_LOGO_URL}
+                    alt="Logo SIN EGO Jiu-Jitsu"
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-10 rounded-full object-cover bg-white border border-red-500/50 shrink-0 hidden sm:block"
+                  />
+                )}
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-red-400">
+                    {activeCoachChatId === 'coach-jiujitsu'
+                      ? 'Chat privado · SIN EGO Jiu-Jitsu'
+                      : 'Chat privado · FitnessDreams Boxeo'}
+                  </p>
+                  <h3 className="text-base sm:text-lg font-bold text-white truncate">
+                    {DISCIPLINE_COACH_PROFILES[activeCoachChatId].name}
+                  </h3>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    Independiente del chat de entrenadores de sala
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveCoachChatId(null)}
+                aria-label="Cerrar chat del profesor"
+                className="min-h-[44px] min-w-[44px] rounded-xl bg-white/8 hover:bg-white/15 text-slate-200 flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Quick Attendance Confirm Bar + Thread */}
+            <div className="p-4 overflow-y-auto space-y-3 flex-1">
+              <div className="rounded-xl bg-red-950/35 border border-red-500/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+                <p className="text-xs text-slate-200">
+                  Aquí recibes el «OK, let&apos;s fight!!!» al reservar y los avisos de confirmación antes de clase.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const disc = activeCoachChatId === 'coach-jiujitsu' ? 'Jiu-Jitsu' : 'Boxeo';
+                    void onSendDirectMessage({
+                      coachId: activeCoachChatId,
+                      memberId: 'current-user',
+                      senderRole: 'member',
+                      senderName: profile.name,
+                      senderAvatar: profile.avatarUrl,
+                      kind: 'text',
+                      text: buildStudentConfirmAttendanceReply(disc),
+                      topicTag: 'Seguimiento',
+                    });
+                    showNotice('¡Asistencia confirmada con tu monitor!');
+                  }}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  Confirmo asistencia ✅
+                </button>
+              </div>
+
+              <CoachMessageThread
+                viewerRole="member"
+                coach={DISCIPLINE_COACH_PROFILES[activeCoachChatId]}
+                memberId="current-user"
+                memberName={profile.name}
+                memberAvatar={profile.avatarUrl}
+                messages={directMessages}
+                onSendMessage={onSendDirectMessage}
+                isCloudConnected={Boolean(authUser)}
+                onConnectGoogle={onSignInGoogle}
+                notificationPermission={notificationPermission}
+                onRequestNotificationPermission={onRequestNotificationPermission}
+                onTestNotification={onTestNotification}
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>
