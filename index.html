@@ -29,15 +29,38 @@
           var params = new URLSearchParams(window.location.search || '');
           var mode = (params.get('mode') || '').trim().toLowerCase();
           var coach = (params.get('coach') || '').trim().toLowerCase();
+          var path = (window.location.pathname || '').replace(/\/+$/, '').toLowerCase();
           var cfg = null;
-          if (mode === 'coach-javi' || (mode === 'coach' && coach !== 'joel' && coach !== 'coach-joel')) {
+          if (
+            mode === 'coach-jiujitsu' ||
+            mode === 'jiujitsu' ||
+            mode === 'pepe' ||
+            (mode === 'coach' && (coach === 'pepe' || coach === 'jiujitsu' || coach === 'coach-jiujitsu')) ||
+            path === '/jiujitsu' ||
+            path === '/coach-jiujitsu'
+          ) {
             cfg = {
-              title: 'Coach Javi · FitnessDreams',
-              shortName: 'Coach Javi',
-              manifest: '/manifest-coach-javi.webmanifest',
-              apple: '/icon-coach-javi-180.png',
-              i192: '/icon-coach-javi-192.png',
-              i512: '/icon-coach-javi-512.png'
+              title: 'SIN EGO Jiu-Jitsu · Sensei Pepe · FitnessDreams',
+              shortName: 'Sensei Pepe',
+              manifest: '/manifest-coach-jiujitsu.webmanifest',
+              apple: '/icon-coach-jiujitsu-180.png',
+              i192: '/icon-coach-jiujitsu-192.png',
+              i512: '/icon-coach-jiujitsu-512.png'
+            };
+          } else if (
+            mode === 'coach-boxeo' ||
+            mode === 'boxeo' ||
+            (mode === 'coach' && (coach === 'boxeo' || coach === 'diego' || coach === 'coach-boxeo')) ||
+            path === '/boxeo' ||
+            path === '/coach-boxeo'
+          ) {
+            cfg = {
+              title: 'Coach Boxeo · FitnessDreams Benidorm',
+              shortName: 'Coach Boxeo',
+              manifest: '/manifest-coach-boxeo.webmanifest',
+              apple: '/icon-coach-boxeo-180.png',
+              i192: '/icon-coach-boxeo-192.png',
+              i512: '/icon-coach-boxeo-512.png'
             };
           } else if (mode === 'coach-joel' || (mode === 'coach' && (coach === 'joel' || coach === 'coach-joel'))) {
             cfg = {
@@ -47,6 +70,15 @@
               apple: '/icon-coach-joel-180.png',
               i192: '/icon-coach-joel-192.png',
               i512: '/icon-coach-joel-512.png'
+            };
+          } else if (mode === 'coach-javi' || mode === 'coach') {
+            cfg = {
+              title: 'Coach Javi · FitnessDreams',
+              shortName: 'Coach Javi',
+              manifest: '/manifest-coach-javi.webmanifest',
+              apple: '/icon-coach-javi-180.png',
+              i192: '/icon-coach-javi-192.png',
+              i512: '/icon-coach-javi-512.png'
             };
           } else if (mode === 'direccion' || mode === 'lector') {
             cfg = {

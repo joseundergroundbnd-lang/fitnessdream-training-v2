@@ -391,6 +391,10 @@ function loadInitialState(): PersistedState {
   const params =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const modeParam = params?.get('mode');
+  const cleanPath =
+    typeof window !== 'undefined'
+      ? window.location.pathname.replace(/\/+$/, '').toLowerCase()
+      : '';
   const urlCoachId = getInitialCoachIdFromUrl();
   const autostart =
     params?.get('autostart') === '1' ||
@@ -400,7 +404,11 @@ function loadInitialState(): PersistedState {
     modeParam === 'coach-javi' ||
     modeParam === 'coach-joel' ||
     modeParam === 'coach-jiujitsu' ||
-    modeParam === 'coach-boxeo';
+    modeParam === 'coach-boxeo' ||
+    cleanPath === '/jiujitsu' ||
+    cleanPath === '/coach-jiujitsu' ||
+    cleanPath === '/boxeo' ||
+    cleanPath === '/coach-boxeo';
 
   const defaults: PersistedState = {
     activeCoachId: urlCoachId ?? COACH_TEAM[0].id,

@@ -164,15 +164,33 @@ const APP_CONFIGS: Record<StandaloneAppId, StandaloneAppConfig> = {
  * Resolves which standalone app (Socio, Coaches, Jiu-Jitsu, Boxeo, Dirección, Lector QR) is active
  * purely from the URL query string.
  */
-export function resolveStandaloneAppId(search: string): StandaloneAppId {
+export function resolveStandaloneAppId(search: string, pathname?: string): StandaloneAppId {
   const params = new URLSearchParams(search || '');
   const mode = (params.get('mode') || '').trim().toLowerCase();
   const coach = (params.get('coach') || '').trim().toLowerCase();
+  const rawPath =
+    pathname !== undefined
+      ? pathname
+      : typeof window !== 'undefined'
+        ? window.location.pathname
+        : '';
+  const cleanPath = rawPath.replace(/\/+$/, '').toLowerCase();
 
-  if (mode === 'coach-jiujitsu' || mode === 'jiujitsu' || mode === 'pepe') {
+  if (
+    mode === 'coach-jiujitsu' ||
+    mode === 'jiujitsu' ||
+    mode === 'pepe' ||
+    cleanPath === '/jiujitsu' ||
+    cleanPath === '/coach-jiujitsu'
+  ) {
     return 'coach-jiujitsu';
   }
-  if (mode === 'coach-boxeo' || mode === 'boxeo') {
+  if (
+    mode === 'coach-boxeo' ||
+    mode === 'boxeo' ||
+    cleanPath === '/boxeo' ||
+    cleanPath === '/coach-boxeo'
+  ) {
     return 'coach-boxeo';
   }
   if (mode === 'coach-javi') return 'coach-javi';
