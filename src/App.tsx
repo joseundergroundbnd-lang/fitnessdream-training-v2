@@ -67,6 +67,7 @@ import {
   fetchDailyCashClosuresFromServer,
   fetchLiveMemberInvoicesFromServer,
   fetchLiveMemberPrivateContact,
+  fetchLiveMemberSelfFromServer,
   fetchLiveMessagesFromServer,
   fetchMemberOwnPaymentsFromServer,
   logLiveWorkoutSession,
@@ -1428,6 +1429,25 @@ export default function App() {
           }),
         ]);
       } else {
+        void fetchLiveMemberSelfFromServer(authUser.uid)
+          .then((freshSelf) => {
+            if (!freshSelf) return;
+            setState((prev) => ({
+              ...prev,
+              profile: {
+                ...prev.profile,
+                feeStatus: freshSelf.feeStatus,
+                paidUntilDateIso: freshSelf.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
+                tier: freshSelf.tier,
+                monthlyFee: freshSelf.monthlyFee,
+                qrBlocked: Boolean(freshSelf.qrBlocked),
+                qrBlockedReason: freshSelf.qrBlockedReason,
+                qrBlockedAtIso: freshSelf.qrBlockedAtIso,
+                qrBlockedBy: freshSelf.qrBlockedBy,
+              },
+            }));
+          })
+          .catch(() => {});
         void fetchMemberOwnPaymentsFromServer(authUser.uid, {
           receptionSourceId: profileRef.current.receptionSourceId,
           memberCode: profileRef.current.founderNumber,
@@ -1469,6 +1489,30 @@ export default function App() {
       })
       .catch(() => {});
   }, [authUser, isLiveAdmin]);
+
+  // Whenever a signed-in member opens their QR Pass modal, verify live qrBlocked & fee status directly from Firestore
+  useEffect(() => {
+    if (!isAccessModalOpen || !authUser) return;
+    void fetchLiveMemberSelfFromServer(authUser.uid)
+      .then((freshSelf) => {
+        if (!freshSelf) return;
+        setState((prev) => ({
+          ...prev,
+          profile: {
+            ...prev.profile,
+            feeStatus: freshSelf.feeStatus,
+            paidUntilDateIso: freshSelf.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
+            tier: freshSelf.tier,
+            monthlyFee: freshSelf.monthlyFee,
+            qrBlocked: Boolean(freshSelf.qrBlocked),
+            qrBlockedReason: freshSelf.qrBlockedReason,
+            qrBlockedAtIso: freshSelf.qrBlockedAtIso,
+            qrBlockedBy: freshSelf.qrBlockedBy,
+          },
+        }));
+      })
+      .catch(() => {});
+  }, [isAccessModalOpen, authUser]);
 
   // Auto-upload any locally created walk-in members (local_pilot_*) WITH THEIR PHOTO & SETTINGS to Firestore once an authorized gym/coach account connects
   useEffect(() => {
@@ -2405,14 +2449,21 @@ export default function App() {
     const cleanReason = params.blocked ? (params.reason?.trim() || undefined) : undefined;
 
     if (effectiveAdmin) {
-      await setLiveMemberQrBlock(memberId, {
+      const targetSnapshot =
+        liveMembers.find((m) => m.id === memberId) ??
+        localDemoMembers.find((m) => m.id === memberId);
+      const result = await setLiveMemberQrBlock(memberId, {
         blocked: params.blocked,
         reason: cleanReason,
         blockedByName,
+        memberCode: targetSnapshot?.memberCode,
       });
       setLiveMembers((prev) =>
         prev.map((m) =>
-          m.id === memberId || m.receptionSourceId === memberId
+          m.id === memberId ||
+          m.id === result.resolvedMemberId ||
+          m.receptionSourceId === memberId ||
+          (targetSnapshot?.memberCode && m.memberCode === targetSnapshot.memberCode)
             ? {
                 ...m,
                 qrBlocked: params.blocked,

@@ -638,6 +638,19 @@ function hydrateLiveMemberFromSnapshot(
     linkedEmailKey:
       typeof data.linkedEmailKey === 'string' ? data.linkedEmailKey : undefined,
     privacyConsents: parsePrivacyConsents(data.privacyConsents),
+    qrBlocked: data.qrBlocked === true ? true : false,
+    qrBlockedReason:
+      typeof data.qrBlockedReason === 'string' && data.qrBlockedReason.trim()
+        ? data.qrBlockedReason.trim()
+        : undefined,
+    qrBlockedAtIso:
+      typeof data.qrBlockedAtIso === 'string' && data.qrBlockedAtIso.trim()
+        ? data.qrBlockedAtIso.trim()
+        : undefined,
+    qrBlockedBy:
+      typeof data.qrBlockedBy === 'string' && data.qrBlockedBy.trim()
+        ? data.qrBlockedBy.trim()
+        : undefined,
     email: fallbackEmail,
     phone: fallbackPhone,
   };
@@ -904,6 +917,19 @@ async function upsertSignedInMemberProfileInternal(
         linkedEmailKey:
           typeof data.linkedEmailKey === 'string' ? data.linkedEmailKey : undefined,
         privacyConsents: parsePrivacyConsents(data.privacyConsents),
+        qrBlocked: data.qrBlocked === true ? true : false,
+        qrBlockedReason:
+          typeof data.qrBlockedReason === 'string' && data.qrBlockedReason.trim()
+            ? data.qrBlockedReason.trim()
+            : undefined,
+        qrBlockedAtIso:
+          typeof data.qrBlockedAtIso === 'string' && data.qrBlockedAtIso.trim()
+            ? data.qrBlockedAtIso.trim()
+            : undefined,
+        qrBlockedBy:
+          typeof data.qrBlockedBy === 'string' && data.qrBlockedBy.trim()
+            ? data.qrBlockedBy.trim()
+            : undefined,
         email: cleanEmail,
         phone: cleanPhone,
       };
@@ -970,6 +996,19 @@ async function upsertSignedInMemberProfileInternal(
         linkedEmailKey:
           typeof data.linkedEmailKey === 'string' ? data.linkedEmailKey : undefined,
         privacyConsents: cleanConsents ?? parsePrivacyConsents(data.privacyConsents),
+        qrBlocked: data.qrBlocked === true ? true : false,
+        qrBlockedReason:
+          typeof data.qrBlockedReason === 'string' && data.qrBlockedReason.trim()
+            ? data.qrBlockedReason.trim()
+            : undefined,
+        qrBlockedAtIso:
+          typeof data.qrBlockedAtIso === 'string' && data.qrBlockedAtIso.trim()
+            ? data.qrBlockedAtIso.trim()
+            : undefined,
+        qrBlockedBy:
+          typeof data.qrBlockedBy === 'string' && data.qrBlockedBy.trim()
+            ? data.qrBlockedBy.trim()
+            : undefined,
         email: cleanEmail,
         phone: cleanPhone,
       };
@@ -1066,6 +1105,19 @@ async function upsertSignedInMemberProfileInternal(
       assignedCoach: String(data.assignedCoach ?? 'Javi Busta'),
       isRealMember: Boolean(data.isRealMember ?? true),
       privacyConsents: cleanConsents ?? parsePrivacyConsents(data.privacyConsents),
+      qrBlocked: data.qrBlocked === true ? true : false,
+      qrBlockedReason:
+        typeof data.qrBlockedReason === 'string' && data.qrBlockedReason.trim()
+          ? data.qrBlockedReason.trim()
+          : undefined,
+      qrBlockedAtIso:
+        typeof data.qrBlockedAtIso === 'string' && data.qrBlockedAtIso.trim()
+          ? data.qrBlockedAtIso.trim()
+          : undefined,
+      qrBlockedBy:
+        typeof data.qrBlockedBy === 'string' && data.qrBlockedBy.trim()
+          ? data.qrBlockedBy.trim()
+          : undefined,
       email: cleanEmail,
       phone: cleanPhone,
     };
@@ -1410,11 +1462,29 @@ export async function setLiveMemberQrBlock(
     blocked: boolean;
     reason?: string;
     blockedByName?: string;
+    memberCode?: string;
   }
 ): Promise<{ resolvedMemberId: string; qrBlocked: boolean; qrBlockedReason: string; qrBlockedAtIso: string; qrBlockedBy: string }> {
   const cleanId = sanitizeId(memberId);
+  let targetMemberCode = params.memberCode?.trim() ? sanitizeMemberCode(params.memberCode.trim()) : '';
+  let targetReceptionSourceId = '';
+  try {
+    const initialSnap = await getDoc(doc(db, 'members', cleanId));
+    if (initialSnap.exists()) {
+      const d = initialSnap.data();
+      if (!targetMemberCode && typeof d.memberCode === 'string' && d.memberCode.trim()) {
+        targetMemberCode = sanitizeMemberCode(d.memberCode.trim());
+      }
+      if (typeof d.receptionSourceId === 'string' && d.receptionSourceId.trim()) {
+        targetReceptionSourceId = sanitizeId(d.receptionSourceId.trim());
+      }
+    }
+  } catch {
+    // proceed with cleanId
+  }
+
   const resolvedId = cleanId.startsWith('pilot_')
-    ? await resolveClaimedUidForPilotMember(cleanId)
+    ? await resolveClaimedUidForPilotMember(cleanId, targetMemberCode || undefined)
     : cleanId;
   const nowIso = new Date().toISOString();
   const cleanReason = params.blocked
@@ -1442,9 +1512,26 @@ export async function setLiveMemberQrBlock(
       updateDoc(doc(db, 'members', resolvedId), payload),
       params.blocked ? 'bloquear el QR del socio' : 'desbloquear el QR del socio'
     );
-    if (resolvedId !== cleanId) {
-      void updateDoc(doc(db, 'members', cleanId), payload).catch(() => {});
+    const mirrorIds = new Set<string>();
+    if (resolvedId !== cleanId) mirrorIds.add(cleanId);
+    if (targetReceptionSourceId && targetReceptionSourceId !== resolvedId) {
+      mirrorIds.add(targetReceptionSourceId);
     }
+    if (targetMemberCode) {
+      try {
+        const sameCodeSnap = await getDocs(
+          query(collection(db, 'members'), where('memberCode', '==', targetMemberCode), limit(6))
+        );
+        for (const docSnap of sameCodeSnap.docs) {
+          if (docSnap.id !== resolvedId) mirrorIds.add(docSnap.id);
+        }
+      } catch {
+        // ignore secondary code lookup failure
+      }
+    }
+    await Promise.allSettled(
+      Array.from(mirrorIds).map((extraId) => updateDoc(doc(db, 'members', extraId), payload))
+    );
     const linkPatch: Record<string, unknown> = {
       qrBlocked: Boolean(params.blocked),
       qrBlockedReason: cleanReason,
@@ -2201,12 +2288,42 @@ export function subscribeLiveMemberSelf(
           typeof d.linkedEmailKey === 'string' && d.linkedEmailKey.trim()
             ? d.linkedEmailKey.trim()
             : undefined,
+        privacyConsents: parsePrivacyConsents(d.privacyConsents),
+        qrBlocked: d.qrBlocked === true ? true : false,
+        qrBlockedReason:
+          typeof d.qrBlockedReason === 'string' && d.qrBlockedReason.trim()
+            ? d.qrBlockedReason.trim()
+            : undefined,
+        qrBlockedAtIso:
+          typeof d.qrBlockedAtIso === 'string' && d.qrBlockedAtIso.trim()
+            ? d.qrBlockedAtIso.trim()
+            : undefined,
+        qrBlockedBy:
+          typeof d.qrBlockedBy === 'string' && d.qrBlockedBy.trim()
+            ? d.qrBlockedBy.trim()
+            : undefined,
       });
     },
     (error) => {
       console.error(`[FitnessDreams] Error suscripción ${path}:`, error);
     }
   );
+}
+
+/**
+ * Direct server-first fetch of the signed-in member's own /members/{uid} document
+ * so mobile wakeups / foreground switches immediately reflect QR blocks & fee updates.
+ */
+export async function fetchLiveMemberSelfFromServer(uid: string): Promise<LiveGymMember | null> {
+  const cleanUid = sanitizeId(uid);
+  if (!cleanUid) return null;
+  try {
+    const snap = await getDocFromServer(doc(db, 'members', cleanUid));
+    if (!snap.exists()) return null;
+    return mapMemberDocToLiveGymMember(snap).member;
+  } catch {
+    return null;
+  }
 }
 
 function deduplicateSupersededWalkIns(list: LiveGymMember[]): LiveGymMember[] {
@@ -5026,6 +5143,10 @@ async function claimReceptionMemberWithGoogleInternal(
     receptionSourceId: effectiveLink.memberId,
     linkedEmailKey: effectiveLink.emailKey,
     privacyConsents: resolvedConsents,
+    qrBlocked: Boolean(effectiveLink.qrBlocked),
+    qrBlockedReason: effectiveLink.qrBlockedReason,
+    qrBlockedAtIso: effectiveLink.qrBlockedAtIso,
+    qrBlockedBy: effectiveLink.qrBlockedBy,
     email: effectiveLink.email,
     phone: effectiveLink.phone,
   };
