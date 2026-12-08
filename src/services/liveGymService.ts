@@ -535,11 +535,140 @@ export async function removeAuthorizedStaffEmail(staffId: string): Promise<void>
   }
 }
 
+const inFlightMemberSyncByUid = new Map<string, Promise<LiveGymMember>>();
+
+async function resolveClaimedUidForPilotMember(
+  rawMemberId: string | undefined,
+  rawMemberCode?: string | undefined
+): Promise<string> {
+  const cleanTargetId = rawMemberId?.trim() ? sanitizeId(rawMemberId.trim()) : '';
+  if (!cleanTargetId || !cleanTargetId.startsWith('pilot_')) {
+    return cleanTargetId;
+  }
+  const normalizedCode = rawMemberCode?.trim() ? sanitizeMemberCode(rawMemberCode.trim()) : '';
+  try {
+    const claimedBySource = await getDocs(
+      query(
+        collection(db, 'members'),
+        where('receptionSourceId', '==', cleanTargetId),
+        limit(1)
+      )
+    );
+    if (!claimedBySource.empty) {
+      return sanitizeId(claimedBySource.docs[0].id);
+    }
+    if (normalizedCode) {
+      const claimedByCode = await getDocs(
+        query(
+          collection(db, 'members'),
+          where('memberCode', '==', normalizedCode),
+          limit(5)
+        )
+      );
+      const claimedDoc = claimedByCode.docs.find((d) => !d.id.startsWith('pilot_'));
+      if (claimedDoc) {
+        return sanitizeId(claimedDoc.id);
+      }
+    }
+  } catch {
+    // Fall back to original pilot_* ID; Firestore rules also match receptionSourceId & memberCode.
+  }
+  return cleanTargetId;
+}
+
+function hydrateLiveMemberFromSnapshot(
+  uid: string,
+  data: DocumentData,
+  fallbackEmail: string,
+  fallbackPhone: string
+): LiveGymMember {
+  const persistedTier: MembershipTier = normalizeMembershipTier(data.tier);
+  return {
+    id: uid,
+    uid,
+    memberNumber: typeof data.memberNumber === 'number' ? data.memberNumber : undefined,
+    memberCode: String(data.memberCode ?? generateMemberCodeFromUid(uid)),
+    name: String(data.name ?? 'Socio'),
+    alias: typeof data.alias === 'string' && data.alias.trim() ? data.alias.trim() : undefined,
+    avatarUrl:
+      typeof data.avatarUrl === 'string' && data.avatarUrl.trim() ? data.avatarUrl.trim() : undefined,
+    tier: persistedTier,
+    goal: String(data.goal ?? 'Alta en recepción'),
+    feeStatus: normalizeFeeStatus(data.feeStatus),
+    monthlyFee: Number(data.monthlyFee ?? 0),
+    billingDay: typeof data.billingDay === 'number' ? data.billingDay : 5,
+    paidUntilDateIso: isValidIsoDate(data.paidUntilDateIso)
+      ? data.paidUntilDateIso.trim()
+      : undefined,
+    lockerNumber:
+      typeof data.lockerNumber === 'number' &&
+      data.lockerNumber >= 1 &&
+      data.lockerNumber <= TOTAL_GYM_LOCKERS
+        ? Math.floor(data.lockerNumber)
+        : undefined,
+    loyaltyPoints: typeof data.loyaltyPoints === 'number' ? data.loyaltyPoints : 0,
+    activityPacks: parseActivityPacksList(data.activityPacks),
+    streakDays: Number(data.streakDays ?? 1),
+    totalCheckIns: Number(data.totalCheckIns ?? 0),
+    lastCheckInLabel: String(data.lastCheckInLabel ?? 'Activo'),
+    daysSinceLastVisit: Number(data.daysSinceLastVisit ?? 0),
+    outreachStatus: (data.outreachStatus as LiveGymMember['outreachStatus']) ?? 'pendiente',
+    assignedCoach: String(data.assignedCoach ?? 'Javi Busta'),
+    isRealMember: Boolean(data.isRealMember ?? true),
+    registeredByReception: data.registeredByReception === true ? true : undefined,
+    receptionSourceId:
+      typeof data.receptionSourceId === 'string' ? data.receptionSourceId : undefined,
+    linkedEmailKey:
+      typeof data.linkedEmailKey === 'string' ? data.linkedEmailKey : undefined,
+    privacyConsents: parsePrivacyConsents(data.privacyConsents),
+    email: fallbackEmail,
+    phone: fallbackPhone,
+  };
+}
+
 /**
  * Ensures a signed-in Google user has a synced real member record in Firestore
  * (plus PII-isolated contact doc in /members/{uid}/private/contact).
  */
 export async function upsertSignedInMemberProfile(
+  user: User,
+  profileInput: {
+    name: string;
+    alias?: string;
+    avatarUrl?: string;
+    email: string;
+    phone: string;
+    goal: string;
+    tier?: MembershipTier;
+    memberNumber?: number;
+    memberCode?: string;
+    privacyConsents?: MemberPrivacyConsents;
+    passiveSync?: boolean;
+  }
+): Promise<LiveGymMember> {
+  const uid = sanitizeId(user.uid);
+  const existingInFlight = inFlightMemberSyncByUid.get(uid);
+  if (existingInFlight && profileInput.passiveSync === true) {
+    return existingInFlight;
+  }
+  const runSync = async (): Promise<LiveGymMember> => {
+    if (existingInFlight) {
+      await existingInFlight.catch(() => {});
+    }
+    return upsertSignedInMemberProfileInternal(user, profileInput);
+  };
+  const promise = runSync();
+  inFlightMemberSyncByUid.set(uid, promise);
+  try {
+    return await promise;
+  } finally {
+    if (inFlightMemberSyncByUid.get(uid) === promise) {
+      inFlightMemberSyncByUid.delete(uid);
+    }
+  }
+}
+
+async function upsertSignedInMemberProfileInternal(
   user: User,
   profileInput: {
     name: string;
@@ -647,11 +776,20 @@ export async function upsertSignedInMemberProfile(
         createPayload.privacyConsents = cleanConsents;
       }
 
-      // 1. Write the main /members/{uid} document first so it can never be rolled back by PII subdoc writes
-      await withCloudWriteTimeout(
-        setDoc(memberRef, createPayload),
-        'registrar tu ficha de socio'
-      );
+      // 1. Write the main /members/{uid} document first so it can never be rolled back by PII subdoc writes.
+      // If a concurrent login already created members/{uid} milliseconds earlier, recover cleanly from server!
+      try {
+        await withCloudWriteTimeout(
+          setDoc(memberRef, createPayload),
+          'registrar tu ficha de socio'
+        );
+      } catch (createErr) {
+        const raceSnap = await getDocFromServer(memberRef).catch(() => null);
+        if (raceSnap && raceSnap.exists()) {
+          return hydrateLiveMemberFromSnapshot(uid, raceSnap.data(), cleanEmail, cleanPhone);
+        }
+        throw createErr;
+      }
 
       // 2. Write isolated PII contact subdocument (non-blocking if rules/network reject subdoc)
       try {
@@ -1840,9 +1978,13 @@ export async function sendLiveMessage(params: {
   const msgId = sanitizeId(
     params.id || `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   );
+  const resolvedMemberId =
+    params.senderRole === 'coach'
+      ? await resolveClaimedUidForPilotMember(params.memberId)
+      : sanitizeId(params.memberId);
   const payload: Record<string, unknown> = {
     coachId: sanitizeId(params.coachId),
-    memberId: sanitizeId(params.memberId),
+    memberId: resolvedMemberId || sanitizeId(params.memberId),
     senderRole: params.senderRole === 'coach' ? 'coach' : 'socio',
     senderName: clampText(params.senderName, 100, 'Socio'),
     kind: params.kind === 'audio' ? 'audio' : 'text',
@@ -3128,26 +3270,83 @@ export async function fetchAccountingTransactionsFromServer(): Promise<Accountin
 
 export function subscribeMemberOwnPayments(
   memberUid: string,
-  onData: (transactions: AccountingTransaction[]) => void
+  onData: (transactions: AccountingTransaction[]) => void,
+  extraMatchers?: {
+    receptionSourceId?: string | null;
+    memberCode?: string | null;
+  }
 ): Unsubscribe {
   const cleanUid = sanitizeId(memberUid);
-  const q = query(
-    collection(db, 'accountingTransactions'),
-    where('memberId', '==', cleanUid),
-    limit(100)
-  );
-  return onSnapshot(
-    q,
+  const cleanReceptionSourceId = extraMatchers?.receptionSourceId?.trim()
+    ? sanitizeId(extraMatchers.receptionSourceId.trim())
+    : '';
+  const cleanMemberCode = extraMatchers?.memberCode?.trim()
+    ? sanitizeMemberCode(extraMatchers.memberCode.trim())
+    : '';
+
+  const memberIds =
+    cleanReceptionSourceId && cleanReceptionSourceId !== cleanUid
+      ? [cleanUid, cleanReceptionSourceId]
+      : [cleanUid];
+
+  let byMemberId: AccountingTransaction[] = [];
+  let byMemberCode: AccountingTransaction[] = [];
+
+  const emitMerged = () => {
+    const byId = new Map<string, AccountingTransaction>();
+    for (const tx of byMemberId) byId.set(tx.id, tx);
+    for (const tx of byMemberCode) byId.set(tx.id, tx);
+    const merged = Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+    onData(merged);
+  };
+
+  const primaryQuery =
+    memberIds.length > 1
+      ? query(
+          collection(db, 'accountingTransactions'),
+          where('memberId', 'in', memberIds),
+          limit(100)
+        )
+      : query(
+          collection(db, 'accountingTransactions'),
+          where('memberId', '==', cleanUid),
+          limit(100)
+        );
+
+  const unsubPrimary = onSnapshot(
+    primaryQuery,
     (snapshot) => {
-      const list = snapshot.docs
-        .map(mapAccountingTransactionDoc)
-        .sort((a, b) => b.createdAtMs - a.createdAtMs);
-      onData(list);
+      byMemberId = snapshot.docs.map(mapAccountingTransactionDoc);
+      emitMerged();
     },
     (error) => {
       console.warn('[FitnessDreams] Error suscripción pagos propios del socio:', error);
     }
   );
+
+  let unsubCode: Unsubscribe | null = null;
+  if (cleanMemberCode && cleanMemberCode.length >= 3) {
+    const codeQuery = query(
+      collection(db, 'accountingTransactions'),
+      where('memberCode', '==', cleanMemberCode),
+      limit(100)
+    );
+    unsubCode = onSnapshot(
+      codeQuery,
+      (snapshot) => {
+        byMemberCode = snapshot.docs.map(mapAccountingTransactionDoc);
+        emitMerged();
+      },
+      (error) => {
+        console.warn('[FitnessDreams] Aviso suscripción tickets por código de socio:', error);
+      }
+    );
+  }
+
+  return () => {
+    unsubPrimary();
+    if (unsubCode) unsubCode();
+  };
 }
 
 export async function recordLiveAccountingTransaction(params: {
@@ -3155,6 +3354,12 @@ export async function recordLiveAccountingTransaction(params: {
   recordedByUid: string;
 }): Promise<void> {
   const txId = sanitizeId(params.tx.id);
+  const resolvedMemberId = params.tx.memberId?.trim()
+    ? await resolveClaimedUidForPilotMember(params.tx.memberId, params.tx.memberCode)
+    : '';
+  const normalizedMemberCode = params.tx.memberCode?.trim()
+    ? sanitizeMemberCode(params.tx.memberCode.trim())
+    : '';
   const payload: Record<string, unknown> = {
     txId,
     receiptNumber: clampText(params.tx.receiptNumber, 40, 'FD-001'),
@@ -3176,8 +3381,8 @@ export async function recordLiveAccountingTransaction(params: {
     updatedAt: serverTimestamp(),
   };
 
-  if (params.tx.memberId?.trim()) payload.memberId = clampText(params.tx.memberId, 128);
-  if (params.tx.memberCode?.trim()) payload.memberCode = clampText(params.tx.memberCode, 32);
+  if (resolvedMemberId) payload.memberId = clampText(resolvedMemberId, 128);
+  if (normalizedMemberCode) payload.memberCode = clampText(normalizedMemberCode, 32);
   if (params.tx.discountLabel?.trim()) payload.discountLabel = clampText(params.tx.discountLabel, 80);
   if (params.tx.notes?.trim()) payload.notes = clampText(params.tx.notes, 300);
 
@@ -3934,24 +4139,88 @@ function mapMemberInvoiceDoc(id: string, d: DocumentData): MemberInvoice {
 export function subscribeLiveMemberInvoices(
   isAdminUser: boolean,
   uid: string,
-  onData: (invoices: MemberInvoice[]) => void
+  onData: (invoices: MemberInvoice[]) => void,
+  extraMatchers?: {
+    receptionSourceId?: string | null;
+    memberCode?: string | null;
+  }
 ): Unsubscribe {
   const col = collection(db, 'memberInvoices');
-  const q = isAdminUser
-    ? query(col, limit(300))
-    : query(col, where('memberId', '==', sanitizeId(uid)), limit(100));
-  return onSnapshot(
-    q,
+  if (isAdminUser) {
+    const q = query(col, limit(300));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((snap) => mapMemberInvoiceDoc(snap.id, snap.data()))
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        onData(list);
+      },
+      (error) => {
+        console.warn('[FitnessDreams] Error suscripción memberInvoices (admin):', error);
+      }
+    );
+  }
+
+  const cleanUid = sanitizeId(uid);
+  const cleanReceptionSourceId = extraMatchers?.receptionSourceId?.trim()
+    ? sanitizeId(extraMatchers.receptionSourceId.trim())
+    : '';
+  const cleanMemberCode = extraMatchers?.memberCode?.trim()
+    ? sanitizeMemberCode(extraMatchers.memberCode.trim())
+    : '';
+
+  const memberIds =
+    cleanReceptionSourceId && cleanReceptionSourceId !== cleanUid
+      ? [cleanUid, cleanReceptionSourceId]
+      : [cleanUid];
+
+  let byMemberId: MemberInvoice[] = [];
+  let byMemberCode: MemberInvoice[] = [];
+
+  const emitMerged = () => {
+    const byId = new Map<string, MemberInvoice>();
+    for (const inv of byMemberId) byId.set(inv.id, inv);
+    for (const inv of byMemberCode) byId.set(inv.id, inv);
+    const merged = Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+    onData(merged);
+  };
+
+  const primaryQuery =
+    memberIds.length > 1
+      ? query(col, where('memberId', 'in', memberIds), limit(100))
+      : query(col, where('memberId', '==', cleanUid), limit(100));
+
+  const unsubPrimary = onSnapshot(
+    primaryQuery,
     (snapshot) => {
-      const list = snapshot.docs
-        .map((snap) => mapMemberInvoiceDoc(snap.id, snap.data()))
-        .sort((a, b) => b.createdAtMs - a.createdAtMs);
-      onData(list);
+      byMemberId = snapshot.docs.map((snap) => mapMemberInvoiceDoc(snap.id, snap.data()));
+      emitMerged();
     },
     (error) => {
       console.warn('[FitnessDreams] Error suscripción memberInvoices:', error);
     }
   );
+
+  let unsubCode: Unsubscribe | null = null;
+  if (cleanMemberCode && cleanMemberCode.length >= 3) {
+    const codeQuery = query(col, where('memberCode', '==', cleanMemberCode), limit(100));
+    unsubCode = onSnapshot(
+      codeQuery,
+      (snapshot) => {
+        byMemberCode = snapshot.docs.map((snap) => mapMemberInvoiceDoc(snap.id, snap.data()));
+        emitMerged();
+      },
+      (error) => {
+        console.warn('[FitnessDreams] Aviso suscripción facturas por código de socio:', error);
+      }
+    );
+  }
+
+  return () => {
+    unsubPrimary();
+    if (unsubCode) unsubCode();
+  };
 }
 
 export async function fetchLiveMemberInvoicesFromServer(
@@ -3974,6 +4243,12 @@ export async function saveLiveMemberInvoice(params: {
 }): Promise<void> {
   const { invoice } = params;
   const invoiceId = sanitizeId(invoice.id);
+  const resolvedMemberId = invoice.memberId?.trim()
+    ? await resolveClaimedUidForPilotMember(invoice.memberId, invoice.memberCode)
+    : '';
+  const normalizedMemberCode = invoice.memberCode?.trim()
+    ? sanitizeMemberCode(invoice.memberCode.trim())
+    : '';
   const payload: Record<string, unknown> = {
     invoiceId,
     invoiceNumber: clampText(invoice.invoiceNumber, 40, 'FAC-0001'),
@@ -3997,8 +4272,8 @@ export async function saveLiveMemberInvoice(params: {
     updatedAt: serverTimestamp(),
   };
 
-  if (invoice.memberId?.trim()) payload.memberId = sanitizeId(invoice.memberId);
-  if (invoice.memberCode?.trim()) payload.memberCode = clampText(invoice.memberCode, 32);
+  if (resolvedMemberId) payload.memberId = sanitizeId(resolvedMemberId);
+  if (normalizedMemberCode) payload.memberCode = clampText(normalizedMemberCode, 32);
   if (invoice.memberEmail?.trim()) payload.memberEmail = clampText(invoice.memberEmail, 160);
   if (invoice.memberNif?.trim()) payload.memberNif = clampText(invoice.memberNif, 32);
   if (invoice.memberAddress?.trim()) payload.memberAddress = clampText(invoice.memberAddress, 200);
@@ -4238,6 +4513,31 @@ export async function claimReceptionMemberWithGoogle(
   chosenPrivacyConsents?: MemberPrivacyConsents
 ): Promise<LiveGymMember> {
   const uid = sanitizeId(user.uid);
+  const existingInFlight = inFlightMemberSyncByUid.get(uid);
+  const runClaim = async (): Promise<LiveGymMember> => {
+    if (existingInFlight) {
+      await existingInFlight.catch(() => {});
+    }
+    return claimReceptionMemberWithGoogleInternal(user, link, chosenAvatarUrl, chosenPrivacyConsents);
+  };
+  const promise = runClaim();
+  inFlightMemberSyncByUid.set(uid, promise);
+  try {
+    return await promise;
+  } finally {
+    if (inFlightMemberSyncByUid.get(uid) === promise) {
+      inFlightMemberSyncByUid.delete(uid);
+    }
+  }
+}
+
+async function claimReceptionMemberWithGoogleInternal(
+  user: User,
+  link: MemberEmailLink,
+  chosenAvatarUrl?: string,
+  chosenPrivacyConsents?: MemberPrivacyConsents
+): Promise<LiveGymMember> {
+  const uid = sanitizeId(user.uid);
   const memberRef = doc(db, 'members', uid);
   const privateRef = doc(db, 'members', uid, 'private', 'contact');
   const linkRef = doc(db, 'memberEmailLinks', sanitizeId(link.emailKey));
@@ -4337,10 +4637,25 @@ export async function claimReceptionMemberWithGoogle(
       }));
     }
 
-    await withCloudWriteTimeout(
-      setDoc(memberRef, createPayload),
-      'vincular tu ficha registrada en recepción'
-    );
+    try {
+      await withCloudWriteTimeout(
+        setDoc(memberRef, createPayload),
+        'vincular tu ficha registrada en recepción'
+      );
+    } catch (claimCreateErr) {
+      // If a concurrent sign-in call already created members/{uid} milliseconds ago, recover cleanly!
+      const raceSnap = await getDocFromServer(memberRef).catch(() => null);
+      if (raceSnap && raceSnap.exists()) {
+        return hydrateLiveMemberFromSnapshot(
+          uid,
+          raceSnap.data(),
+          effectiveLink.email,
+          effectiveLink.phone
+        );
+      }
+      console.error(`[FitnessDreams] Error vinculando ficha de recepción en members/${uid}:`, claimCreateErr);
+      throw new Error(formatFirestoreErrorMessage(claimCreateErr, 'vincular tu ficha registrada en recepción'));
+    }
 
     await withCloudWriteTimeout(
       setDoc(privateRef, {
@@ -4509,8 +4824,44 @@ export async function migratePilotCoachRoutinesToClaimedUid(
 }
 
 /**
+ * Re-links any official invoices recorded under a temporary `pilot_*` ID to the member's
+ * real claimed Google UID so invoices always appear in App Socio.
+ */
+export async function migratePilotMemberInvoicesToClaimedUid(
+  pilotMemberId: string,
+  claimedUid: string
+): Promise<number> {
+  const cleanPilotId = sanitizeId(pilotMemberId);
+  const cleanClaimedUid = sanitizeId(claimedUid);
+  if (!cleanPilotId || !cleanClaimedUid || cleanPilotId === cleanClaimedUid) return 0;
+  try {
+    const invSnap = await getDocs(
+      query(
+        collection(db, 'memberInvoices'),
+        where('memberId', '==', cleanPilotId),
+        limit(50)
+      )
+    );
+    let migrated = 0;
+    for (const invDoc of invSnap.docs) {
+      await updateDoc(invDoc.ref, {
+        memberId: cleanClaimedUid,
+        updatedAt: serverTimestamp(),
+      })
+        .then(() => {
+          migrated += 1;
+        })
+        .catch(() => {});
+    }
+    return migrated;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Called automatically when an admin (Dirección) sees a claimed reception member (`receptionSourceId`),
- * preserving any paid status / paidUntilDateIso / lockers / receipts / routines from the temporary `pilot_*` doc
+ * preserving any paid status / paidUntilDateIso / lockers / receipts / invoices / routines from the temporary `pilot_*` doc
  * onto `members/{claimedUid}` BEFORE deleting the placeholder doc so zero payments or routines are ever lost.
  */
 export async function reconcileClaimedReceptionMember(
@@ -4521,9 +4872,10 @@ export async function reconcileClaimedReceptionMember(
   const cleanClaimedUid = sanitizeId(claimedUid);
   if (!cleanPilotId || cleanPilotId === cleanClaimedUid) return;
   try {
-    // Always migrate any TPV receipts AND coach routines recorded under pilot_* to the real Google UID
+    // Always migrate any TPV receipts, official invoices AND coach routines recorded under pilot_* to the real Google UID
     await Promise.all([
       migratePilotAccountingTransactionsToClaimedUid(cleanPilotId, cleanClaimedUid),
+      migratePilotMemberInvoicesToClaimedUid(cleanPilotId, cleanClaimedUid),
       migratePilotCoachRoutinesToClaimedUid(cleanPilotId, cleanClaimedUid),
     ]);
 

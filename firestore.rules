@@ -70,12 +70,20 @@ service cloud.firestore {
 
     function isSafeImageUrl(url) {
       return url is string
-        && url.size() <= 120000
+        && url.size() <= 250000
         && (
           url == ''
           || (url.size() <= 512 && url.matches('^/[a-zA-Z0-9._\\-][a-zA-Z0-9._/\\-]*$'))
           || (url.size() <= 2048 && url.matches('^https://.+$'))
-          || url.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+          || (
+            url.size() >= 24
+            && (
+              url[0:23] == 'data:image/jpeg;base64,'
+              || url[0:22] == 'data:image/jpg;base64,'
+              || url[0:22] == 'data:image/png;base64,'
+              || url[0:23] == 'data:image/webp;base64,'
+            )
+          )
         );
     }
 
@@ -1808,10 +1816,42 @@ service cloud.firestore {
     // 12. POS / TPV Accounting Transactions (/accountingTransactions/{txId})
     // ---------------------------------------------------------
     match /accountingTransactions/{txId} {
-      allow get: if isValidId(txId)
-        && (isAdmin() || (isSignedIn() && 'memberId' in existing() && existing().memberId == request.auth.uid));
-      allow list: if isAdmin()
-        || (isSignedIn() && 'memberId' in existing() && existing().memberId == request.auth.uid);
+      allow get: if isValidId(txId) && (
+        isAdmin() || (
+          isSignedIn() && (
+            ('memberId' in existing() && existing().memberId == request.auth.uid)
+            || (
+              hasCallerMemberDoc()
+              && 'receptionSourceId' in callerMemberDoc()
+              && 'memberId' in existing()
+              && existing().memberId == callerMemberDoc().receptionSourceId
+            )
+            || (
+              hasCallerMemberDoc()
+              && 'memberCode' in callerMemberDoc()
+              && 'memberCode' in existing()
+              && existing().memberCode == callerMemberDoc().memberCode
+            )
+          )
+        )
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          ('memberId' in existing() && existing().memberId == request.auth.uid)
+          || (
+            hasCallerMemberDoc()
+            && 'receptionSourceId' in callerMemberDoc()
+            && 'memberId' in existing()
+            && existing().memberId == callerMemberDoc().receptionSourceId
+          )
+          || (
+            hasCallerMemberDoc()
+            && 'memberCode' in callerMemberDoc()
+            && 'memberCode' in existing()
+            && existing().memberCode == callerMemberDoc().memberCode
+          )
+        )
+      );
       allow create: if isValidId(txId)
         && isVerified()
         && isValidAccountingTransaction(incoming())
@@ -1896,10 +1936,42 @@ service cloud.firestore {
     // 15. Official Member Invoices (/memberInvoices/{invoiceId})
     // ---------------------------------------------------------
     match /memberInvoices/{invoiceId} {
-      allow get: if isValidId(invoiceId)
-        && (isAdmin() || (isSignedIn() && 'memberId' in existing() && existing().memberId == request.auth.uid));
-      allow list: if isAdmin()
-        || (isSignedIn() && 'memberId' in existing() && existing().memberId == request.auth.uid);
+      allow get: if isValidId(invoiceId) && (
+        isAdmin() || (
+          isSignedIn() && (
+            ('memberId' in existing() && existing().memberId == request.auth.uid)
+            || (
+              hasCallerMemberDoc()
+              && 'receptionSourceId' in callerMemberDoc()
+              && 'memberId' in existing()
+              && existing().memberId == callerMemberDoc().receptionSourceId
+            )
+            || (
+              hasCallerMemberDoc()
+              && 'memberCode' in callerMemberDoc()
+              && 'memberCode' in existing()
+              && existing().memberCode == callerMemberDoc().memberCode
+            )
+          )
+        )
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          ('memberId' in existing() && existing().memberId == request.auth.uid)
+          || (
+            hasCallerMemberDoc()
+            && 'receptionSourceId' in callerMemberDoc()
+            && 'memberId' in existing()
+            && existing().memberId == callerMemberDoc().receptionSourceId
+          )
+          || (
+            hasCallerMemberDoc()
+            && 'memberCode' in callerMemberDoc()
+            && 'memberCode' in existing()
+            && existing().memberCode == callerMemberDoc().memberCode
+          )
+        )
+      );
       allow create: if isValidId(invoiceId)
         && isVerified()
         && isValidMemberInvoice(incoming())
@@ -1917,6 +1989,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberId',
           'issuerCif',
           'memberEmail',
           'memberNif',

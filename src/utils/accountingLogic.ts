@@ -1432,12 +1432,13 @@ export function filterInvoicesForMember(
   target: {
     memberId?: string | null;
     uid?: string | null;
+    receptionSourceId?: string | null;
     memberCode?: string | null;
     memberName?: string | null;
   }
 ): MemberInvoice[] {
   const idCandidates = new Set<string>();
-  for (const id of [target.memberId, target.uid]) {
+  for (const id of [target.memberId, target.uid, target.receptionSourceId]) {
     const clean = id?.trim();
     if (clean && clean !== 'current-user') {
       idCandidates.add(clean);

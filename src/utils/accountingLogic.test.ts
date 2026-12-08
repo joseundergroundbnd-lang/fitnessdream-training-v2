@@ -463,6 +463,20 @@ test('calculateSpanishInvoiceBreakdown and buildNextInvoiceNumber compute IVA 21
   };
   assert.equal(buildNextInvoiceNumber('2026-12-03', [sampleInv]), 'FAC-2026-0008');
   assert.equal(filterInvoicesForMember([sampleInv], { memberId: 'uid_jose' }).length, 1);
+  const pilotInv: MemberInvoice = {
+    ...sampleInv,
+    id: 'inv_pilot',
+    memberId: 'pilot_1765123456_abc',
+    memberCode: 'FD-0018',
+    memberName: 'Marcos Villas',
+  };
+  assert.equal(
+    filterInvoicesForMember([pilotInv], {
+      uid: 'uid_marcos_claimed',
+      receptionSourceId: 'pilot_1765123456_abc',
+    }).length,
+    1
+  );
 
   const noticeText = buildInvoiceNoticeMessageText(sampleInv);
   assert.match(noticeText, /FAC-2026-0007/);

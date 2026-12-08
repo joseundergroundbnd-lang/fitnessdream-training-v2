@@ -839,10 +839,12 @@ export default function App() {
         setLiveAuthorizedStaff([]);
         setLiveAccountingTransactions([]);
         setLiveMemberOwnPayments([]);
+        setLiveMemberInvoices([]);
         setLiveDailyCashClosures([]);
         setLiveGymLockers([]);
         setReceptionEmailLink(null);
         setCheckingReceptionLink(false);
+        autoCreatedSelfUidRef.current = null;
         return;
       }
       setAuthError(null);
@@ -863,8 +865,30 @@ export default function App() {
     const unsubs: Array<() => void> = [];
 
     // 1. Sync current member's live fee status & memberCode (and check Gmail Reception pre-registration first)
+    const isStaleForeignLocalProfile = (
+      profile: MemberProfile,
+      user: User,
+      admin: boolean
+    ): boolean => {
+      if (admin) return false;
+      if (profile.memberId && profile.memberId !== 'current-user' && profile.memberId !== user.uid) {
+        return true;
+      }
+      const pEmail = (profile.email || '').trim().toLowerCase();
+      const uEmail = (user.email || '').trim().toLowerCase();
+      if (profile.isRegistered && pEmail && uEmail && pEmail !== uEmail) {
+        return true;
+      }
+      return false;
+    };
+
     let emailLinkEffectActive = true;
-    if (authUser.email && !profileRef.current.isRegistered) {
+    const staleProfileAtConnect = isStaleForeignLocalProfile(
+      profileRef.current,
+      authUser,
+      isLiveAdmin
+    );
+    if (authUser.email && (!profileRef.current.isRegistered || staleProfileAtConnect)) {
       setCheckingReceptionLink(true);
       void lookupReceptionMemberByGoogleEmail(authUser.email)
         .then((foundLink) => {
@@ -887,9 +911,38 @@ export default function App() {
         if (!selfDoc) {
           if (autoCreatedSelfUidRef.current === authUser.uid) return;
           const currentProfile = profileRef.current;
-          // If the member is still on the registration screen, check for a Reception Gmail link first
-          // so they see all Reception fields locked and can add their profile photo cleanly!
-          if (!currentProfile.isRegistered && workspaceModeRef.current === 'socio') {
+          const staleForeignProfile = isStaleForeignLocalProfile(
+            currentProfile,
+            authUser,
+            isLiveAdmin
+          );
+          if (staleForeignProfile && workspaceModeRef.current === 'socio') {
+            setState((prev) => ({
+              ...prev,
+              profile: {
+                ...prev.profile,
+                isRegistered: false,
+                memberId: 'current-user',
+                name: '',
+                alias: '',
+                email: authUser.email || '',
+                phone: '',
+                avatarUrl: BULL_AVATAR_URL,
+                registeredByReception: undefined,
+                receptionSourceId: undefined,
+                linkedEmailKey: undefined,
+                feeStatus: 'pendiente',
+                monthlyFee: 0,
+                paidUntilDateIso: undefined,
+              },
+            }));
+          }
+          // If the member is still on the registration screen (or switched Google accounts on this device),
+          // check for a Reception Gmail link first so they see all Reception fields locked and can add their photo cleanly!
+          if (
+            (!currentProfile.isRegistered || staleForeignProfile) &&
+            workspaceModeRef.current === 'socio'
+          ) {
             if (authUser.email) {
               setCheckingReceptionLink(true);
               void lookupReceptionMemberByGoogleEmail(authUser.email)
@@ -1033,8 +1086,6 @@ export default function App() {
       })
     );
 
-    // 1b. Live payment history for the signed-in member (own receipts only via Firestore rules)
-    unsubs.push(subscribeMemberOwnPayments(authUser.uid, setLiveMemberOwnPayments));
     // 1c. Live gym lockers (1-50): full board for admin, own rented lockers for signed-in member
     unsubs.push(subscribeGymLockers(isLiveAdmin, authUser.uid, setLiveGymLockers));
 
@@ -1047,7 +1098,6 @@ export default function App() {
     unsubs.push(subscribeClubAnnouncements(isLiveAdmin, setLiveAnnouncements));
     unsubs.push(subscribeMemberSuggestions(isLiveAdmin, authUser.uid, setLiveSuggestions));
     unsubs.push(subscribeClubOperationsConfig(setLiveOperationsConfig));
-    unsubs.push(subscribeLiveMemberInvoices(isLiveAdmin, authUser.uid, setLiveMemberInvoices));
 
     // 3. Admin-only real members directory & authorized gym/coach accounts
     if (isLiveAdmin) {
@@ -1293,9 +1343,31 @@ export default function App() {
       activeReceptionSourceId
     );
 
+    const memberTicketMatchers = canUseMemberMatchers
+      ? {
+          receptionSourceId: activeReceptionSourceId,
+          memberCode: activeMemberCode,
+        }
+      : undefined;
+
+    const unsubOwnPayments = subscribeMemberOwnPayments(
+      authUser.uid,
+      setLiveMemberOwnPayments,
+      memberTicketMatchers
+    );
+
+    const unsubInvoices = subscribeLiveMemberInvoices(
+      isLiveAdmin,
+      authUser.uid,
+      setLiveMemberInvoices,
+      memberTicketMatchers
+    );
+
     return () => {
       unsubRoutines();
       unsubMessages();
+      unsubOwnPayments();
+      unsubInvoices();
     };
   }, [
     authUser,
@@ -1578,6 +1650,7 @@ export default function App() {
       filterInvoicesForMember(mergedMemberInvoices, {
         memberId: state.profile.memberId,
         uid: authUser?.uid,
+        receptionSourceId: state.profile.receptionSourceId,
         memberCode: state.profile.founderNumber,
         memberName: state.profile.name,
       }),
@@ -1587,6 +1660,7 @@ export default function App() {
       state.profile.founderNumber,
       state.profile.memberId,
       state.profile.name,
+      state.profile.receptionSourceId,
     ]
   );
 
@@ -2035,9 +2109,42 @@ export default function App() {
     const adminFlag = await checkIsLiveAdmin(user);
     setIsLiveAdmin(adminFlag);
     const currentProfile = profileRef.current;
+    const staleForeignProfile =
+      !adminFlag &&
+      ((Boolean(currentProfile.memberId) &&
+        currentProfile.memberId !== 'current-user' &&
+        currentProfile.memberId !== user.uid) ||
+        (currentProfile.isRegistered &&
+          Boolean(currentProfile.email?.trim()) &&
+          Boolean(user.email?.trim()) &&
+          currentProfile.email.trim().toLowerCase() !== user.email!.trim().toLowerCase()));
+
+    if (staleForeignProfile && workspaceModeRef.current === 'socio') {
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          isRegistered: false,
+          memberId: 'current-user',
+          name: '',
+          alias: '',
+          email: user.email || '',
+          phone: '',
+          avatarUrl: BULL_AVATAR_URL,
+          registeredByReception: undefined,
+          receptionSourceId: undefined,
+          linkedEmailKey: undefined,
+          feeStatus: 'pendiente',
+          monthlyFee: 0,
+          paidUntilDateIso: undefined,
+        },
+      }));
+    }
+
+    const effectiveIsRegistered = staleForeignProfile ? false : currentProfile.isRegistered;
 
     // Check Gmail pre-registration from Reception BEFORE creating a generic self-profile
-    if (!adminFlag && !currentProfile.isRegistered && user.email) {
+    if (!adminFlag && !effectiveIsRegistered && user.email) {
       setCheckingReceptionLink(true);
       const foundLink = await lookupReceptionMemberByGoogleEmail(user.email).catch(
         () => null
@@ -2053,10 +2160,11 @@ export default function App() {
       }
     }
 
-    if (adminFlag || currentProfile.isRegistered) {
+    if (adminFlag || effectiveIsRegistered) {
+      autoCreatedSelfUidRef.current = user.uid;
       const resolvedName = resolveGoogleSyncMemberName({
         profileName: currentProfile.name,
-        isRegistered: currentProfile.isRegistered,
+        isRegistered: effectiveIsRegistered,
         googleDisplayName: user.displayName,
         googleEmail: user.email,
       });
@@ -2141,6 +2249,34 @@ export default function App() {
 
   const handleSignOutGoogle = async () => {
     setAuthError(null);
+    autoCreatedSelfUidRef.current = null;
+    setLiveMemberSelfReadyId(null);
+    setReceptionEmailLink(null);
+    setLiveMemberOwnPayments([]);
+    setLiveMemberInvoices([]);
+    setLiveRoutines([]);
+    setLiveMessages([]);
+    if (workspaceModeRef.current === 'socio') {
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          isRegistered: false,
+          memberId: 'current-user',
+          name: '',
+          alias: '',
+          email: '',
+          phone: '',
+          avatarUrl: BULL_AVATAR_URL,
+          registeredByReception: undefined,
+          receptionSourceId: undefined,
+          linkedEmailKey: undefined,
+          feeStatus: 'pendiente',
+          monthlyFee: 0,
+          paidUntilDateIso: undefined,
+        },
+      }));
+    }
     await signOutGoogleAccount();
     setAuthNotice({
       tone: 'info',
@@ -3768,6 +3904,7 @@ export default function App() {
     }
 
     if (authUser) {
+      autoCreatedSelfUidRef.current = authUser.uid;
       try {
         const synced = matchedLink
           ? await claimReceptionMemberWithGoogle(

@@ -36,7 +36,7 @@ export function escapeHtmlText(raw: string): string {
 export function isSafeImageUrl(url: string | undefined | null): boolean {
   if (!url) return false;
   const trimmed = url.trim();
-  if (!trimmed || trimmed.length > 120000) return false;
+  if (!trimmed || trimmed.length > 250000) return false;
   if (trimmed.startsWith('/')) {
     return trimmed.length <= 512 && /^\/[a-zA-Z0-9._-][a-zA-Z0-9._/-]*$/.test(trimmed);
   }
