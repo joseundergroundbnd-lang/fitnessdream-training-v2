@@ -4,6 +4,8 @@ import type { AccountingTransaction } from '../types/gym';
 import {
   buildInvoiceHtmlDocument,
   buildReceiptTicketHtmlDocument,
+  buildReceiptTicketWhatsAppText,
+  buildReceiptTicketWhatsAppUrl,
   DEFAULT_ISSUER_ADDRESS,
   DEFAULT_ISSUER_NAME,
 } from './invoiceTemplate';
@@ -123,4 +125,18 @@ test('normalizeEscPosText converts euro and accented Spanish characters cleanly 
   const drawerHtml = buildCashDrawerTriggerHtmlDocument();
   assert.match(drawerHtml, /APERTURA CAJON/);
   assert.match(drawerHtml, /Fitnessdreambenidorm S\.L\./);
+});
+
+test('buildReceiptTicketWhatsAppText and URL include fiscal issuer, receipt number, and total', () => {
+  const text = buildReceiptTicketWhatsAppText(SAMPLE_TX);
+  assert.match(text, /TICKET DE PAGO · FITNESSDREAMS BENIDORM/);
+  assert.match(text, /Fitnessdreambenidorm S\.L\./);
+  assert.match(text, /Avinguda Alfonso Puchades, 25, Local Perez Pascual, 03502 Benidorm, Alicante/);
+  assert.match(text, /FD-261208-001/);
+  assert.match(text, /Marcos Villas/);
+  assert.match(text, /PAGO CONFIRMADO/);
+
+  const url = buildReceiptTicketWhatsAppUrl(SAMPLE_TX, { issuerCif: 'B99887766' });
+  assert.ok(url.startsWith('https://wa.me/?text='));
+  assert.match(decodeURIComponent(url), /CIF: B99887766/);
 });

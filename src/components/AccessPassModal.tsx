@@ -69,9 +69,18 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
       ? generateMemberCodeFromUid(authUserUid)
       : sanitizeMemberCode(rawCode);
   const qrPayload = buildMemberQrPayload(memberUid, memberCode);
-  const accessEvaluation = evaluateTurnstileAccess(profile.feeStatus, profile.paidUntilDateIso);
+  const accessEvaluation = evaluateTurnstileAccess(
+    profile.feeStatus,
+    profile.paidUntilDateIso,
+    undefined,
+    {
+      qrBlocked: profile.qrBlocked,
+      qrBlockedReason: profile.qrBlockedReason,
+    }
+  );
+  const isQrBlocked = Boolean(profile.qrBlocked);
   const expirationAlert = getMembershipExpirationAlert(profile.feeStatus, profile.paidUntilDateIso);
-  const isExpiringSoon = expirationAlert.kind === 'expiring-soon';
+  const isExpiringSoon = !isQrBlocked && expirationAlert.kind === 'expiring-soon';
   const isOverdue = !accessEvaluation.allowed;
   const isExpiredByDate = isMembershipExpiredByDate(profile.paidUntilDateIso);
   const formattedPaidUntil = formatDateEsFromIso(profile.paidUntilDateIso);
@@ -149,13 +158,15 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
                   isOverdue ? 'text-red-400' : 'text-emerald-400'
                 }`}
               >
-                {isOverdue
-                  ? isExpiredByDate && formattedPaidUntil
-                    ? `Vencida (${formattedPaidUntil})`
-                    : 'Pendiente de pago'
-                  : formattedPaidUntil
-                    ? `Al día · Hasta ${formattedPaidUntil}`
-                    : 'Al día · Verde'}
+                {isQrBlocked
+                  ? 'Bloqueado · Admisión'
+                  : isOverdue
+                    ? isExpiredByDate && formattedPaidUntil
+                      ? `Vencida (${formattedPaidUntil})`
+                      : 'Pendiente de pago'
+                    : formattedPaidUntil
+                      ? `Al día · Hasta ${formattedPaidUntil}`
+                      : 'Al día · Verde'}
               </p>
             </div>
           </div>
@@ -228,13 +239,15 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
                   isOverdue ? 'text-red-700' : 'text-emerald-700'
                 }`}
               >
-                {isOverdue
-                  ? isExpiredByDate && formattedPaidUntil
-                    ? `BLOQUEADO · Venció ${formattedPaidUntil}`
-                    : 'BLOQUEADO · Pendiente de pago'
-                  : formattedPaidUntil
-                    ? `QR VERDE · Válido hasta ${formattedPaidUntil}`
-                    : 'QR VERDE · Listo para el lector'}
+                {isQrBlocked
+                  ? 'BLOQUEADO · Derecho de admisión'
+                  : isOverdue
+                    ? isExpiredByDate && formattedPaidUntil
+                      ? `BLOQUEADO · Venció ${formattedPaidUntil}`
+                      : 'BLOQUEADO · Pendiente de pago'
+                    : formattedPaidUntil
+                      ? `QR VERDE · Válido hasta ${formattedPaidUntil}`
+                      : 'QR VERDE · Listo para el lector'}
               </span>
             </div>
           </div>
@@ -276,7 +289,18 @@ export const AccessPassModal: React.FC<AccessPassModalProps> = ({
                 <DoorOpen className="w-5 h-5 text-[#33C1FF] shrink-0" />
               )}
               <div className="text-xs leading-relaxed">
-                {isOverdue ? (
+                {isQrBlocked ? (
+                  <>
+                    <p className="font-bold text-red-300">
+                      Acceso bloqueado por Dirección (Derecho de admisión)
+                    </p>
+                    <p className="text-red-100/85">
+                      {profile.qrBlockedReason?.trim()
+                        ? `Motivo: ${profile.qrBlockedReason.trim()}. Acude a Dirección para más información.`
+                        : 'Tu QR está bloqueado por incumplimiento de normas del centro. Solo Dirección puede reactivarlo.'}
+                    </p>
+                  </>
+                ) : isOverdue ? (
                   <>
                     <p className="font-bold text-red-300">Acceso pendiente de validación</p>
                     <p className="text-red-100/85">

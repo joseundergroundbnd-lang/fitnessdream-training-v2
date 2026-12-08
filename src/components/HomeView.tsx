@@ -102,13 +102,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const constancy = computeConstancyPeriodStats(effectiveProfileForRing, period);
   const displayAlias = getDisplayAlias(profile.alias, profile.name);
+  const isQrBlocked = Boolean(profile.qrBlocked);
   const isOverdue =
     resolveEffectiveFeeStatus(profile.feeStatus, profile.paidUntilDateIso) === 'pendiente';
+  const isAccessBlocked = isQrBlocked || isOverdue;
   const expirationAlert = useMemo(
     () => getMembershipExpirationAlert(profile.feeStatus, profile.paidUntilDateIso),
     [profile.feeStatus, profile.paidUntilDateIso]
   );
-  const isExpiringSoon = expirationAlert.kind === 'expiring-soon';
+  const isExpiringSoon = !isQrBlocked && expirationAlert.kind === 'expiring-soon';
 
   useEffect(() => {
     if (!requestedRingDateIso) return;
@@ -177,7 +179,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         {/* Left: Acceso al Gym con QR */}
         <div
           className={`lg:col-span-6 rounded-2xl border p-6 flex flex-col justify-between gap-5 ${
-            isOverdue
+            isAccessBlocked
               ? 'bg-rose-950/30 border-rose-500/45'
               : isExpiringSoon
                 ? 'bg-amber-950/20 border-amber-400/55'
@@ -191,14 +193,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </span>
               <span
                 className={`inline-flex items-center gap-1.5 text-xs font-bold ${
-                  isOverdue
+                  isAccessBlocked
                     ? 'text-rose-400'
                     : isExpiringSoon
                       ? 'text-amber-300'
                       : 'text-emerald-400'
                 }`}
               >
-                {isOverdue ? (
+                {isQrBlocked ? (
+                  <>
+                    <ShieldAlert className="w-4 h-4" />
+                    QR Bloqueado · Admisión
+                  </>
+                ) : isOverdue ? (
                   <>
                     <ShieldAlert className="w-4 h-4" />
                     {expirationAlert.formattedDate
@@ -221,6 +228,25 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </span>
             </div>
 
+            {isQrBlocked && (
+              <div
+                role="alert"
+                className="rounded-xl bg-rose-500/15 border border-rose-500/55 px-3.5 py-2.5 flex items-start gap-2.5"
+              >
+                <ShieldAlert className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                <div className="text-xs leading-relaxed">
+                  <p className="font-bold text-rose-200">
+                    Acceso QR bloqueado · Derecho de admisión
+                  </p>
+                  <p className="text-rose-100/90 mt-0.5">
+                    {profile.qrBlockedReason?.trim()
+                      ? `Motivo: ${profile.qrBlockedReason.trim()}. Acude a Dirección para resolverlo.`
+                      : 'La dirección del centro ha bloqueado temporalmente tu acceso por incumplimiento de normas.'}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {isExpiringSoon && (
               <div
                 role="alert"
@@ -236,13 +262,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
             <div>
               <h2 className="text-2xl sm:text-3xl font-bold text-white leading-tight">
-                {profile.checkedInToday
-                  ? `Entrada registrada hoy (${profile.lastCheckInTime ?? 'ok'})`
-                  : 'Pasa tu QR en el torno'}
+                {isQrBlocked
+                  ? 'Acceso QR bloqueado por Dirección'
+                  : profile.checkedInToday
+                    ? `Entrada registrada hoy (${profile.lastCheckInTime ?? 'ok'})`
+                    : 'Pasa tu QR en el torno'}
               </h2>
               <p className="text-sm text-slate-300 mt-1.5 leading-relaxed">
-                Al entrar con tu QR tu sesión se suma directamente a tu Aro de Constancia. También
-                puedes enseñarlo en tienda y Fit Café para acumular puntos.
+                {isQrBlocked
+                  ? 'Tu pase QR permanece bloqueado en rojo hasta que Dirección reactive tu acceso.'
+                  : 'Al entrar con tu QR tu sesión se suma directamente a tu Aro de Constancia. También puedes enseñarlo en tienda y Fit Café para acumular puntos.'}
               </p>
             </div>
           </div>
@@ -252,13 +281,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
               type="button"
               onClick={onOpenAccessPass}
               className={`min-h-[48px] flex-1 px-5 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                isOverdue
+                isAccessBlocked
                   ? 'bg-rose-600 hover:bg-rose-500 text-white'
                   : 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D]'
               }`}
             >
               <QrCode className="w-5 h-5" />
-              {profile.checkedInToday ? 'Mostrar mi QR' : 'Abrir QR de Acceso'}
+              {isQrBlocked
+                ? 'Ver estado de bloqueo QR'
+                : profile.checkedInToday
+                  ? 'Mostrar mi QR'
+                  : 'Abrir QR de Acceso'}
             </button>
             <div className="px-3.5 py-2 rounded-xl bg-[#06080D] border border-white/8 text-center sm:text-left">
               <p className="text-[10px] text-slate-400 uppercase tracking-wider">Código Socio</p>

@@ -178,6 +178,10 @@ export interface LiveGymMember {
   receptionSourceId?: string;
   linkedEmailKey?: string;
   privacyConsents?: MemberPrivacyConsents;
+  qrBlocked?: boolean;
+  qrBlockedReason?: string;
+  qrBlockedAtIso?: string;
+  qrBlockedBy?: string;
   email?: string;
   phone?: string;
 }
@@ -269,7 +273,7 @@ export interface LiveDirectMessageDoc {
 export interface TurnstileScanOutcome {
   found: boolean;
   allowed: boolean;
-  status: 'granted' | 'blocked_fee_overdue' | 'scanner_not_connected' | 'unknown_qr';
+  status: 'granted' | 'blocked_fee_overdue' | 'blocked_admission' | 'scanner_not_connected' | 'unknown_qr';
   title: string;
   message: string;
   memberName: string;
@@ -426,6 +430,19 @@ function mapMemberDocToLiveGymMember(
         ? d.linkedEmailKey.trim()
         : undefined,
     privacyConsents: parsePrivacyConsents(d.privacyConsents),
+    qrBlocked: d.qrBlocked === true ? true : false,
+    qrBlockedReason:
+      typeof d.qrBlockedReason === 'string' && d.qrBlockedReason.trim()
+        ? d.qrBlockedReason.trim()
+        : undefined,
+    qrBlockedAtIso:
+      typeof d.qrBlockedAtIso === 'string' && d.qrBlockedAtIso.trim()
+        ? d.qrBlockedAtIso.trim()
+        : undefined,
+    qrBlockedBy:
+      typeof d.qrBlockedBy === 'string' && d.qrBlockedBy.trim()
+        ? d.qrBlockedBy.trim()
+        : undefined,
   };
   return { member, sortMs: updatedTs };
 }
@@ -1316,35 +1333,50 @@ export async function updateLiveMemberReceptionSettings(
     }));
   }
   try {
-    let targetMemberId = cleanId;
-    try {
+    // If updating a pilot_* member who already claimed their Google UID, resolve and update
+    // their real UID doc IMMEDIATELY so their QR turns green on their phone in <1s!
+    const resolvedClaimedId = cleanId.startsWith('pilot_')
+      ? await resolveClaimedUidForPilotMember(cleanId)
+      : cleanId;
+    let targetMemberId = resolvedClaimedId;
+
+    if (resolvedClaimedId !== cleanId) {
       await withCloudWriteTimeout(
-        updateDoc(doc(db, 'members', cleanId), payload),
+        updateDoc(doc(db, 'members', resolvedClaimedId), payload),
         'actualizar la membresía o puntos del socio'
       );
-    } catch (primaryErr) {
-      const errCode =
-        typeof primaryErr === 'object' && primaryErr !== null && 'code' in primaryErr
-          ? String((primaryErr as { code?: unknown }).code)
-          : '';
-      const isNotFound =
-        errCode === 'not-found' ||
-        (primaryErr instanceof Error && /no document to update|not-found/i.test(primaryErr.message));
-      if (!isNotFound) {
-        throw primaryErr;
+      // Mirror onto legacy pilot_* doc best-effort if it still exists before reconciliation cleans it
+      void updateDoc(doc(db, 'members', cleanId), payload).catch(() => {});
+    } else {
+      try {
+        await withCloudWriteTimeout(
+          updateDoc(doc(db, 'members', cleanId), payload),
+          'actualizar la membresía o puntos del socio'
+        );
+      } catch (primaryErr) {
+        const errCode =
+          typeof primaryErr === 'object' && primaryErr !== null && 'code' in primaryErr
+            ? String((primaryErr as { code?: unknown }).code)
+            : '';
+        const isNotFound =
+          errCode === 'not-found' ||
+          (primaryErr instanceof Error &&
+            /no document to update|not-found/i.test(primaryErr.message));
+        if (!isNotFound) {
+          throw primaryErr;
+        }
+        const claimedSnap = await getDocs(
+          query(collection(db, 'members'), where('receptionSourceId', '==', cleanId), limit(1))
+        );
+        if (claimedSnap.empty) {
+          throw primaryErr;
+        }
+        targetMemberId = claimedSnap.docs[0].id;
+        await withCloudWriteTimeout(
+          updateDoc(doc(db, 'members', targetMemberId), payload),
+          'actualizar la membresía o puntos del socio'
+        );
       }
-      // Fallback: if a pilot_* doc was just superseded by a member's Google UID claim, apply update to the claimed UID doc!
-      const claimedSnap = await getDocs(
-        query(collection(db, 'members'), where('receptionSourceId', '==', cleanId), limit(1))
-      );
-      if (claimedSnap.empty) {
-        throw primaryErr;
-      }
-      targetMemberId = claimedSnap.docs[0].id;
-      await withCloudWriteTimeout(
-        updateDoc(doc(db, 'members', targetMemberId), payload),
-        'actualizar la membresía o puntos del socio'
-      );
     }
 
     const linkPatch: Record<string, unknown> = {};
@@ -1359,9 +1391,84 @@ export async function updateLiveMemberReceptionSettings(
     if (payload.activityPacks !== undefined) linkPatch.activityPacks = payload.activityPacks;
     if (Object.keys(linkPatch).length > 0) {
       await syncExistingMemberEmailLinkFromMemberId(targetMemberId, linkPatch);
+      if (targetMemberId !== cleanId) {
+        await syncExistingMemberEmailLinkFromMemberId(cleanId, linkPatch).catch(() => {});
+      }
     }
   } catch (error) {
     throw new Error(formatFirestoreErrorMessage(error, 'actualizar la membresía o puntos del socio'));
+  }
+}
+
+/**
+ * Admin-only right-of-admission QR lock/unlock (Dirección → Usuarios → Socio).
+ * Synchronizes immediately across the member's live UID doc, any legacy pilot_* doc, and email link.
+ */
+export async function setLiveMemberQrBlock(
+  memberId: string,
+  params: {
+    blocked: boolean;
+    reason?: string;
+    blockedByName?: string;
+  }
+): Promise<{ resolvedMemberId: string; qrBlocked: boolean; qrBlockedReason: string; qrBlockedAtIso: string; qrBlockedBy: string }> {
+  const cleanId = sanitizeId(memberId);
+  const resolvedId = cleanId.startsWith('pilot_')
+    ? await resolveClaimedUidForPilotMember(cleanId)
+    : cleanId;
+  const nowIso = new Date().toISOString();
+  const cleanReason = params.blocked
+    ? clampText(
+        params.reason?.trim() ||
+          'Derecho de admisión reservado por incumplimiento de normas del club',
+        240
+      )
+    : '';
+  const cleanBy = params.blocked
+    ? clampText(params.blockedByName?.trim() || 'Dirección FitnessDreams', 120)
+    : '';
+  const cleanAt = params.blocked ? nowIso : '';
+
+  const payload: Record<string, unknown> = {
+    qrBlocked: Boolean(params.blocked),
+    qrBlockedReason: cleanReason,
+    qrBlockedAtIso: cleanAt,
+    qrBlockedBy: cleanBy,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'members', resolvedId), payload),
+      params.blocked ? 'bloquear el QR del socio' : 'desbloquear el QR del socio'
+    );
+    if (resolvedId !== cleanId) {
+      void updateDoc(doc(db, 'members', cleanId), payload).catch(() => {});
+    }
+    const linkPatch: Record<string, unknown> = {
+      qrBlocked: Boolean(params.blocked),
+      qrBlockedReason: cleanReason,
+      qrBlockedAtIso: cleanAt,
+      qrBlockedBy: cleanBy,
+    };
+    await syncExistingMemberEmailLinkFromMemberId(resolvedId, linkPatch).catch(() => {});
+    if (resolvedId !== cleanId) {
+      await syncExistingMemberEmailLinkFromMemberId(cleanId, linkPatch).catch(() => {});
+    }
+    return {
+      resolvedMemberId: resolvedId,
+      qrBlocked: Boolean(params.blocked),
+      qrBlockedReason: cleanReason,
+      qrBlockedAtIso: cleanAt,
+      qrBlockedBy: cleanBy,
+    };
+  } catch (error) {
+    throw new Error(
+      formatFirestoreErrorMessage(
+        error,
+        params.blocked ? 'bloquear el QR del socio' : 'desbloquear el QR del socio'
+      )
+    );
   }
 }
 
@@ -1718,7 +1825,12 @@ export async function verifyAndLogTurnstileScan(params: {
 
   const baseEvaluation = evaluateTurnstileAccess(
     matchedMember.feeStatus,
-    matchedMember.paidUntilDateIso
+    matchedMember.paidUntilDateIso,
+    undefined,
+    {
+      qrBlocked: matchedMember.qrBlocked,
+      qrBlockedReason: matchedMember.qrBlockedReason,
+    }
   );
   const effectiveScannedFeeStatus = resolveEffectiveFeeStatus(
     matchedMember.feeStatus,
@@ -2264,17 +2376,16 @@ export function subscribeLiveRoutines(
     ? sanitizeMemberCode(extraMatchers.memberCode.trim())
     : '';
 
-  const targetIds = ['all', cleanUid];
-  if (cleanReceptionSourceId && !targetIds.includes(cleanReceptionSourceId)) {
-    targetIds.push(cleanReceptionSourceId);
-  }
-
-  let primaryEntries: Array<{ routine: LiveCoachRoutineDoc; sortMs: number }> = [];
+  let allEntries: Array<{ routine: LiveCoachRoutineDoc; sortMs: number }> = [];
+  let uidEntries: Array<{ routine: LiveCoachRoutineDoc; sortMs: number }> = [];
+  let sourceEntries: Array<{ routine: LiveCoachRoutineDoc; sortMs: number }> = [];
   let codeEntries: Array<{ routine: LiveCoachRoutineDoc; sortMs: number }> = [];
 
   const emitMerged = () => {
     const byId = new Map<string, { routine: LiveCoachRoutineDoc; sortMs: number }>();
-    for (const item of primaryEntries) byId.set(item.routine.id, item);
+    for (const item of allEntries) byId.set(item.routine.id, item);
+    for (const item of uidEntries) byId.set(item.routine.id, item);
+    for (const item of sourceEntries) byId.set(item.routine.id, item);
     for (const item of codeEntries) byId.set(item.routine.id, item);
     const merged = Array.from(byId.values())
       .sort((a, b) => b.sortMs - a.sortMs)
@@ -2283,44 +2394,93 @@ export function subscribeLiveRoutines(
     onData(merged);
   };
 
-  const primaryQuery = query(
-    collection(db, path),
-    where('targetMemberId', 'in', targetIds),
-    limit(35)
-  );
-  const unsubPrimary = onSnapshot(
-    primaryQuery,
-    (snapshot) => {
-      primaryEntries = snapshot.docs.map(mapCoachRoutineSnap);
-      emitMerged();
-    },
-    (error) => {
-      console.error('[FitnessDreams] Error suscripción coachRoutines (principal):', error);
-    }
-  );
+  const unsubs: Unsubscribe[] = [];
 
-  let unsubByCode: Unsubscribe | null = null;
-  if (cleanMemberCode && cleanMemberCode.length >= 3) {
-    const codeQuery = query(
-      collection(db, path),
-      where('targetMemberCode', '==', cleanMemberCode),
-      limit(25)
-    );
-    unsubByCode = onSnapshot(
-      codeQuery,
+  // Separate single-equality queries so Firestore rules statically prove every branch cleanly
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, path), where('targetMemberId', '==', 'all'), limit(20)),
       (snapshot) => {
-        codeEntries = snapshot.docs.map(mapCoachRoutineSnap);
+        allEntries = snapshot.docs.map(mapCoachRoutineSnap);
         emitMerged();
       },
       (error) => {
-        console.warn('[FitnessDreams] Aviso suscripción coachRoutines por código de socio:', error);
+        console.warn('[FitnessDreams] Aviso suscripción rutinas generales:', error);
       }
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, path), where('targetMemberId', '==', cleanUid), limit(30)),
+      (snapshot) => {
+        uidEntries = snapshot.docs.map(mapCoachRoutineSnap);
+        emitMerged();
+      },
+      (error) => {
+        console.warn('[FitnessDreams] Aviso suscripción rutinas del socio:', error);
+      }
+    )
+  );
+
+  if (cleanReceptionSourceId && cleanReceptionSourceId !== cleanUid) {
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, path),
+          where('targetMemberId', '==', cleanReceptionSourceId),
+          limit(25)
+        ),
+        (snapshot) => {
+          sourceEntries = snapshot.docs.map(mapCoachRoutineSnap);
+          emitMerged();
+        },
+        (error) => {
+          console.warn('[FitnessDreams] Aviso suscripción rutinas previas de recepción:', error);
+        }
+      )
+    );
+  }
+
+  if (cleanMemberCode && cleanMemberCode.length >= 3) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, path), where('targetMemberCode', '==', cleanMemberCode), limit(25)),
+        (snapshot) => {
+          codeEntries = snapshot.docs.map(mapCoachRoutineSnap);
+          emitMerged();
+        },
+        (error) => {
+          console.warn('[FitnessDreams] Aviso suscripción coachRoutines por código de socio:', error);
+        }
+      )
     );
   }
 
   return () => {
-    unsubPrimary();
-    if (unsubByCode) unsubByCode();
+    unsubs.forEach((fn) => fn());
+  };
+}
+
+function mapDirectMessageSnap(
+  snap: QueryDocumentSnapshot<DocumentData>
+): LiveDirectMessageDoc {
+  const d = snap.data();
+  const ts = formatTimestampLabel(d.createdAt);
+  return {
+    id: snap.id,
+    coachId: String(d.coachId ?? 'coach-javi'),
+    memberId: String(d.memberId ?? ''),
+    senderRole: (d.senderRole === 'coach' ? 'coach' : 'socio') as 'socio' | 'coach',
+    senderName: String(d.senderName ?? 'Socio'),
+    kind: (d.kind === 'audio' ? 'audio' : 'text') as 'text' | 'audio',
+    text: typeof d.text === 'string' ? d.text : undefined,
+    audioDataUrl: typeof d.audioDataUrl === 'string' ? d.audioDataUrl : undefined,
+    audioDurationSec:
+      typeof d.audioDurationSec === 'number' ? d.audioDurationSec : undefined,
+    authorUid: String(d.authorUid ?? ''),
+    timestampLabel: `Hoy, ${ts.label.slice(0, 5)}`,
+    createdAtMs: ts.ms,
   };
 }
 
@@ -2332,47 +2492,67 @@ export function subscribeLiveMessages(
   receptionSourceId?: string | null
 ): Unsubscribe {
   const path = 'directMessages';
+  if (isAdminUser) {
+    const q = query(collection(db, path), limit(150));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs
+          .map(mapDirectMessageSnap)
+          .sort((a, b) => a.createdAtMs - b.createdAtMs);
+        onData(list);
+      },
+      (error) => {
+        console.error('[FitnessDreams] Error suscripción mensajes:', error);
+        onError?.(formatFirestoreErrorMessage(error, 'sincronizar los mensajes'));
+      }
+    );
+  }
+
   const cleanUid = sanitizeId(uid);
   const cleanSourceId = receptionSourceId?.trim() ? sanitizeId(receptionSourceId.trim()) : '';
-  const memberIds =
-    cleanSourceId && cleanSourceId !== cleanUid ? [cleanUid, cleanSourceId] : [cleanUid];
-  const q = isAdminUser
-    ? query(collection(db, path), limit(150))
-    : memberIds.length > 1
-      ? query(collection(db, path), where('memberId', 'in', memberIds), limit(100))
-      : query(collection(db, path), where('memberId', '==', cleanUid), limit(100));
 
-  return onSnapshot(
-    q,
+  let byUid: LiveDirectMessageDoc[] = [];
+  let bySource: LiveDirectMessageDoc[] = [];
+
+  const emitMerged = () => {
+    const byId = new Map<string, LiveDirectMessageDoc>();
+    for (const msg of byUid) byId.set(msg.id, msg);
+    for (const msg of bySource) byId.set(msg.id, msg);
+    const merged = Array.from(byId.values()).sort((a, b) => a.createdAtMs - b.createdAtMs);
+    onData(merged);
+  };
+
+  const unsubUid = onSnapshot(
+    query(collection(db, path), where('memberId', '==', cleanUid), limit(100)),
     (snapshot) => {
-      const list: LiveDirectMessageDoc[] = snapshot.docs
-        .map((snap) => {
-          const d = snap.data();
-          const ts = formatTimestampLabel(d.createdAt);
-          return {
-            id: snap.id,
-            coachId: String(d.coachId ?? 'coach-javi'),
-            memberId: String(d.memberId ?? ''),
-            senderRole: (d.senderRole === 'coach' ? 'coach' : 'socio') as 'socio' | 'coach',
-            senderName: String(d.senderName ?? 'Socio'),
-            kind: (d.kind === 'audio' ? 'audio' : 'text') as 'text' | 'audio',
-            text: typeof d.text === 'string' ? d.text : undefined,
-            audioDataUrl: typeof d.audioDataUrl === 'string' ? d.audioDataUrl : undefined,
-            audioDurationSec:
-              typeof d.audioDurationSec === 'number' ? d.audioDurationSec : undefined,
-            authorUid: String(d.authorUid ?? ''),
-            timestampLabel: `Hoy, ${ts.label.slice(0, 5)}`,
-            createdAtMs: ts.ms,
-          };
-        })
-        .sort((a, b) => a.createdAtMs - b.createdAtMs);
-      onData(list);
+      byUid = snapshot.docs.map(mapDirectMessageSnap);
+      emitMerged();
     },
     (error) => {
       console.error('[FitnessDreams] Error suscripción mensajes:', error);
       onError?.(formatFirestoreErrorMessage(error, 'sincronizar los mensajes'));
     }
   );
+
+  let unsubSource: Unsubscribe | null = null;
+  if (cleanSourceId && cleanSourceId !== cleanUid) {
+    unsubSource = onSnapshot(
+      query(collection(db, path), where('memberId', '==', cleanSourceId), limit(100)),
+      (snapshot) => {
+        bySource = snapshot.docs.map(mapDirectMessageSnap);
+        emitMerged();
+      },
+      (error) => {
+        console.warn('[FitnessDreams] Aviso suscripción mensajes previos de recepción:', error);
+      }
+    );
+  }
+
+  return () => {
+    unsubUid();
+    if (unsubSource) unsubSource();
+  };
 }
 
 export async function fetchLiveMessagesFromServer(
@@ -2381,37 +2561,29 @@ export async function fetchLiveMessagesFromServer(
   receptionSourceId?: string | null
 ): Promise<LiveDirectMessageDoc[]> {
   const path = 'directMessages';
+  if (isAdminUser) {
+    const snapshot = await getDocsFromServer(query(collection(db, path), limit(150)));
+    return snapshot.docs
+      .map(mapDirectMessageSnap)
+      .sort((a, b) => a.createdAtMs - b.createdAtMs);
+  }
   const cleanUid = sanitizeId(uid);
   const cleanSourceId = receptionSourceId?.trim() ? sanitizeId(receptionSourceId.trim()) : '';
-  const memberIds =
-    cleanSourceId && cleanSourceId !== cleanUid ? [cleanUid, cleanSourceId] : [cleanUid];
-  const q = isAdminUser
-    ? query(collection(db, path), limit(150))
-    : memberIds.length > 1
-      ? query(collection(db, path), where('memberId', 'in', memberIds), limit(100))
-      : query(collection(db, path), where('memberId', '==', cleanUid), limit(100));
-  const snapshot = await getDocsFromServer(q);
-  return snapshot.docs
-    .map((snap) => {
-      const d = snap.data();
-      const ts = formatTimestampLabel(d.createdAt);
-      return {
-        id: snap.id,
-        coachId: String(d.coachId ?? 'coach-javi'),
-        memberId: String(d.memberId ?? ''),
-        senderRole: (d.senderRole === 'coach' ? 'coach' : 'socio') as 'socio' | 'coach',
-        senderName: String(d.senderName ?? 'Socio'),
-        kind: (d.kind === 'audio' ? 'audio' : 'text') as 'text' | 'audio',
-        text: typeof d.text === 'string' ? d.text : undefined,
-        audioDataUrl: typeof d.audioDataUrl === 'string' ? d.audioDataUrl : undefined,
-        audioDurationSec:
-          typeof d.audioDurationSec === 'number' ? d.audioDurationSec : undefined,
-        authorUid: String(d.authorUid ?? ''),
-        timestampLabel: `Hoy, ${ts.label.slice(0, 5)}`,
-        createdAtMs: ts.ms,
-      };
-    })
-    .sort((a, b) => a.createdAtMs - b.createdAtMs);
+  const queries = [query(collection(db, path), where('memberId', '==', cleanUid), limit(100))];
+  if (cleanSourceId && cleanSourceId !== cleanUid) {
+    queries.push(query(collection(db, path), where('memberId', '==', cleanSourceId), limit(100)));
+  }
+  const settled = await Promise.allSettled(queries.map((q) => getDocsFromServer(q)));
+  const byId = new Map<string, LiveDirectMessageDoc>();
+  for (const res of settled) {
+    if (res.status === 'fulfilled') {
+      for (const snap of res.value.docs) {
+        const msg = mapDirectMessageSnap(snap);
+        byId.set(msg.id, msg);
+      }
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => a.createdAtMs - b.createdAtMs);
 }
 
 export function subscribeClubAnnouncements(
@@ -3284,55 +3456,57 @@ export function subscribeMemberOwnPayments(
     ? sanitizeMemberCode(extraMatchers.memberCode.trim())
     : '';
 
-  const memberIds =
-    cleanReceptionSourceId && cleanReceptionSourceId !== cleanUid
-      ? [cleanUid, cleanReceptionSourceId]
-      : [cleanUid];
-
-  let byMemberId: AccountingTransaction[] = [];
+  let byUid: AccountingTransaction[] = [];
+  let byReceptionSource: AccountingTransaction[] = [];
   let byMemberCode: AccountingTransaction[] = [];
 
   const emitMerged = () => {
     const byId = new Map<string, AccountingTransaction>();
-    for (const tx of byMemberId) byId.set(tx.id, tx);
+    for (const tx of byUid) byId.set(tx.id, tx);
+    for (const tx of byReceptionSource) byId.set(tx.id, tx);
     for (const tx of byMemberCode) byId.set(tx.id, tx);
     const merged = Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
     onData(merged);
   };
 
-  const primaryQuery =
-    memberIds.length > 1
-      ? query(
-          collection(db, 'accountingTransactions'),
-          where('memberId', 'in', memberIds),
-          limit(100)
-        )
-      : query(
-          collection(db, 'accountingTransactions'),
-          where('memberId', '==', cleanUid),
-          limit(100)
-        );
-
-  const unsubPrimary = onSnapshot(
-    primaryQuery,
+  // Separate single-equality queries so Firestore security rules statically prove every listener cleanly
+  const unsubUid = onSnapshot(
+    query(collection(db, 'accountingTransactions'), where('memberId', '==', cleanUid), limit(100)),
     (snapshot) => {
-      byMemberId = snapshot.docs.map(mapAccountingTransactionDoc);
+      byUid = snapshot.docs.map(mapAccountingTransactionDoc);
       emitMerged();
     },
     (error) => {
-      console.warn('[FitnessDreams] Error suscripción pagos propios del socio:', error);
+      console.warn('[FitnessDreams] Error suscripción pagos propios (uid):', error);
     }
   );
 
+  let unsubSource: Unsubscribe | null = null;
+  if (cleanReceptionSourceId && cleanReceptionSourceId !== cleanUid) {
+    unsubSource = onSnapshot(
+      query(
+        collection(db, 'accountingTransactions'),
+        where('memberId', '==', cleanReceptionSourceId),
+        limit(100)
+      ),
+      (snapshot) => {
+        byReceptionSource = snapshot.docs.map(mapAccountingTransactionDoc);
+        emitMerged();
+      },
+      (error) => {
+        console.warn('[FitnessDreams] Aviso suscripción tickets previos de recepción:', error);
+      }
+    );
+  }
+
   let unsubCode: Unsubscribe | null = null;
   if (cleanMemberCode && cleanMemberCode.length >= 3) {
-    const codeQuery = query(
-      collection(db, 'accountingTransactions'),
-      where('memberCode', '==', cleanMemberCode),
-      limit(100)
-    );
     unsubCode = onSnapshot(
-      codeQuery,
+      query(
+        collection(db, 'accountingTransactions'),
+        where('memberCode', '==', cleanMemberCode),
+        limit(100)
+      ),
       (snapshot) => {
         byMemberCode = snapshot.docs.map(mapAccountingTransactionDoc);
         emitMerged();
@@ -3344,9 +3518,47 @@ export function subscribeMemberOwnPayments(
   }
 
   return () => {
-    unsubPrimary();
+    unsubUid();
+    if (unsubSource) unsubSource();
     if (unsubCode) unsubCode();
   };
+}
+
+export async function fetchMemberOwnPaymentsFromServer(
+  memberUid: string,
+  extraMatchers?: {
+    receptionSourceId?: string | null;
+    memberCode?: string | null;
+  }
+): Promise<AccountingTransaction[]> {
+  const cleanUid = sanitizeId(memberUid);
+  const cleanReceptionSourceId = extraMatchers?.receptionSourceId?.trim()
+    ? sanitizeId(extraMatchers.receptionSourceId.trim())
+    : '';
+  const cleanMemberCode = extraMatchers?.memberCode?.trim()
+    ? sanitizeMemberCode(extraMatchers.memberCode.trim())
+    : '';
+
+  const col = collection(db, 'accountingTransactions');
+  const queries = [query(col, where('memberId', '==', cleanUid), limit(100))];
+  if (cleanReceptionSourceId && cleanReceptionSourceId !== cleanUid) {
+    queries.push(query(col, where('memberId', '==', cleanReceptionSourceId), limit(100)));
+  }
+  if (cleanMemberCode && cleanMemberCode.length >= 3) {
+    queries.push(query(col, where('memberCode', '==', cleanMemberCode), limit(100)));
+  }
+
+  const settled = await Promise.allSettled(queries.map((q) => getDocsFromServer(q)));
+  const byId = new Map<string, AccountingTransaction>();
+  for (const res of settled) {
+    if (res.status === 'fulfilled') {
+      for (const snap of res.value.docs) {
+        const tx = mapAccountingTransactionDoc(snap);
+        byId.set(tx.id, tx);
+      }
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
 }
 
 export async function recordLiveAccountingTransaction(params: {
@@ -3578,6 +3790,10 @@ export interface MemberFullProfileUpdateInput {
   feeStatus?: FeeStatus;
   loyaltyPoints?: number;
   activityPacks?: ActivityPack[];
+  qrBlocked?: boolean;
+  qrBlockedReason?: string;
+  qrBlockedAtIso?: string;
+  qrBlockedBy?: string;
 }
 
 export async function fetchLiveMemberPrivateContact(
@@ -3663,11 +3879,34 @@ export async function updateLiveMemberFullProfile(
     }));
   }
 
+  if (typeof updates.qrBlocked === 'boolean') {
+    memberPayload.qrBlocked = updates.qrBlocked;
+    memberPayload.qrBlockedReason = updates.qrBlocked
+      ? clampText(
+          updates.qrBlockedReason?.trim() ||
+            'Derecho de admisión reservado por incumplimiento de normas del club',
+          240
+        )
+      : '';
+    memberPayload.qrBlockedAtIso = updates.qrBlocked
+      ? clampText(updates.qrBlockedAtIso || new Date().toISOString(), 40)
+      : '';
+    memberPayload.qrBlockedBy = updates.qrBlocked
+      ? clampText(updates.qrBlockedBy || 'Dirección FitnessDreams', 120)
+      : '';
+  }
+
   try {
+    const resolvedTargetId = cleanId.startsWith('pilot_')
+      ? await resolveClaimedUidForPilotMember(cleanId)
+      : cleanId;
     await withCloudWriteTimeout(
-      updateDoc(doc(db, 'members', cleanId), memberPayload),
+      updateDoc(doc(db, 'members', resolvedTargetId), memberPayload),
       'actualizar la ficha del socio'
     );
+    if (resolvedTargetId !== cleanId) {
+      void updateDoc(doc(db, 'members', cleanId), memberPayload).catch(() => {});
+    }
 
     if (typeof updates.phone === 'string' || typeof updates.email === 'string') {
       const privateRef = doc(db, 'members', cleanId, 'private', 'contact');
@@ -4173,43 +4412,48 @@ export function subscribeLiveMemberInvoices(
     ? sanitizeMemberCode(extraMatchers.memberCode.trim())
     : '';
 
-  const memberIds =
-    cleanReceptionSourceId && cleanReceptionSourceId !== cleanUid
-      ? [cleanUid, cleanReceptionSourceId]
-      : [cleanUid];
-
-  let byMemberId: MemberInvoice[] = [];
+  let byUid: MemberInvoice[] = [];
+  let byReceptionSource: MemberInvoice[] = [];
   let byMemberCode: MemberInvoice[] = [];
 
   const emitMerged = () => {
     const byId = new Map<string, MemberInvoice>();
-    for (const inv of byMemberId) byId.set(inv.id, inv);
+    for (const inv of byUid) byId.set(inv.id, inv);
+    for (const inv of byReceptionSource) byId.set(inv.id, inv);
     for (const inv of byMemberCode) byId.set(inv.id, inv);
     const merged = Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
     onData(merged);
   };
 
-  const primaryQuery =
-    memberIds.length > 1
-      ? query(col, where('memberId', 'in', memberIds), limit(100))
-      : query(col, where('memberId', '==', cleanUid), limit(100));
-
-  const unsubPrimary = onSnapshot(
-    primaryQuery,
+  const unsubUid = onSnapshot(
+    query(col, where('memberId', '==', cleanUid), limit(100)),
     (snapshot) => {
-      byMemberId = snapshot.docs.map((snap) => mapMemberInvoiceDoc(snap.id, snap.data()));
+      byUid = snapshot.docs.map((snap) => mapMemberInvoiceDoc(snap.id, snap.data()));
       emitMerged();
     },
     (error) => {
-      console.warn('[FitnessDreams] Error suscripción memberInvoices:', error);
+      console.warn('[FitnessDreams] Error suscripción memberInvoices (uid):', error);
     }
   );
 
+  let unsubSource: Unsubscribe | null = null;
+  if (cleanReceptionSourceId && cleanReceptionSourceId !== cleanUid) {
+    unsubSource = onSnapshot(
+      query(col, where('memberId', '==', cleanReceptionSourceId), limit(100)),
+      (snapshot) => {
+        byReceptionSource = snapshot.docs.map((snap) => mapMemberInvoiceDoc(snap.id, snap.data()));
+        emitMerged();
+      },
+      (error) => {
+        console.warn('[FitnessDreams] Aviso suscripción facturas previas de recepción:', error);
+      }
+    );
+  }
+
   let unsubCode: Unsubscribe | null = null;
   if (cleanMemberCode && cleanMemberCode.length >= 3) {
-    const codeQuery = query(col, where('memberCode', '==', cleanMemberCode), limit(100));
     unsubCode = onSnapshot(
-      codeQuery,
+      query(col, where('memberCode', '==', cleanMemberCode), limit(100)),
       (snapshot) => {
         byMemberCode = snapshot.docs.map((snap) => mapMemberInvoiceDoc(snap.id, snap.data()));
         emitMerged();
@@ -4221,7 +4465,8 @@ export function subscribeLiveMemberInvoices(
   }
 
   return () => {
-    unsubPrimary();
+    unsubUid();
+    if (unsubSource) unsubSource();
     if (unsubCode) unsubCode();
   };
 }
@@ -4356,6 +4601,19 @@ function mapMemberEmailLinkDoc(emailKey: string, d: DocumentData): MemberEmailLi
     assignedCoach: String(d.assignedCoach ?? 'Javi Busta'),
     claimedByUid: typeof d.claimedByUid === 'string' && d.claimedByUid.trim() ? d.claimedByUid.trim() : undefined,
     privacyConsents: parsePrivacyConsents(d.privacyConsents),
+    qrBlocked: d.qrBlocked === true ? true : false,
+    qrBlockedReason:
+      typeof d.qrBlockedReason === 'string' && d.qrBlockedReason.trim()
+        ? d.qrBlockedReason.trim()
+        : undefined,
+    qrBlockedAtIso:
+      typeof d.qrBlockedAtIso === 'string' && d.qrBlockedAtIso.trim()
+        ? d.qrBlockedAtIso.trim()
+        : undefined,
+    qrBlockedBy:
+      typeof d.qrBlockedBy === 'string' && d.qrBlockedBy.trim()
+        ? d.qrBlockedBy.trim()
+        : undefined,
   };
 }
 
@@ -4615,6 +4873,20 @@ async function claimReceptionMemberWithGoogleInternal(
       registeredByReception: true,
       receptionSourceId: sanitizeId(effectiveLink.memberId),
       linkedEmailKey: sanitizeId(effectiveLink.emailKey),
+      ...(effectiveLink.qrBlocked
+        ? {
+            qrBlocked: true,
+            ...(effectiveLink.qrBlockedReason
+              ? { qrBlockedReason: clampText(effectiveLink.qrBlockedReason, 240) }
+              : {}),
+            ...(effectiveLink.qrBlockedAtIso
+              ? { qrBlockedAtIso: clampText(effectiveLink.qrBlockedAtIso, 40) }
+              : {}),
+            ...(effectiveLink.qrBlockedBy
+              ? { qrBlockedBy: clampText(effectiveLink.qrBlockedBy, 120) }
+              : {}),
+          }
+        : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };

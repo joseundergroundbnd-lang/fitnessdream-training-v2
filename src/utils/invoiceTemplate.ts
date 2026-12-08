@@ -509,6 +509,47 @@ export function downloadInvoiceDocument(invoice: MemberInvoice): void {
   downloadHtmlFile(`Factura-${safeNum}-FitnessDreams.html`, buildInvoiceHtmlDocument(invoice));
 }
 
+export function buildReceiptTicketWhatsAppText(
+  tx: AccountingTransaction,
+  options?: ReceiptFiscalOptions
+): string {
+  const issuerName = options?.issuerName?.trim() || DEFAULT_ISSUER_NAME;
+  const issuerAddress = options?.issuerAddress?.trim() || DEFAULT_ISSUER_ADDRESS;
+  const cifDisplay = options?.issuerCif?.trim() || PENDING_CIF_LABEL;
+  const paymentLabel =
+    tx.paymentMethod === 'efectivo' ? 'Metálico (Efectivo)' : 'Tarjeta bancaria / TPV';
+  const lines: string[] = [
+    '*TICKET DE PAGO · FITNESSDREAMS BENIDORM*',
+    `${issuerName} · CIF: ${cifDisplay}`,
+    issuerAddress,
+    '--------------------------------',
+    `Ticket Nº: ${tx.receiptNumber}`,
+    `Fecha: ${formatDateEs(tx.dateIso)} · ${tx.timeLabel}`,
+    `Socio: ${tx.memberName}${tx.memberCode ? ` (${tx.memberCode})` : ''}`,
+    `Concepto: ${tx.concept}`,
+  ];
+  if (tx.discountPct > 0) {
+    lines.push(`Tarifa base: ${formatEur(tx.baseAmountEur)} · Descuento: -${tx.discountPct}%`);
+  }
+  lines.push(
+    `Forma de pago: ${paymentLabel}`,
+    `*TOTAL (IVA inc.): ${formatEur(tx.finalAmountEur)}*`,
+    `Estado: ${tx.status === 'anulada' ? 'TICKET ANULADO' : 'PAGO CONFIRMADO'}`
+  );
+  if (tx.notes?.trim()) {
+    lines.push(`Nota: ${tx.notes.trim()}`);
+  }
+  lines.push(`Atendido por: ${tx.recordedByName}`);
+  return lines.join('\n');
+}
+
+export function buildReceiptTicketWhatsAppUrl(
+  tx: AccountingTransaction,
+  options?: ReceiptFiscalOptions
+): string {
+  return `https://wa.me/?text=${encodeURIComponent(buildReceiptTicketWhatsAppText(tx, options))}`;
+}
+
 export function downloadReceiptTicketDocument(
   tx: AccountingTransaction,
   options?: ReceiptFiscalOptions

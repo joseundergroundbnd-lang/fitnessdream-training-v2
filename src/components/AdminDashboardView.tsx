@@ -26,6 +26,8 @@ import {
   Receipt,
   Search,
   Send,
+  ShieldBan,
+  ShieldCheck,
   Timer,
   Trash2,
   Trophy,
@@ -203,6 +205,10 @@ interface AdminDashboardViewProps {
     memberId: string,
     updates: MemberFullProfileUpdateInput
   ) => Promise<void>;
+  onSetMemberQrBlock?: (
+    memberId: string,
+    params: { blocked: boolean; reason?: string }
+  ) => Promise<void>;
   onDeleteMember?: (memberId: string) => Promise<void>;
   onRenumberMembersCorrelatively?: () => Promise<{
     updatedCount: number;
@@ -365,6 +371,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onToggleLiveMemberFee,
   onUpdateMemberReceptionSettings,
   onUpdateMemberFullProfile,
+  onSetMemberQrBlock,
   onDeleteMember,
   onRenumberMembersCorrelatively,
   onSyncRealRosterToCloud,
@@ -453,6 +460,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [busyUserAction, setBusyUserAction] = useState(false);
   const [userActionNotice, setUserActionNotice] = useState<string | null>(null);
   const [userActionTone, setUserActionTone] = useState<'ok' | 'warn'>('ok');
+  const [qrBlockConfirmMemberId, setQrBlockConfirmMemberId] = useState<string | null>(null);
+  const [qrBlockReasonDraft, setQrBlockReasonDraft] = useState<string>('');
+  const [busyQrBlock, setBusyQrBlock] = useState(false);
   const [qrPreviewMember, setQrPreviewMember] = useState<DirectoryMemberWithSource | null>(null);
   const [lightboxMember, setLightboxMember] = useState<DirectoryMemberWithSource | null>(null);
   const [photoCaptureMember, setPhotoCaptureMember] = useState<DirectoryMemberWithSource | null>(
@@ -1047,7 +1057,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     m.feeStatus,
                     m.paidUntilDateIso
                   );
+                  const isQrBlocked = Boolean(m.qrBlocked);
                   const isOverdue = effectiveStatus === 'pendiente';
+                  const isBlockedOrOverdue = isQrBlocked || isOverdue;
                   const isExpiredDate = isMembershipExpiredByDate(m.paidUntilDateIso);
                   const planText = formatMembershipDisplay(m.tier, m.monthlyFee).planLabel;
                   const isConfirmingRowDelete = confirmDeleteMemberId === m.id;
@@ -1068,7 +1080,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       className={`rounded-xl border transition-all p-2.5 space-y-2 ${
                         isSelected
                           ? 'bg-amber-400/15 border-amber-400'
-                          : isOverdue
+                          : isBlockedOrOverdue
                             ? 'bg-rose-950/25 border-rose-500/35 hover:border-rose-400'
                             : 'bg-[#06080D] border-white/10 hover:border-white/25'
                       }`}
@@ -1078,7 +1090,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           name={m.name}
                           avatarUrl={m.avatarUrl}
                           size="sm"
-                          accent={isOverdue ? 'gold' : 'emerald'}
+                          accent={isBlockedOrOverdue ? 'gold' : 'emerald'}
                           onClick={() => setLightboxMember(m)}
                           title={`Ver foto de ${m.name}`}
                         />
@@ -1087,6 +1099,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           onClick={() => {
                             setSelectedDirectoryMemberId(m.id);
                             setConfirmDeleteMemberId(null);
+                            setQrBlockConfirmMemberId(null);
+                            setQrBlockReasonDraft('');
                           }}
                           aria-pressed={isSelected}
                           className="min-w-0 flex-1 text-left space-y-0.5 cursor-pointer"
@@ -1100,19 +1114,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
                             {m.alias && <span className="text-amber-200 font-mono">@{m.alias}</span>}
                             <span className="text-slate-400">{planText}</span>
+                            {isQrBlocked && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-600/30 border border-rose-500/70 text-[10px] font-black text-rose-200 uppercase">
+                                QR Bloqueado · Admisión
+                              </span>
+                            )}
                             <span
                               className={`font-bold ${
-                                isOverdue ? 'text-rose-400' : 'text-emerald-400'
+                                isBlockedOrOverdue ? 'text-rose-400' : 'text-emerald-400'
                               }`}
                             >
                               ·{' '}
-                              {isOverdue
-                                ? isExpiredDate && m.paidUntilDateIso
-                                  ? `Vencida ${formatDateEsFromIso(m.paidUntilDateIso)}`
-                                  : 'Pendiente'
-                                : m.paidUntilDateIso
-                                  ? `Al día · Hasta ${formatDateEsFromIso(m.paidUntilDateIso)}`
-                                  : 'Al día'}
+                              {isQrBlocked
+                                ? 'Bloqueo Dirección'
+                                : isOverdue
+                                  ? isExpiredDate && m.paidUntilDateIso
+                                    ? `Vencida ${formatDateEsFromIso(m.paidUntilDateIso)}`
+                                    : 'Pendiente'
+                                  : m.paidUntilDateIso
+                                    ? `Al día · Hasta ${formatDateEsFromIso(m.paidUntilDateIso)}`
+                                    : 'Al día'}
                             </span>
                             {memberLockers.map((locker) => {
                               const isGirls = getLockerZone(locker.lockerNumber) === 'chicas';
@@ -1227,6 +1248,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center gap-2">
                         {(() => {
+                          const isQrBlocked = Boolean(activeDirectoryMember.qrBlocked);
                           const effectiveStatus = resolveEffectiveFeeStatus(
                             activeDirectoryMember.feeStatus,
                             activeDirectoryMember.paidUntilDateIso
@@ -1236,14 +1258,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           );
                           return (
                             <span
-                              title="El QR solo se activa o bloquea automáticamente según los cobros registrados en TPV"
+                              title={
+                                isQrBlocked
+                                  ? 'QR bloqueado manualmente por Dirección (Derecho de admisión)'
+                                  : 'El QR solo se activa o bloquea automáticamente según los cobros registrados en TPV'
+                              }
                               className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 ${
-                                effectiveStatus === 'al-dia'
-                                  ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
-                                  : 'bg-rose-600/20 border-rose-500/50 text-rose-200'
+                                isQrBlocked
+                                  ? 'bg-rose-600/30 border-rose-500 text-rose-100'
+                                  : effectiveStatus === 'al-dia'
+                                    ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                                    : 'bg-rose-600/20 border-rose-500/50 text-rose-200'
                               }`}
                             >
-                              {effectiveStatus === 'al-dia' ? (
+                              {isQrBlocked ? (
+                                <>
+                                  <ShieldBan className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                                  QR BLOQUEADO · Derecho de admisión
+                                </>
+                              ) : effectiveStatus === 'al-dia' ? (
                                 <>
                                   <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                                   {formattedUntil
@@ -1303,6 +1336,60 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           Ver QR Socio
                         </button>
 
+                        {onSetMemberQrBlock && (
+                          activeDirectoryMember.qrBlocked ? (
+                            <button
+                              type="button"
+                              disabled={busyQrBlock}
+                              onClick={async () => {
+                                setBusyQrBlock(true);
+                                try {
+                                  await onSetMemberQrBlock(activeDirectoryMember.id, {
+                                    blocked: false,
+                                  });
+                                  setQrBlockConfirmMemberId(null);
+                                  setQrBlockReasonDraft('');
+                                  setUserActionTone('ok');
+                                  setUserActionNotice(
+                                    `QR de ${activeDirectoryMember.name} desbloqueado. Su pase vuelve a responder a su estado de cuota.`
+                                  );
+                                } catch (err) {
+                                  setUserActionTone('warn');
+                                  setUserActionNotice(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'No se pudo desbloquear el QR.'
+                                  );
+                                } finally {
+                                  setBusyQrBlock(false);
+                                }
+                              }}
+                              className="min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              {busyQrBlock ? 'Desbloqueando...' : 'Desbloquear QR'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (qrBlockConfirmMemberId === activeDirectoryMember.id) {
+                                  setQrBlockConfirmMemberId(null);
+                                } else {
+                                  setQrBlockConfirmMemberId(activeDirectoryMember.id);
+                                  setQrBlockReasonDraft(
+                                    activeDirectoryMember.qrBlockedReason ?? ''
+                                  );
+                                }
+                              }}
+                              className="min-h-[38px] px-3 rounded-xl bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/60 text-xs font-bold text-rose-100 inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <ShieldBan className="w-3.5 h-3.5 text-rose-300" />
+                              Bloquear QR (Admisión)
+                            </button>
+                          )
+                        )}
+
                         {onDeleteMember && (
                           confirmDeleteMemberId === activeDirectoryMember.id ? (
                             <div className="inline-flex items-center gap-1.5">
@@ -1335,6 +1422,113 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           )
                         )}
                       </div>
+
+                      {/* Active QR Admission Block Banner (only manageable here in Dirección -> Usuarios) */}
+                      {activeDirectoryMember.qrBlocked && (
+                        <div
+                          role="alert"
+                          className="rounded-xl bg-rose-950/55 border border-rose-500/60 px-3.5 py-2.5 text-xs text-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        >
+                          <div className="space-y-0.5">
+                            <p className="font-bold text-rose-200 flex items-center gap-1.5">
+                              <ShieldBan className="w-4 h-4 text-rose-400 shrink-0" />
+                              QR bloqueado por Derecho de Admisión (bloquea torno y App Socio aunque esté al día)
+                            </p>
+                            {activeDirectoryMember.qrBlockedReason && (
+                              <p className="text-[11px] text-rose-100/90">
+                                Motivo: <strong>{activeDirectoryMember.qrBlockedReason}</strong>
+                              </p>
+                            )}
+                            {(activeDirectoryMember.qrBlockedBy || activeDirectoryMember.qrBlockedAtIso) && (
+                              <p className="text-[10px] text-rose-200/75 font-mono">
+                                {activeDirectoryMember.qrBlockedBy
+                                  ? `Aplicado por ${activeDirectoryMember.qrBlockedBy}`
+                                  : ''}
+                                {activeDirectoryMember.qrBlockedAtIso
+                                  ? ` · ${activeDirectoryMember.qrBlockedAtIso.slice(0, 10)}`
+                                  : ''}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Inline QR Block Confirmation Panel (strictly Dirección -> Usuarios) */}
+                      {onSetMemberQrBlock &&
+                        !activeDirectoryMember.qrBlocked &&
+                        qrBlockConfirmMemberId === activeDirectoryMember.id && (
+                          <form
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              setBusyQrBlock(true);
+                              try {
+                                await onSetMemberQrBlock(activeDirectoryMember.id, {
+                                  blocked: true,
+                                  reason:
+                                    qrBlockReasonDraft.trim() ||
+                                    'Derecho de admisión por incumplimiento de normas del centro',
+                                });
+                                setQrBlockConfirmMemberId(null);
+                                setQrBlockReasonDraft('');
+                                setUserActionTone('warn');
+                                setUserActionNotice(
+                                  `QR de ${activeDirectoryMember.name} bloqueado por derecho de admisión. El torno y su App Socio mostrarán acceso denegado al instante.`
+                                );
+                              } catch (err) {
+                                setUserActionTone('warn');
+                                setUserActionNotice(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'No se pudo bloquear el QR del socio.'
+                                );
+                              } finally {
+                                setBusyQrBlock(false);
+                              }
+                            }}
+                            className="rounded-xl bg-rose-950/45 border border-rose-500/60 p-3.5 space-y-2.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <p className="text-xs font-bold text-rose-200 flex items-center gap-1.5">
+                                  <ShieldBan className="w-4 h-4 text-rose-400" />
+                                  Bloquear acceso QR de {activeDirectoryMember.name} (Derecho de admisión)
+                                </p>
+                                <p className="text-[11px] text-rose-100/85 mt-0.5">
+                                  Bloquea inmediatamente su QR en rojo y deniega el paso en el torno aunque tenga la cuota pagada. Solo Dirección puede desbloquearlo desde esta ficha.
+                                </p>
+                              </div>
+                            </div>
+                            <input
+                              type="text"
+                              value={qrBlockReasonDraft}
+                              onChange={(e) => setQrBlockReasonDraft(e.target.value)}
+                              maxLength={220}
+                              placeholder="Motivo opcional (ej. Incumplimiento de normas del centro)"
+                              aria-label="Motivo del bloqueo de QR"
+                              className="w-full min-h-[38px] px-3 rounded-lg bg-[#06080D] border border-rose-500/45 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-rose-400"
+                            />
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="submit"
+                                disabled={busyQrBlock}
+                                className="min-h-[36px] px-3.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <ShieldBan className="w-3.5 h-3.5" />
+                                {busyQrBlock ? 'Bloqueando QR...' : 'Confirmar bloqueo de QR'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQrBlockConfirmMemberId(null);
+                                  setQrBlockReasonDraft('');
+                                }}
+                                className="min-h-[36px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-slate-200 cursor-pointer"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          </form>
+                        )}
 
                       <p className="text-[11px] text-slate-400">
                         Ficha informativa del socio. Todas las contrataciones de membresías, actividades (Jiu-Jitsu / Boxeo), taquillas, cobros y pagos adelantados se realizan exclusivamente desde <strong className="text-amber-300">MEMBRESIAS y TPV</strong>.
@@ -2565,14 +2759,40 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="rounded-2xl bg-white p-4 flex flex-col items-center">
+            {qrPreviewMember.qrBlocked && (
+              <div className="rounded-xl bg-rose-950/65 border border-rose-500/70 px-3.5 py-2.5 text-xs text-rose-100">
+                <p className="font-black text-rose-200">
+                  QR BLOQUEADO · DERECHO DE ADMISIÓN
+                </p>
+                {qrPreviewMember.qrBlockedReason && (
+                  <p className="text-[11px] mt-0.5 opacity-90">{qrPreviewMember.qrBlockedReason}</p>
+                )}
+              </div>
+            )}
+            <div
+              className={`rounded-2xl bg-white p-4 flex flex-col items-center border-4 ${
+                qrPreviewMember.qrBlocked
+                  ? 'border-rose-500'
+                  : resolveEffectiveFeeStatus(
+                        qrPreviewMember.feeStatus,
+                        qrPreviewMember.paidUntilDateIso
+                      ) === 'al-dia'
+                    ? 'border-emerald-500'
+                    : 'border-rose-500'
+              }`}
+            >
               <RealQrCode
                 value={buildMemberQrPayload(qrPreviewMember.id, qrPreviewMember.memberCode)}
                 size={200}
                 label={`Pase QR de ${qrPreviewMember.name}`}
               />
-              <p className="mt-2 text-xs font-mono font-bold text-slate-900">
+              <p
+                className={`mt-2 text-xs font-mono font-bold ${
+                  qrPreviewMember.qrBlocked ? 'text-rose-700' : 'text-slate-900'
+                }`}
+              >
                 {qrPreviewMember.memberCode}
+                {qrPreviewMember.qrBlocked ? ' · BLOQUEADO (ADMISIÓN)' : ''}
               </p>
             </div>
           </div>

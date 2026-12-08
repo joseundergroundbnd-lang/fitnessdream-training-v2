@@ -243,6 +243,10 @@ service cloud.firestore {
           'receptionSourceId',
           'linkedEmailKey',
           'privacyConsents',
+          'qrBlocked',
+          'qrBlockedReason',
+          'qrBlockedAtIso',
+          'qrBlockedBy',
           'createdAt',
           'updatedAt'
         ])
@@ -290,6 +294,10 @@ service cloud.firestore {
         && (!('receptionSourceId' in data) || (data.receptionSourceId is string && data.receptionSourceId.size() <= 128))
         && (!('linkedEmailKey' in data) || (data.linkedEmailKey is string && data.linkedEmailKey.size() <= 128))
         && (!('privacyConsents' in data) || isValidPrivacyConsents(data.privacyConsents))
+        && (!('qrBlocked' in data) || data.qrBlocked is bool)
+        && (!('qrBlockedReason' in data) || (data.qrBlockedReason is string && data.qrBlockedReason.size() <= 240))
+        && (!('qrBlockedAtIso' in data) || (data.qrBlockedAtIso is string && data.qrBlockedAtIso.size() <= 40))
+        && (!('qrBlockedBy' in data) || (data.qrBlockedBy is string && data.qrBlockedBy.size() <= 120))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1095,6 +1103,10 @@ service cloud.firestore {
           'assignedCoach',
           'claimedByUid',
           'privacyConsents',
+          'qrBlocked',
+          'qrBlockedReason',
+          'qrBlockedAtIso',
+          'qrBlockedBy',
           'createdAt',
           'updatedAt'
         ])
@@ -1137,6 +1149,10 @@ service cloud.firestore {
         && data.assignedCoach is string && data.assignedCoach.size() >= 1 && data.assignedCoach.size() <= 60
         && (!('claimedByUid' in data) || isValidId(data.claimedByUid))
         && (!('privacyConsents' in data) || isValidPrivacyConsents(data.privacyConsents))
+        && (!('qrBlocked' in data) || data.qrBlocked is bool)
+        && (!('qrBlockedReason' in data) || (data.qrBlockedReason is string && data.qrBlockedReason.size() <= 240))
+        && (!('qrBlockedAtIso' in data) || (data.qrBlockedAtIso is string && data.qrBlockedAtIso.size() <= 40))
+        && (!('qrBlockedBy' in data) || (data.qrBlockedBy is string && data.qrBlockedBy.size() <= 120))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1326,6 +1342,7 @@ service cloud.firestore {
             && incoming().feeStatus == 'pendiente'
             && incoming().monthlyFee == 0
             && !('paidUntilDateIso' in incoming())
+            && (!('qrBlocked' in incoming()) || incoming().qrBlocked == false)
           )
           || (
             memberId == request.auth.uid
@@ -1340,6 +1357,11 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.feeStatus == incoming().feeStatus
             && get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.tier == incoming().tier
             && get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.monthlyFee == incoming().monthlyFee
+            && (
+              !('qrBlocked' in get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data)
+              || get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.qrBlocked == false
+              || ('qrBlocked' in incoming() && incoming().qrBlocked == true)
+            )
           )
         );
 
@@ -1379,6 +1401,10 @@ service cloud.firestore {
               'receptionSourceId',
               'linkedEmailKey',
               'privacyConsents',
+              'qrBlocked',
+              'qrBlockedReason',
+              'qrBlockedAtIso',
+              'qrBlockedBy',
               'updatedAt'
             ]))
           ||
@@ -1819,17 +1845,15 @@ service cloud.firestore {
       allow get: if isValidId(txId) && (
         isAdmin() || (
           isSignedIn() && (
-            ('memberId' in existing() && existing().memberId == request.auth.uid)
+            existing().memberId == request.auth.uid
             || (
               hasCallerMemberDoc()
               && 'receptionSourceId' in callerMemberDoc()
-              && 'memberId' in existing()
               && existing().memberId == callerMemberDoc().receptionSourceId
             )
             || (
               hasCallerMemberDoc()
               && 'memberCode' in callerMemberDoc()
-              && 'memberCode' in existing()
               && existing().memberCode == callerMemberDoc().memberCode
             )
           )
@@ -1837,17 +1861,15 @@ service cloud.firestore {
       );
       allow list: if isAdmin() || (
         isSignedIn() && (
-          ('memberId' in existing() && existing().memberId == request.auth.uid)
+          existing().memberId == request.auth.uid
           || (
             hasCallerMemberDoc()
             && 'receptionSourceId' in callerMemberDoc()
-            && 'memberId' in existing()
             && existing().memberId == callerMemberDoc().receptionSourceId
           )
           || (
             hasCallerMemberDoc()
             && 'memberCode' in callerMemberDoc()
-            && 'memberCode' in existing()
             && existing().memberCode == callerMemberDoc().memberCode
           )
         )
@@ -1939,17 +1961,15 @@ service cloud.firestore {
       allow get: if isValidId(invoiceId) && (
         isAdmin() || (
           isSignedIn() && (
-            ('memberId' in existing() && existing().memberId == request.auth.uid)
+            existing().memberId == request.auth.uid
             || (
               hasCallerMemberDoc()
               && 'receptionSourceId' in callerMemberDoc()
-              && 'memberId' in existing()
               && existing().memberId == callerMemberDoc().receptionSourceId
             )
             || (
               hasCallerMemberDoc()
               && 'memberCode' in callerMemberDoc()
-              && 'memberCode' in existing()
               && existing().memberCode == callerMemberDoc().memberCode
             )
           )
@@ -1957,17 +1977,15 @@ service cloud.firestore {
       );
       allow list: if isAdmin() || (
         isSignedIn() && (
-          ('memberId' in existing() && existing().memberId == request.auth.uid)
+          existing().memberId == request.auth.uid
           || (
             hasCallerMemberDoc()
             && 'receptionSourceId' in callerMemberDoc()
-            && 'memberId' in existing()
             && existing().memberId == callerMemberDoc().receptionSourceId
           )
           || (
             hasCallerMemberDoc()
             && 'memberCode' in callerMemberDoc()
-            && 'memberCode' in existing()
             && existing().memberCode == callerMemberDoc().memberCode
           )
         )
@@ -2048,6 +2066,10 @@ service cloud.firestore {
             'assignedCoach',
             'claimedByUid',
             'privacyConsents',
+            'qrBlocked',
+            'qrBlockedReason',
+            'qrBlockedAtIso',
+            'qrBlockedBy',
             'updatedAt'
           ]))
           || (

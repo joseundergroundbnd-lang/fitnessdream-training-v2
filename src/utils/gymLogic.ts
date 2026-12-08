@@ -27,7 +27,7 @@ export interface PlateBreakdown {
 
 export interface TurnstileAccessResult {
   allowed: boolean;
-  status: 'granted' | 'blocked_fee_overdue';
+  status: 'granted' | 'blocked_fee_overdue' | 'blocked_admission';
   title: string;
   message: string;
   expiredByDate?: boolean;
@@ -244,8 +244,26 @@ export function computeDefaultPaidUntilDateIso(
 export function evaluateTurnstileAccess(
   feeStatus: FeeStatus,
   paidUntilDateIso?: string | null,
-  todayIso: string = getTodayLocalDateIso()
+  todayIso: string = getTodayLocalDateIso(),
+  options?: {
+    qrBlocked?: boolean;
+    qrBlockedReason?: string | null;
+  }
 ): TurnstileAccessResult {
+  if (options?.qrBlocked) {
+    const cleanReason = options.qrBlockedReason?.trim();
+    return {
+      allowed: false,
+      status: 'blocked_admission',
+      title: 'ACCESO BLOQUEADO · DERECHO DE ADMISIÓN',
+      message: cleanReason
+        ? `Tu QR ha sido bloqueado por Dirección (${cleanReason}). Acude a Recepción para más información.`
+        : 'Tu QR ha sido bloqueado por Dirección (derecho de admisión reservado por incumplimiento de normas del club). Acude a Recepción.',
+      expiredByDate: false,
+      paidUntilDateIso: isValidIsoDate(paidUntilDateIso) ? paidUntilDateIso.trim() : undefined,
+    };
+  }
+
   const expiredByDate = isMembershipExpiredByDate(paidUntilDateIso, todayIso);
   const effectiveStatus = resolveEffectiveFeeStatus(feeStatus, paidUntilDateIso, todayIso);
 

@@ -56,6 +56,16 @@ test('evaluateTurnstileAccess denies access with alarm message when fee is pendi
   assert.equal(renewedUntil, '2026-06-10');
   const afterPayment = evaluateTurnstileAccess('al-dia', renewedUntil, '2026-05-10');
   assert.equal(afterPayment.allowed, true);
+
+  // Admin QR block (Derecho de admisión) ALWAYS denies access even when paid & not expired
+  const blockedAdmission = evaluateTurnstileAccess('al-dia', renewedUntil, '2026-05-10', {
+    qrBlocked: true,
+    qrBlockedReason: 'Incumplimiento de normas de sala',
+  });
+  assert.equal(blockedAdmission.allowed, false);
+  assert.equal(blockedAdmission.status, 'blocked_admission');
+  assert.match(blockedAdmission.title, /DERECHO DE ADMISIÓN/i);
+  assert.match(blockedAdmission.message, /Incumplimiento de normas de sala/i);
 });
 
 test('calculateBarbellPlates calculates exact Iron Captain plates per side', () => {

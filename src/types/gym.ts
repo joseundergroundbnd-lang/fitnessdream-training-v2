@@ -426,6 +426,10 @@ export interface MemberProfile {
   pointsHistory: LoyaltyPointEvent[];
   redeemedVouchers: RedeemedRewardVoucher[];
   privacyConsents?: MemberPrivacyConsents;
+  qrBlocked?: boolean;
+  qrBlockedReason?: string;
+  qrBlockedAtIso?: string;
+  qrBlockedBy?: string;
 }
 
 export type MainTab = 'inicio' | 'entreno' | 'clases' | 'mapa' | 'club';
@@ -781,6 +785,10 @@ export interface MemberEmailLink {
   assignedCoach: string;
   claimedByUid?: string;
   privacyConsents?: MemberPrivacyConsents;
+  qrBlocked?: boolean;
+  qrBlockedReason?: string;
+  qrBlockedAtIso?: string;
+  qrBlockedBy?: string;
 }
 
 export interface MemberPrivacyConsents {

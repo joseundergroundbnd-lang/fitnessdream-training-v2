@@ -12,6 +12,7 @@ import {
   Gift,
   KeyRound,
   Lock,
+  MessageCircle,
   Printer,
   QrCode,
   Receipt,
@@ -48,6 +49,8 @@ import { formatMembershipDisplay } from '../utils/direccionLogic';
 import { computeMemberPaymentSummary, formatEur } from '../utils/accountingLogic';
 import {
   buildInvoiceHtmlDocument,
+  buildReceiptTicketHtmlDocument,
+  buildReceiptTicketWhatsAppUrl,
   downloadInvoiceDocument,
   downloadReceiptTicketDocument,
   printHtmlDocument,
@@ -78,6 +81,8 @@ interface MemberProfileModalProps {
   onSignOutGoogle?: () => Promise<void>;
   paymentHistory?: AccountingTransaction[];
   invoices?: MemberInvoice[];
+  issuerCif?: string;
+  onRefreshPayments?: () => void;
   rentedLockers?: GymLocker[];
   completedWorkouts?: CompletedWorkout[];
   classes?: GymClassSession[];
@@ -136,6 +141,8 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
   onSignOutGoogle,
   paymentHistory = [],
   invoices = [],
+  issuerCif = '',
+  onRefreshPayments,
   rentedLockers = [],
   completedWorkouts = [],
   classes = [],
@@ -182,6 +189,14 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
     setAvatarUrl(profile.avatarUrl || BULL_AVATAR_URL);
   }, [isOpen, profile.avatarUrl]);
 
+  // Refresh member payment tickets automatically when opening Perfil or switching to Pagos
+  useEffect(() => {
+    if (!isOpen) return;
+    if (section === 'datos' || section === 'pagos') {
+      onRefreshPayments?.();
+    }
+  }, [isOpen, section, onRefreshPayments]);
+
   useEffect(() => {
     return () => {
       if (streamRef.current) {
@@ -206,9 +221,13 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
     profile.paidUntilDateIso
   );
   const isExpiringSoon = expirationAlert.kind === 'expiring-soon';
+  const isQrBlocked = Boolean(profile.qrBlocked);
   const isOverdue = effectiveFeeStatus === 'pendiente';
+  const isAccessBlocked = isQrBlocked || isOverdue;
   const isExpiredByDate = isMembershipExpiredByDate(profile.paidUntilDateIso);
   const formattedPaidUntil = formatDateEsFromIso(profile.paidUntilDateIso);
+  const latestActiveTicket =
+    paymentHistory.find((tx) => tx.status !== 'anulada') ?? paymentHistory[0] ?? null;
 
   const handleStartCamera = async () => {
     setCameraError(null);
@@ -421,7 +440,7 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
               {/* Read-Only Membership & Payment Status Card (Set by Reception) */}
               <div
                 className={`rounded-2xl p-4 border space-y-3 ${
-                  isOverdue
+                  isAccessBlocked
                     ? 'bg-rose-950/35 border-rose-500/45'
                     : isExpiringSoon
                       ? 'bg-amber-950/25 border-amber-400/55'
@@ -437,14 +456,19 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                   </div>
                   <span
                     className={`inline-flex items-center gap-1.5 text-xs font-bold ${
-                      isOverdue
+                      isAccessBlocked
                         ? 'text-rose-400'
                         : isExpiringSoon
                           ? 'text-amber-300'
                           : 'text-emerald-400'
                     }`}
                   >
-                    {isOverdue ? (
+                    {isQrBlocked ? (
+                      <>
+                        <ShieldAlert className="w-4 h-4" />
+                        QR Bloqueado · Derecho de admisión
+                      </>
+                    ) : isOverdue ? (
                       <>
                         <ShieldAlert className="w-4 h-4" />
                         {isExpiredByDate && formattedPaidUntil
@@ -467,7 +491,26 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                   </span>
                 </div>
 
-                {!isOverdue && isExpiringSoon && (
+                {isQrBlocked && (
+                  <div
+                    role="alert"
+                    className="rounded-xl bg-rose-500/15 border border-rose-500/55 px-3.5 py-2.5 flex items-start gap-2.5"
+                  >
+                    <ShieldAlert className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                    <div className="text-xs leading-relaxed">
+                      <p className="font-bold text-rose-200">
+                        Acceso QR bloqueado por Dirección (Derecho de admisión)
+                      </p>
+                      <p className="text-rose-100/90 mt-0.5">
+                        {profile.qrBlockedReason?.trim()
+                          ? `Motivo: ${profile.qrBlockedReason.trim()}. Acude a Dirección para más información.`
+                          : 'Tu acceso está bloqueado temporalmente por Dirección por incumplimiento de normas del centro.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {!isAccessBlocked && isExpiringSoon && (
                   <div
                     role="alert"
                     className="rounded-xl bg-amber-500/15 border border-amber-400/50 px-3.5 py-2.5 flex items-start gap-2.5"
@@ -568,29 +611,83 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                 </div>
               </div>
 
-              {/* Quick summary link to dedicated Pagos y Facturas tab */}
+              {/* Quick summary + latest ticket directly in Profile */}
               <div
                 aria-label="Resumen de pagos y facturas del socio"
-                className="rounded-2xl bg-[#06080D] border border-white/12 p-4 flex flex-wrap items-center justify-between gap-3"
+                className="rounded-2xl bg-[#06080D] border border-white/12 p-4 space-y-3"
               >
-                <div className="space-y-0.5">
-                  <p className="text-xs font-bold text-white flex items-center gap-2">
-                    <Receipt className="w-4 h-4 text-[#33C1FF]" />
-                    Historial de Pagos y Facturas Oficiales
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    {paymentSummary.paymentsCount}{' '}
-                    {paymentSummary.paymentsCount === 1 ? 'pago' : 'pagos'} ({formatEur(paymentSummary.totalPaidEur)}) ·{' '}
-                    {invoices.length} {invoices.length === 1 ? 'factura oficial' : 'facturas oficiales'}
-                  </p>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-bold text-white flex items-center gap-2">
+                      <Receipt className="w-4 h-4 text-[#33C1FF]" />
+                      Mis Tickets de Pago y Facturas
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      {paymentSummary.paymentsCount}{' '}
+                      {paymentSummary.paymentsCount === 1 ? 'ticket' : 'tickets'} ({formatEur(paymentSummary.totalPaidEur)}) ·{' '}
+                      {invoices.length} {invoices.length === 1 ? 'factura oficial' : 'facturas oficiales'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection('pagos')}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-[#00A8FF]/15 hover:bg-[#00A8FF]/25 border border-[#00A8FF]/40 text-xs font-bold text-[#33C1FF] cursor-pointer"
+                  >
+                    Ver historial completo
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSection('pagos')}
-                  className="min-h-[38px] px-3.5 rounded-xl bg-[#00A8FF]/15 hover:bg-[#00A8FF]/25 border border-[#00A8FF]/40 text-xs font-bold text-[#33C1FF] cursor-pointer"
-                >
-                  Ver tickets y facturas
-                </button>
+
+                {latestActiveTicket && (
+                  <div className="rounded-xl bg-[#0D121B] border border-[#00A8FF]/25 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                        Último ticket recibido · {latestActiveTicket.receiptNumber}
+                      </p>
+                      <p className="text-xs font-semibold text-white truncate mt-0.5">
+                        {latestActiveTicket.concept}
+                      </p>
+                      <p className="text-[11px] text-slate-400 font-mono">
+                        {latestActiveTicket.dateIso} · {latestActiveTicket.timeLabel} ·{' '}
+                        <strong className="text-white">
+                          {formatEur(latestActiveTicket.finalAmountEur)}
+                        </strong>
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          printHtmlDocument(
+                            buildReceiptTicketHtmlDocument(latestActiveTicket, { issuerCif })
+                          )
+                        }
+                        className="min-h-[34px] px-2.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-slate-100 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-[#33C1FF]" />
+                        Imprimir
+                      </button>
+                      <a
+                        href={buildReceiptTicketWhatsAppUrl(latestActiveTicket, { issuerCif })}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[34px] px-2.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/45 text-[11px] font-bold text-emerald-200 flex items-center gap-1"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        WhatsApp
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadReceiptTicketDocument(latestActiveTicket, { issuerCif })
+                        }
+                        className="min-h-[34px] px-2.5 rounded-lg bg-[#131B28] hover:bg-[#1b273a] border border-white/15 text-[11px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5 text-[#33C1FF]" />
+                        Descargar
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Google Account Connection / Switcher Bar */}
@@ -953,8 +1050,8 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                               {tx.discountPct > 0 ? ` · -${tx.discountPct}%` : ''}
                             </p>
                           </div>
-                          <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                            <div className="text-left sm:text-right">
+                          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
+                            <div className="text-left sm:text-right mr-1">
                               <p className="font-mono font-bold tabular-nums text-white">
                                 {formatEur(tx.finalAmountEur)}
                               </p>
@@ -968,11 +1065,30 @@ export const MemberProfileModal: React.FC<MemberProfileModalProps> = ({
                             </div>
                             <button
                               type="button"
-                              onClick={() => downloadReceiptTicketDocument(tx)}
+                              onClick={() =>
+                                printHtmlDocument(buildReceiptTicketHtmlDocument(tx, { issuerCif }))
+                              }
+                              className="min-h-[34px] px-2.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-slate-100 flex items-center gap-1 cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5 text-[#33C1FF]" />
+                              Imprimir
+                            </button>
+                            <a
+                              href={buildReceiptTicketWhatsAppUrl(tx, { issuerCif })}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[34px] px-2.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/45 text-[11px] font-bold text-emerald-200 flex items-center gap-1"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              WhatsApp
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => downloadReceiptTicketDocument(tx, { issuerCif })}
                               className="min-h-[34px] px-2.5 rounded-lg bg-[#131B28] hover:bg-[#1b273a] border border-white/15 text-[11px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer"
                             >
                               <Download className="w-3.5 h-3.5 text-[#33C1FF]" />
-                              Ticket
+                              Descargar
                             </button>
                           </div>
                         </div>

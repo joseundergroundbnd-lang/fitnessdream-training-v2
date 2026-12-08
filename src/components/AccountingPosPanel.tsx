@@ -654,7 +654,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           setHwScannerFeedback({
             tone: outcome.allowed
               ? 'ok'
-              : outcome.status === 'blocked_fee_overdue'
+              : outcome.status === 'blocked_fee_overdue' || outcome.status === 'blocked_admission'
                 ? 'err'
                 : 'warn',
             title: outcome.title,
@@ -680,8 +680,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
       return;
     }
 
+    const isQrBlocked = Boolean(matched.qrBlocked);
     const effectiveStatus = resolveEffectiveFeeStatus(matched.feeStatus, matched.paidUntilDateIso);
-    const isApto = effectiveStatus === 'al-dia';
+    const isApto = !isQrBlocked && effectiveStatus === 'al-dia';
     const numTag =
       typeof matched.memberNumber === 'number' && matched.memberNumber >= 1
         ? `Socio Nº ${matched.memberNumber} · `
@@ -695,12 +696,16 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     playPosScannerBeep(isApto ? 'ok' : 'err');
     setHwScannerFeedback({
       tone: isApto ? 'ok' : 'err',
-      title: isApto
-        ? `Cargado en TPV · ${matched.name} (QR EN VERDE)`
-        : `Cargado en TPV · ${matched.name} (CUOTA PENDIENTE)`,
-      detail: `${numTag}${matched.memberCode}${
-        matched.paidUntilDateIso ? ` · Pagado hasta ${formatDateEsFromIso(matched.paidUntilDateIso)}` : ''
-      } · Listo para cobrar cuota, bono o taquilla.`,
+      title: isQrBlocked
+        ? `ACCESO BLOQUEADO · ${matched.name} (DERECHO DE ADMISIÓN)`
+        : isApto
+          ? `Cargado en TPV · ${matched.name} (QR EN VERDE)`
+          : `Cargado en TPV · ${matched.name} (CUOTA PENDIENTE)`,
+      detail: isQrBlocked
+        ? `${numTag}${matched.memberCode} · ${matched.qrBlockedReason?.trim() || 'Bloqueado desde Dirección -> Usuarios.'}`
+        : `${numTag}${matched.memberCode}${
+            matched.paidUntilDateIso ? ` · Pagado hasta ${formatDateEsFromIso(matched.paidUntilDateIso)}` : ''
+          } · Listo para cobrar cuota, bono o taquilla.`,
       atLabel: nowLabel,
       memberId: matched.id,
     });
@@ -1986,11 +1991,12 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
                 {selectedMember ? (
                   (() => {
+                    const isQrBlocked = Boolean(selectedMember.qrBlocked);
                     const effectiveStatus = resolveEffectiveFeeStatus(
                       selectedMember.feeStatus,
                       selectedMember.paidUntilDateIso
                     );
-                    const isApto = effectiveStatus === 'al-dia';
+                    const isApto = !isQrBlocked && effectiveStatus === 'al-dia';
                     const isExpiredDate = isMembershipExpiredByDate(
                       selectedMember.paidUntilDateIso
                     );
@@ -2011,13 +2017,15 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                             name: selectedMember.name,
                             memberCode: selectedMember.memberCode,
                             subtitle: `${selectedMember.tier} · ${
-                              isApto
-                                ? selectedMember.paidUntilDateIso
-                                  ? `QR Verde hasta ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
-                                  : 'QR Verde · Al día'
-                                : isExpiredDate && selectedMember.paidUntilDateIso
-                                  ? `QR Bloqueado · Vencida ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
-                                  : 'Pendiente de pago'
+                              isQrBlocked
+                                ? 'QR Bloqueado · Derecho de admisión'
+                                : isApto
+                                  ? selectedMember.paidUntilDateIso
+                                    ? `QR Verde hasta ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                                    : 'QR Verde · Al día'
+                                  : isExpiredDate && selectedMember.paidUntilDateIso
+                                    ? `QR Bloqueado · Vencida ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                                    : 'Pendiente de pago'
                             }`,
                             avatarUrl: selectedMember.avatarUrl,
                           })
@@ -2035,13 +2043,15 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                             isApto ? 'text-emerald-300' : 'text-rose-300'
                           }`}
                         >
-                          {isApto
-                            ? selectedMember.paidUntilDateIso
-                              ? `QR Verde hasta ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
-                              : 'QR Verde · Al día'
-                            : isExpiredDate && selectedMember.paidUntilDateIso
-                              ? `Bloqueado · Venció ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
-                              : 'Bloqueado · Pendiente de pago'}
+                          {isQrBlocked
+                            ? 'QR Bloqueado · Derecho de admisión'
+                            : isApto
+                              ? selectedMember.paidUntilDateIso
+                                ? `QR Verde hasta ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                                : 'QR Verde · Al día'
+                              : isExpiredDate && selectedMember.paidUntilDateIso
+                                ? `Bloqueado · Venció ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                                : 'Bloqueado · Pendiente de pago'}
                         </p>
                       </div>
                     </div>
@@ -3930,11 +3940,12 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
             ) : qrCardView === 'member' ? (
               selectedMember ? (
                 (() => {
+                  const isQrBlocked = Boolean(selectedMember.qrBlocked);
                   const effectiveStatus = resolveEffectiveFeeStatus(
                     selectedMember.feeStatus,
                     selectedMember.paidUntilDateIso
                   );
-                  const isApto = effectiveStatus === 'al-dia';
+                  const isApto = !isQrBlocked && effectiveStatus === 'al-dia';
                   const isExpiredDate = isMembershipExpiredByDate(
                     selectedMember.paidUntilDateIso
                   );
@@ -3955,19 +3966,23 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                           )}
                           <div className="min-w-0">
                             <p className="font-black truncate">
-                              {isApto
-                                ? 'QR VERDE · ACCESO PERMITIDO'
-                                : isExpiredDate && selectedMember.paidUntilDateIso
-                                  ? `QR BLOQUEADO · VENCIÓ ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
-                                  : 'PENDIENTE DE PAGO · BLOQUEADO'}
+                              {isQrBlocked
+                                ? 'QR BLOQUEADO · DERECHO DE ADMISIÓN'
+                                : isApto
+                                  ? 'QR VERDE · ACCESO PERMITIDO'
+                                  : isExpiredDate && selectedMember.paidUntilDateIso
+                                    ? `QR BLOQUEADO · VENCIÓ ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                                    : 'PENDIENTE DE PAGO · BLOQUEADO'}
                             </p>
                             <p className="text-[11px] opacity-90 truncate">
                               {selectedMember.name} · {selectedMember.memberCode} ·{' '}
-                              {selectedMember.paidUntilDateIso
-                                ? isApto
-                                  ? `Válido hasta ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
-                                  : `Renovar desde ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
-                                : selectedMember.tier}
+                              {isQrBlocked
+                                ? selectedMember.qrBlockedReason?.trim() || 'Bloqueado en Dirección'
+                                : selectedMember.paidUntilDateIso
+                                  ? isApto
+                                    ? `Válido hasta ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                                    : `Renovar desde ${formatDateEsFromIso(selectedMember.paidUntilDateIso)}`
+                                  : selectedMember.tier}
                             </p>
                           </div>
                         </div>
@@ -5731,11 +5746,12 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
               const liveTarget =
                 directoryMembers.find((m) => m.id === qrVerifyMemberModal.id) ??
                 qrVerifyMemberModal;
+              const isQrBlocked = Boolean(liveTarget.qrBlocked);
               const effectiveStatus = resolveEffectiveFeeStatus(
                 liveTarget.feeStatus,
                 liveTarget.paidUntilDateIso
               );
-              const isApto = effectiveStatus === 'al-dia';
+              const isApto = !isQrBlocked && effectiveStatus === 'al-dia';
               const isExpiredDate = isMembershipExpiredByDate(liveTarget.paidUntilDateIso);
               return (
                 <>
@@ -5760,9 +5776,11 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       <>
                         <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
                         <span>
-                          {isExpiredDate && liveTarget.paidUntilDateIso
-                            ? `QR BLOQUEADO · Cuota vencida el ${formatDateEsFromIso(liveTarget.paidUntilDateIso)}`
-                            : 'QR BLOQUEADO · Pendiente de pago'}
+                          {isQrBlocked
+                            ? 'QR BLOQUEADO · Derecho de admisión'
+                            : isExpiredDate && liveTarget.paidUntilDateIso
+                              ? `QR BLOQUEADO · Cuota vencida el ${formatDateEsFromIso(liveTarget.paidUntilDateIso)}`
+                              : 'QR BLOQUEADO · Pendiente de pago'}
                         </span>
                       </>
                     )}

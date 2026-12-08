@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   ArrowLeft,
@@ -68,6 +68,7 @@ import {
   fetchLiveMemberInvoicesFromServer,
   fetchLiveMemberPrivateContact,
   fetchLiveMessagesFromServer,
+  fetchMemberOwnPaymentsFromServer,
   logLiveWorkoutSession,
   lookupReceptionMemberByGoogleEmail,
   markLiveClosureEmailSent,
@@ -88,6 +89,7 @@ import {
   saveLiveMemberInvoice,
   sendLiveMessage,
   setLiveMemberFeeStatus,
+  setLiveMemberQrBlock,
   submitLiveMemberSuggestion,
   submitPrivacyArcoRequestInCloud,
   subscribeAccountingTransactions,
@@ -934,6 +936,10 @@ export default function App() {
                 feeStatus: 'pendiente',
                 monthlyFee: 0,
                 paidUntilDateIso: undefined,
+                qrBlocked: undefined,
+                qrBlockedReason: undefined,
+                qrBlockedAtIso: undefined,
+                qrBlockedBy: undefined,
               },
             }));
           }
@@ -997,6 +1003,10 @@ export default function App() {
                   billingDay: created.billingDay ?? prev.profile.billingDay,
                   paidUntilDateIso: created.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
                   lockerNumber: created.lockerNumber ?? prev.profile.lockerNumber,
+                  qrBlocked: Boolean(created.qrBlocked),
+                  qrBlockedReason: created.qrBlockedReason,
+                  qrBlockedAtIso: created.qrBlockedAtIso,
+                  qrBlockedBy: created.qrBlockedBy,
                   registeredByReception:
                     created.registeredByReception ?? prev.profile.registeredByReception,
                   receptionSourceId:
@@ -1033,6 +1043,10 @@ export default function App() {
             monthlyFee: selfDoc.monthlyFee,
             billingDay: selfDoc.billingDay ?? prev.profile.billingDay,
             paidUntilDateIso: selfDoc.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
+            qrBlocked: Boolean(selfDoc.qrBlocked),
+            qrBlockedReason: selfDoc.qrBlockedReason,
+            qrBlockedAtIso: selfDoc.qrBlockedAtIso,
+            qrBlockedBy: selfDoc.qrBlockedBy,
             loyaltyPoints:
               typeof selfDoc.loyaltyPoints === 'number'
                 ? selfDoc.loyaltyPoints
@@ -1413,6 +1427,17 @@ export default function App() {
             if (cfg) setLiveOperationsConfig(cfg);
           }),
         ]);
+      } else {
+        void fetchMemberOwnPaymentsFromServer(authUser.uid, {
+          receptionSourceId: profileRef.current.receptionSourceId,
+          memberCode: profileRef.current.founderNumber,
+        })
+          .then((freshPayments) => {
+            if (freshPayments.length > 0) {
+              setLiveMemberOwnPayments(freshPayments);
+            }
+          })
+          .catch(() => {});
       }
     };
 
@@ -1423,6 +1448,27 @@ export default function App() {
       document.removeEventListener('visibilitychange', runVisibilityRefresh);
     };
   }, [authUser, isLiveAdmin, notificationPermission]);
+
+  const handleRefreshMemberPayments = useCallback(() => {
+    if (!authUser) return;
+    const effectiveAdmin = Boolean(
+      isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email))
+    );
+    if (effectiveAdmin) {
+      void fetchAccountingTransactionsFromServer()
+        .then(setLiveAccountingTransactions)
+        .catch(() => {});
+      return;
+    }
+    void fetchMemberOwnPaymentsFromServer(authUser.uid, {
+      receptionSourceId: profileRef.current.receptionSourceId,
+      memberCode: profileRef.current.founderNumber,
+    })
+      .then((freshPayments) => {
+        setLiveMemberOwnPayments(freshPayments);
+      })
+      .catch(() => {});
+  }, [authUser, isLiveAdmin]);
 
   // Auto-upload any locally created walk-in members (local_pilot_*) WITH THEIR PHOTO & SETTINGS to Firestore once an authorized gym/coach account connects
   useEffect(() => {
@@ -2137,6 +2183,10 @@ export default function App() {
           feeStatus: 'pendiente',
           monthlyFee: 0,
           paidUntilDateIso: undefined,
+          qrBlocked: undefined,
+          qrBlockedReason: undefined,
+          qrBlockedAtIso: undefined,
+          qrBlockedBy: undefined,
         },
       }));
     }
@@ -2192,6 +2242,10 @@ export default function App() {
           feeStatus: synced.feeStatus,
           paidUntilDateIso: synced.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
           lockerNumber: synced.lockerNumber ?? prev.profile.lockerNumber,
+          qrBlocked: Boolean(synced.qrBlocked),
+          qrBlockedReason: synced.qrBlockedReason,
+          qrBlockedAtIso: synced.qrBlockedAtIso,
+          qrBlockedBy: synced.qrBlockedBy,
           tier: synced.tier,
           monthlyFee: synced.monthlyFee,
           billingDay: synced.billingDay ?? prev.profile.billingDay,
@@ -2274,6 +2328,10 @@ export default function App() {
           feeStatus: 'pendiente',
           monthlyFee: 0,
           paidUntilDateIso: undefined,
+          qrBlocked: undefined,
+          qrBlockedReason: undefined,
+          qrBlockedAtIso: undefined,
+          qrBlockedBy: undefined,
         },
       }));
     }
@@ -2331,6 +2389,65 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       localAuthorizedStaff: prev.localAuthorizedStaff.filter((item) => item.staffId !== staffId),
+    }));
+  };
+
+  const handleSetMemberQrBlock = async (
+    memberId: string,
+    params: { blocked: boolean; reason?: string }
+  ) => {
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    const blockedByName =
+      authUser?.displayName?.trim() || authUser?.email?.trim() || 'Dirección FitnessDreams';
+    const nowIso = new Date().toISOString();
+    const cleanReason = params.blocked ? (params.reason?.trim() || undefined) : undefined;
+
+    if (effectiveAdmin) {
+      await setLiveMemberQrBlock(memberId, {
+        blocked: params.blocked,
+        reason: cleanReason,
+        blockedByName,
+      });
+      setLiveMembers((prev) =>
+        prev.map((m) =>
+          m.id === memberId || m.receptionSourceId === memberId
+            ? {
+                ...m,
+                qrBlocked: params.blocked,
+                qrBlockedReason: cleanReason,
+                qrBlockedAtIso: params.blocked ? nowIso : undefined,
+                qrBlockedBy: params.blocked ? blockedByName : undefined,
+              }
+            : m
+        )
+      );
+    }
+
+    setState((prev) => ({
+      ...prev,
+      walkInMembers: prev.walkInMembers.map((m) =>
+        m.id === memberId
+          ? {
+              ...m,
+              qrBlocked: params.blocked,
+              qrBlockedReason: cleanReason,
+              qrBlockedAtIso: params.blocked ? nowIso : undefined,
+              qrBlockedBy: params.blocked ? blockedByName : undefined,
+            }
+          : m
+      ),
+      profile:
+        prev.profile.memberId === memberId || prev.profile.receptionSourceId === memberId
+          ? {
+              ...prev.profile,
+              qrBlocked: params.blocked,
+              qrBlockedReason: cleanReason,
+              qrBlockedAtIso: params.blocked ? nowIso : undefined,
+              qrBlockedBy: params.blocked ? blockedByName : undefined,
+            }
+          : prev.profile,
     }));
   };
 
@@ -3946,6 +4063,10 @@ export default function App() {
             billingDay: synced.billingDay ?? prev.profile.billingDay,
             paidUntilDateIso: synced.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
             lockerNumber: synced.lockerNumber ?? prev.profile.lockerNumber,
+            qrBlocked: Boolean(synced.qrBlocked),
+            qrBlockedReason: synced.qrBlockedReason,
+            qrBlockedAtIso: synced.qrBlockedAtIso,
+            qrBlockedBy: synced.qrBlockedBy,
             registeredByReception:
               synced.registeredByReception ?? prev.profile.registeredByReception,
             receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
@@ -6224,6 +6345,7 @@ export default function App() {
                   type="button"
                   onClick={() => setIsAccessModalOpen(true)}
                   className={`min-h-[38px] px-2.5 sm:px-4 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    reconciledMemberProfile.qrBlocked ||
                     resolveEffectiveFeeStatus(
                       reconciledMemberProfile.feeStatus,
                       reconciledMemberProfile.paidUntilDateIso
@@ -6692,6 +6814,7 @@ export default function App() {
             onToggleLiveMemberFee={handleToggleLiveMemberFee}
             onUpdateMemberReceptionSettings={handleUpdateMemberReceptionSettings}
             onUpdateMemberFullProfile={handleUpdateMemberFullProfile}
+            onSetMemberQrBlock={handleSetMemberQrBlock}
             onDeleteMember={handleDeleteMember}
             onRenumberMembersCorrelatively={handleRenumberMembersCorrelatively}
             onSyncRealRosterToCloud={handleSyncRealRosterToCloud}
@@ -6939,6 +7062,8 @@ export default function App() {
         onSignOutGoogle={handleSignOutGoogle}
         paymentHistory={memberPaymentHistory}
         invoices={memberOwnInvoices}
+        issuerCif={effectiveOperationsConfig.issuerCif}
+        onRefreshPayments={handleRefreshMemberPayments}
         rentedLockers={memberOwnRentedLockers}
         completedWorkouts={mergeMemberWorkoutsWithCloudLogs(
           state.completedWorkouts,

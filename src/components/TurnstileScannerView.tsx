@@ -324,7 +324,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
         playTurnstileTone(
           outcome.allowed
             ? 'granted'
-            : outcome.status === 'blocked_fee_overdue'
+            : outcome.status === 'blocked_fee_overdue' || outcome.status === 'blocked_admission'
               ? 'denied'
               : 'unknown',
           soundEnabled
@@ -547,7 +547,8 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
             : 'border-white/10'
           : lastOutcome.allowed
             ? 'border-emerald-400 shadow-[0_0_50px_rgba(16,185,129,0.28)]'
-            : lastOutcome.status === 'blocked_fee_overdue'
+            : lastOutcome.status === 'blocked_fee_overdue' ||
+                lastOutcome.status === 'blocked_admission'
               ? 'border-red-500 shadow-[0_0_50px_rgba(239,68,68,0.35)]'
               : 'border-amber-400';
 
@@ -1156,7 +1157,8 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
               className={`rounded-2xl p-5 border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
                 lastOutcome.allowed
                   ? 'bg-emerald-950/80 border-emerald-400 text-emerald-50'
-                  : lastOutcome.status === 'blocked_fee_overdue'
+                  : lastOutcome.status === 'blocked_fee_overdue' ||
+                      lastOutcome.status === 'blocked_admission'
                     ? 'bg-red-950/85 border-red-500 text-red-50'
                     : 'bg-amber-950/75 border-amber-400 text-amber-50'
               }`}
@@ -1167,7 +1169,8 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                 ) : (
                   <ShieldAlert
                     className={`w-10 h-10 shrink-0 ${
-                      lastOutcome.status === 'blocked_fee_overdue'
+                      lastOutcome.status === 'blocked_fee_overdue' ||
+                      lastOutcome.status === 'blocked_admission'
                         ? 'text-red-400'
                         : 'text-amber-300'
                     }`}
@@ -1344,6 +1347,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
               </span>
               {quickTestMembers.map((m) => {
                 const effectiveStatus = resolveEffectiveFeeStatus(m.feeStatus, m.paidUntilDateIso);
+                const isBlocked = Boolean(m.qrBlocked) || effectiveStatus === 'pendiente';
                 return (
                 <button
                   key={m.id}
@@ -1352,7 +1356,7 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                   className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
                     scannerMode === 'puntos'
                       ? 'bg-amber-500/15 border-amber-400/45 text-amber-200 hover:bg-amber-500/25'
-                      : effectiveStatus === 'pendiente'
+                      : isBlocked
                         ? 'bg-red-500/15 border-red-500/40 text-red-300 hover:bg-red-500/25'
                         : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
                   }`}
@@ -1360,9 +1364,11 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
                   {m.name.split(' ')[0]} (
                   {scannerMode === 'puntos'
                     ? `+${computedPointsToAward} pts`
-                    : effectiveStatus === 'pendiente'
-                      ? 'Bloqueado'
-                      : 'Al día'}
+                    : m.qrBlocked
+                      ? 'Bloqueo Admisión'
+                      : effectiveStatus === 'pendiente'
+                        ? 'Bloqueado'
+                        : 'Al día'}
                   )
                 </button>
                 );
