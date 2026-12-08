@@ -1977,6 +1977,7 @@ export function reconcileMemberPaymentQrState(
     name?: string | null;
     billingDay?: number | null;
     feeStatus: FeeStatus;
+    monthlyFee?: number | null;
     paidUntilDateIso?: string | null;
     activityPacks?: ActivityPack[] | null;
   },
@@ -2066,6 +2067,15 @@ export function reconcileMemberPaymentQrState(
   }
 
   // 4. No access transactions in current ledger window -> evaluate stored status + expiration date
+  // Guard: a member with 0 € monthly fee, no paidUntilDateIso, and zero payments never paid -> MUST be red ('pendiente')
+  if (member.feeStatus === 'al-dia' && !storedPaidUntil && member.monthlyFee === 0) {
+    return {
+      feeStatus: 'pendiente',
+      paidUntilDateIso: undefined,
+      hasActivePaymentRecord: false,
+      syncedFromPayments: true,
+    };
+  }
   const fallbackEffective = resolveEffectiveFeeStatus(
     member.feeStatus,
     storedPaidUntil,

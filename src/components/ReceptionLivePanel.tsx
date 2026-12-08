@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -136,6 +136,7 @@ interface ReceptionLivePanelProps {
   onConvertGuestPassToMember?: (
     pass: GuestPass
   ) => Promise<{ awardedPoints: number } | void> | void;
+  focusStaffAccountsNonce?: number;
 }
 
 export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
@@ -170,6 +171,7 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   onMarkGuestPassEmailSent,
   onConsumeGuestPassOnce,
   onConvertGuestPassToMember,
+  focusStaffAccountsNonce = 0,
 }) => {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -199,13 +201,32 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   const [shiftNoteDraft, setShiftNoteDraft] = useState(clubOperationsConfig.shiftNote ?? '');
   const [coachSwitchNotice, setCoachSwitchNotice] = useState<string | null>(null);
 
-  const [showStaffAccounts, setShowStaffAccounts] = useState(false);
+  const [showStaffAccounts, setShowStaffAccounts] = useState(focusStaffAccountsNonce > 0);
+  const [highlightStaffAccounts, setHighlightStaffAccounts] = useState(false);
+  const staffAccountsRef = useRef<HTMLDivElement | null>(null);
 
   const [staffEmailInput, setStaffEmailInput] = useState('');
   const [staffLabelInput, setStaffLabelInput] = useState('');
-  const [staffRoleInput, setStaffRoleInput] = useState<AuthorizedStaffRole>('gym-main');
+  const [staffRoleInput, setStaffRoleInput] = useState<AuthorizedStaffRole>('coach');
   const [savingStaff, setSavingStaff] = useState(false);
   const [staffNotice, setStaffNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  const jumpToStaffAccountsCard = () => {
+    setShowStaffAccounts(true);
+    setHighlightStaffAccounts(true);
+    window.setTimeout(() => {
+      staffAccountsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    window.setTimeout(() => {
+      setHighlightStaffAccounts(false);
+    }, 3500);
+  };
+
+  useEffect(() => {
+    if (focusStaffAccountsNonce > 0) {
+      jumpToStaffAccountsCard();
+    }
+  }, [focusStaffAccountsNonce]);
 
   const [quickMemberSearch, setQuickMemberSearch] = useState('');
   const [confirmQuickDeleteId, setConfirmQuickDeleteId] = useState<string | null>(null);
@@ -553,6 +574,15 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
               </button>
             </>
           )}
+
+          <button
+            type="button"
+            onClick={jumpToStaffAccountsCard}
+            className="min-h-[40px] px-3.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-amber-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5 text-amber-300" />
+            Correos autorizados ({authorizedStaff.length})
+          </button>
 
           <button
             type="button"
@@ -1260,7 +1290,15 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
 
 
           {/* Collapsible Authorized Google Accounts Card */}
-          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-4 space-y-3">
+          <div
+            id="correos-autorizados"
+            ref={staffAccountsRef}
+            className={`rounded-2xl bg-[#0D121B] border p-4 space-y-3 transition-all ${
+              highlightStaffAccounts
+                ? 'border-amber-400 ring-2 ring-amber-400/50 shadow-[0_0_24px_rgba(251,191,36,0.22)]'
+                : 'border-amber-400/30'
+            }`}
+          >
             <button
               type="button"
               onClick={() => setShowStaffAccounts((v) => !v)}
@@ -1269,10 +1307,10 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
             >
               <span className="text-xs font-bold text-white flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-amber-300" />
-                Cuentas Google autorizadas ({authorizedStaff.length})
+                Correos autorizados Google ({authorizedStaff.length})
               </span>
               <span className="text-[11px] text-amber-300 font-semibold">
-                {showStaffAccounts ? 'Ocultar' : 'Gestionar'}
+                {showStaffAccounts ? 'Ocultar' : 'Abrir y añadir'}
               </span>
             </button>
 

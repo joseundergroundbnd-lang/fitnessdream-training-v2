@@ -340,7 +340,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
         name: cleanName,
         phone: quickMemberPhone.trim() || '600 000 000',
         tier: quickMemberTier,
-        feeStatus: 'al-dia',
+        feeStatus: 'pendiente',
         assignedCoach: activeCoach.name,
       });
       setSelectedRecipientId(res.member.id);

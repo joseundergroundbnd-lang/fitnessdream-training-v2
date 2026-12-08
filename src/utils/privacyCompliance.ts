@@ -38,7 +38,7 @@ export function isSafeImageUrl(url: string | undefined | null): boolean {
   const trimmed = url.trim();
   if (!trimmed || trimmed.length > 120000) return false;
   if (trimmed.startsWith('/')) {
-    return !trimmed.startsWith('//') && !/[<>"'\s]/.test(trimmed);
+    return trimmed.length <= 512 && /^\/[a-zA-Z0-9._-][a-zA-Z0-9._/-]*$/.test(trimmed);
   }
   if (trimmed.startsWith('https://')) {
     try {

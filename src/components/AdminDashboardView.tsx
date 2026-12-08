@@ -412,13 +412,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onConsumeGuestPassOnce,
   onConvertGuestPassToMember,
 }) => {
+  const wantsAuthorizedEmailsOnLoad =
+    typeof window !== 'undefined' &&
+    (new URLSearchParams(window.location.search).get('section')?.toLowerCase() ===
+      'correos-autorizados' ||
+      window.location.hash.toLowerCase() === '#correos-autorizados');
   const [subtab, setSubtab] = useState<DireccionSubtab>('recepcion');
+  const [focusStaffAccountsNonce, setFocusStaffAccountsNonce] = useState<number>(
+    wantsAuthorizedEmailsOnLoad ? 1 : 0
+  );
   const [pendingPosMemberId, setPendingPosMemberId] = useState<string | null>(null);
   const [resendingInvoiceId, setResendingInvoiceId] = useState<string | null>(null);
   const [memberInvoiceNotice, setMemberInvoiceNotice] = useState<string | null>(null);
   const [copiedCoachLink, setCopiedCoachLink] = useState<
     'coach-javi' | 'coach-joel' | 'coach-miguel' | 'coach-jiujitsu' | 'coach-boxeo' | null
   >(null);
+
+  const handleJumpToAuthorizedEmails = () => {
+    setSubtab('recepcion');
+    setFocusStaffAccountsNonce((n) => n + 1);
+  };
 
   const handleCopyExternalCoachLink = (
     appId: 'coach-javi' | 'coach-joel' | 'coach-miguel' | 'coach-jiujitsu' | 'coach-boxeo'
@@ -887,6 +900,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           onMarkGuestPassEmailSent={onMarkGuestPassEmailSent}
           onConsumeGuestPassOnce={onConsumeGuestPassOnce}
           onConvertGuestPassToMember={onConvertGuestPassToMember}
+          focusStaffAccountsNonce={focusStaffAccountsNonce}
         />
       )}
 
@@ -1777,16 +1791,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {subtab === 'fichajes' && (
         <div className="space-y-5">
           <section className="rounded-2xl bg-[#0D121B] border border-cyan-500/35 p-4 sm:p-5 space-y-3">
-            <div>
-              <p className="text-xs font-bold text-cyan-300">
-                Apps Independientes de Coaches de Sala · Icono con Foto Uniformada
-              </p>
-              <h3 className="text-base font-bold text-white">
-                Enlaces de instalación para Javi Busta, Joel y Miguel
-              </h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Pásale a cada entrenador su enlace directo para instalar su app en el móvil. Recuerda autorizar su correo Gmail en Recepción → Correos autorizados (rol Coach / Entrenador).
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold text-cyan-300">
+                  Apps Independientes de Coaches de Sala · Icono con Foto Uniformada
+                </p>
+                <h3 className="text-base font-bold text-white">
+                  Enlaces de instalación para Javi Busta, Joel y Miguel
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Pásale a cada entrenador su enlace directo para instalar su app en el móvil. Recuerda autorizar su correo Gmail en Recepción → Correos autorizados (rol Coach).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleJumpToAuthorizedEmails}
+                className="min-h-[38px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black whitespace-nowrap cursor-pointer shrink-0"
+              >
+                Abrir Correos autorizados →
+              </button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {COACH_TEAM.map((coach) => {

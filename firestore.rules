@@ -1295,7 +1295,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
 
       allow create: if isValidId(memberId)
-        && isVerified()
+        && isSignedIn()
         && isValidGymMember(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -1307,7 +1307,9 @@ service cloud.firestore {
             && incoming().isRealMember == true
             && incoming().outreachStatus == 'pendiente'
             && (!('registeredByReception' in incoming()) || incoming().registeredByReception == false)
-            && incoming().feeStatus == 'al-dia'
+            && incoming().feeStatus == 'pendiente'
+            && incoming().monthlyFee == 0
+            && !('paidUntilDateIso' in incoming())
           )
           || (
             memberId == request.auth.uid
@@ -1326,7 +1328,7 @@ service cloud.firestore {
         );
 
       allow update: if isValidId(memberId)
-        && isVerified()
+        && isSignedIn()
         && isValidGymMember(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -1397,7 +1399,7 @@ service cloud.firestore {
         allow create: if isValidId(memberId)
           && isValidId(docId)
           && docId == 'contact'
-          && isVerified()
+          && isSignedIn()
           && isValidMemberPrivateContact(incoming())
           && incoming().updatedAt == request.time
           && (
@@ -1408,7 +1410,7 @@ service cloud.firestore {
         allow update: if isValidId(memberId)
           && isValidId(docId)
           && docId == 'contact'
-          && isVerified()
+          && isSignedIn()
           && isValidMemberPrivateContact(incoming())
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
@@ -1862,7 +1864,7 @@ service cloud.firestore {
     match /memberEmailLinks/{emailKey} {
       allow get: if isValidId(emailKey) && (
         isAdmin()
-        || (isVerified() && request.auth.token.email is string && callerEmailStaffId() == emailKey)
+        || (isSignedIn() && request.auth.token.email is string && callerEmailStaffId() == emailKey)
       );
       allow list: if isAdmin();
       allow create: if isValidId(emailKey)
@@ -1874,7 +1876,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isAdmin();
       allow update: if isValidId(emailKey)
-        && isVerified()
+        && isSignedIn()
         && isValidMemberEmailLink(incoming())
         && incoming().emailKey == existing().emailKey
         && incoming().email == existing().email

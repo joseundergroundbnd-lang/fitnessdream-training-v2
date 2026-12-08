@@ -806,6 +806,23 @@ test('reconcileMemberPaymentQrState turns QR green for advance payments (e.g. Jo
     '2027-03-05'
   );
   assert.equal(joseExpired.feeStatus, 'pendiente');
+
+  // Unpaid member with 0 € monthlyFee, no paidUntilDateIso, and no payments NEVER stays green
+  const unpaidMember = reconcileMemberPaymentQrState(
+    {
+      id: 'uid_ricardo',
+      memberCode: 'FD-0010',
+      name: 'Ricardo Iborra',
+      billingDay: 5,
+      feeStatus: 'al-dia',
+      monthlyFee: 0,
+      paidUntilDateIso: undefined,
+    },
+    txs,
+    '2026-12-08'
+  );
+  assert.equal(unpaidMember.feeStatus, 'pendiente');
+  assert.equal(unpaidMember.syncedFromPayments, true);
 });
 
 test('findCanonicalMemberForId resolves superseded pilot_* reception IDs to the claimed Google UID', () => {

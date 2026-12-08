@@ -358,6 +358,14 @@ function formatFirestoreErrorMessage(error: unknown, contextLabel: string): stri
     return `Cuota diaria gratuita de escrituras de Firebase alcanzada (${code || 'resource-exhausted'}). Se reinicia al día siguiente o puedes cambiar de base de datos / plan en Firebase Console.`;
   }
   if (lower.includes('permission')) {
+    const isMemberSelfAction =
+      contextLabel.includes('perfil de socio') ||
+      contextLabel.includes('ficha de socio') ||
+      contextLabel.includes('vincular tu ficha') ||
+      contextLabel.includes('foto o privacidad');
+    if (isMemberSelfAction) {
+      return `No se pudo sincronizar tu ficha en la nube al ${contextLabel} (${code || 'permission-denied'}). Cierra sesión e inicia sesión de nuevo con tu cuenta Google (o confirma en recepción que tu correo coincide con tu alta).`;
+    }
     return `Permiso denegado en la nube al ${contextLabel} (${code || 'permission-denied'}). Asegúrate de iniciar sesión con fitnessdreamsbenidorm@gmail.com o joseundergroundbnd@gmail.com.`;
   }
   if (lower.includes('unavailable') || lower.includes('offline') || lower.includes('network')) {
@@ -587,8 +595,8 @@ export async function upsertSignedInMemberProfile(
         : undefined;
 
     if (!existingSnap.exists()) {
-      // Check if Dirección pre-registered this member by their Gmail!
-      if (user.emailVerified && user.email) {
+      // Check if Dirección pre-registered this member by their Google email!
+      if (user.email) {
         const receptionLink = await lookupReceptionMemberByGoogleEmail(user.email);
         if (receptionLink) {
           return await claimReceptionMemberWithGoogle(
@@ -601,8 +609,8 @@ export async function upsertSignedInMemberProfile(
       }
 
       const memberCode = explicitMemberCode || generateMemberCodeFromUid(uid);
-      const monthlyFee =
-        defaultTier === 'Socio Fundador' ? 34.9 : defaultTier === 'Socio Club' ? 46.9 : 0;
+      // New self-registered members NEVER get a green QR until Dirección charges a membership in TPV!
+      const monthlyFee = 0;
 
       const createPayload: Record<string, unknown> = {
         uid,
@@ -612,7 +620,7 @@ export async function upsertSignedInMemberProfile(
         alias: cleanAlias,
         tier: defaultTier,
         goal: cleanGoal,
-        feeStatus: 'al-dia',
+        feeStatus: 'pendiente',
         monthlyFee,
         billingDay: 5,
         loyaltyPoints: 0,
@@ -665,7 +673,7 @@ export async function upsertSignedInMemberProfile(
         avatarUrl: cleanAvatarUrl || undefined,
         tier: defaultTier,
         goal: cleanGoal,
-        feeStatus: 'al-dia',
+        feeStatus: 'pendiente',
         monthlyFee,
         billingDay: 5,
         loyaltyPoints: 0,

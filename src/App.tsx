@@ -1720,7 +1720,7 @@ export default function App() {
           reconciled.hasActivePaymentRecord ||
           (reconciled.feeStatus === 'pendiente' &&
             member.feeStatus === 'al-dia' &&
-            Boolean(member.paidUntilDateIso))
+            (Boolean(member.paidUntilDateIso) || member.monthlyFee === 0))
         );
       });
 
@@ -3677,7 +3677,11 @@ export default function App() {
               receptionSourceId: matchedLink.memberId,
               linkedEmailKey: matchedLink.emailKey,
             }
-          : {}),
+          : {
+              feeStatus: 'pendiente' as FeeStatus,
+              monthlyFee: 0,
+              paidUntilDateIso: undefined,
+            }),
       };
       return {
         ...prev,
