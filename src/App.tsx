@@ -922,6 +922,7 @@ export default function App() {
             goal: currentProfile.goal || 'Hipertrofia y Fuerza',
             tier: currentProfile.tier || 'Socio Fundador',
             avatarUrl: currentProfile.avatarUrl || authUser.photoURL || undefined,
+            passiveSync: true,
           })
             .then((created) => {
               setLiveMemberSelfReadyId(created.id);
@@ -1037,115 +1038,9 @@ export default function App() {
     // 1c. Live gym lockers (1-50): full board for admin, own rented lockers for signed-in member
     unsubs.push(subscribeGymLockers(isLiveAdmin, authUser.uid, setLiveGymLockers));
 
-    // Restore persisted seen IDs per user so messages & routines sent while the mobile app
-    // was closed STILL notify immediately when the user reopens the app!
-    const msgSeenKey = `fd_seen_msgs_v1_${authUser.uid}`;
-    const routineSeenKey = `fd_seen_routines_v1_${authUser.uid}`;
-    const loadedMsgs = loadSeenNotificationIds(msgSeenKey);
-    const loadedRoutines = loadSeenNotificationIds(routineSeenKey);
-
-    messagesHydratedRef.current = loadedMsgs.hydrated;
-    seenLiveMsgIdsRef.current = loadedMsgs.ids;
-    routinesHydratedRef.current = loadedRoutines.hydrated;
-    seenLiveRoutineIdsRef.current = loadedRoutines.ids;
     membersHydratedRef.current = false;
     seenLiveMemberIdsRef.current = new Set();
 
-    // 2. Live routines & direct messages (with real-time + reopen incoming notification triggers)
-    unsubs.push(
-      subscribeLiveRoutines(isLiveAdmin, authUser.uid, (routines) => {
-        setLiveRoutines(routines);
-        if (!routinesHydratedRef.current) {
-          routines.forEach((r) => seenLiveRoutineIdsRef.current.add(r.id));
-          routinesHydratedRef.current = true;
-          saveSeenNotificationIds(routineSeenKey, seenLiveRoutineIdsRef.current);
-          return;
-        }
-        const newlyArrived = routines.filter((r) => !seenLiveRoutineIdsRef.current.has(r.id));
-        if (newlyArrived.length > 0) {
-          newlyArrived.forEach((r) => seenLiveRoutineIdsRef.current.add(r.id));
-          saveSeenNotificationIds(routineSeenKey, seenLiveRoutineIdsRef.current);
-        }
-        if (workspaceModeRef.current === 'socio' && newlyArrived.length > 0) {
-          const latest = newlyArrived[0];
-          const payload = formatIncomingRoutineNotification(latest);
-          setIncomingAlert({
-            id: latest.id,
-            title: payload.title,
-            body: payload.body,
-            actionLabel: 'Ver rutina',
-            target: 'socio-rutinas',
-            coachId: latest.coachId,
-          });
-          setAppNotificationBadge(newlyArrived.length);
-          playNotificationChime();
-          vibrateIncomingAlert();
-          void showGymNotification({
-            ...payload,
-            icon: appConfig.icon192Href,
-          });
-        }
-      })
-    );
-    unsubs.push(
-      subscribeLiveMessages(
-        isLiveAdmin,
-        authUser.uid,
-        (messages) => {
-          setLiveMessages(messages);
-          if (!messagesHydratedRef.current) {
-            messages.forEach((m) => seenLiveMsgIdsRef.current.add(m.id));
-            messagesHydratedRef.current = true;
-            saveSeenNotificationIds(msgSeenKey, seenLiveMsgIdsRef.current);
-            return;
-          }
-          const notifyCandidates = messages.filter((m) =>
-            shouldNotifyIncomingMessage({
-              viewerMode: workspaceModeRef.current,
-              message: m,
-              currentUid: authUser.uid,
-              seenIds: seenLiveMsgIdsRef.current,
-            })
-          );
-          let addedAny = false;
-          messages.forEach((m) => {
-            if (!seenLiveMsgIdsRef.current.has(m.id)) {
-              seenLiveMsgIdsRef.current.add(m.id);
-              addedAny = true;
-            }
-          });
-          if (addedAny) {
-            saveSeenNotificationIds(msgSeenKey, seenLiveMsgIdsRef.current);
-          }
-          if (notifyCandidates.length > 0) {
-            const latest = notifyCandidates[notifyCandidates.length - 1];
-            const payload = formatIncomingMessageNotification(latest);
-            setIncomingAlert({
-              id: latest.id,
-              title: payload.title,
-              body: payload.body,
-              actionLabel: 'Abrir chat',
-              target: workspaceModeRef.current === 'socio' ? 'socio-chat' : 'coach-chat',
-              coachId: latest.coachId,
-            });
-            setAppNotificationBadge(notifyCandidates.length);
-            playNotificationChime();
-            vibrateIncomingAlert();
-            void showGymNotification({
-              ...payload,
-              icon: appConfig.icon192Href,
-              requireInteraction: workspaceModeRef.current !== 'socio',
-            });
-          }
-        },
-        (msgErr) => {
-          setAuthNotice({
-            tone: 'warning',
-            message: `Aviso de sincronización de mensajes: ${msgErr}`,
-          });
-        }
-      )
-    );
     unsubs.push(subscribeLiveAccessLogs(isLiveAdmin, authUser.uid, setLiveAccessLogs));
     unsubs.push(subscribeLiveClassBookings(isLiveAdmin, authUser.uid, setLiveClassBookings));
     unsubs.push(subscribeLiveWorkoutLogs(isLiveAdmin, authUser.uid, setLiveWorkoutLogs));
@@ -1272,6 +1167,144 @@ export default function App() {
     };
   }, [authUser, isLiveAdmin]);
 
+  // Dedicated real-time subscriptions for routines & direct messages so once the member's
+  // Reception link (`receptionSourceId`) and `memberCode` hydrate from Firestore, any routine
+  // or message sent by Javi/Joel/Miguel before or after claiming arrives automatically.
+  useEffect(() => {
+    if (!authUser) return;
+    const msgSeenKey = `fd_seen_msgs_v1_${authUser.uid}`;
+    const routineSeenKey = `fd_seen_routines_v1_${authUser.uid}`;
+    const loadedMsgs = loadSeenNotificationIds(msgSeenKey);
+    const loadedRoutines = loadSeenNotificationIds(routineSeenKey);
+
+    messagesHydratedRef.current = loadedMsgs.hydrated;
+    seenLiveMsgIdsRef.current = loadedMsgs.ids;
+    routinesHydratedRef.current = loadedRoutines.hydrated;
+    seenLiveRoutineIdsRef.current = loadedRoutines.ids;
+
+    const canUseMemberMatchers = !isLiveAdmin && Boolean(liveMemberSelfReadyId);
+    const activeReceptionSourceId = canUseMemberMatchers
+      ? state.profile.receptionSourceId ?? null
+      : null;
+    const activeMemberCode = canUseMemberMatchers
+      ? sanitizeMemberCode(state.profile.founderNumber)
+      : null;
+
+    const unsubRoutines = subscribeLiveRoutines(
+      isLiveAdmin,
+      authUser.uid,
+      (routines) => {
+        setLiveRoutines(routines);
+        if (!routinesHydratedRef.current) {
+          routines.forEach((r) => seenLiveRoutineIdsRef.current.add(r.id));
+          routinesHydratedRef.current = true;
+          saveSeenNotificationIds(routineSeenKey, seenLiveRoutineIdsRef.current);
+          return;
+        }
+        const newlyArrived = routines.filter((r) => !seenLiveRoutineIdsRef.current.has(r.id));
+        if (newlyArrived.length > 0) {
+          newlyArrived.forEach((r) => seenLiveRoutineIdsRef.current.add(r.id));
+          saveSeenNotificationIds(routineSeenKey, seenLiveRoutineIdsRef.current);
+        }
+        if (workspaceModeRef.current === 'socio' && newlyArrived.length > 0) {
+          const latest = newlyArrived[0];
+          const payload = formatIncomingRoutineNotification(latest);
+          setIncomingAlert({
+            id: latest.id,
+            title: payload.title,
+            body: payload.body,
+            actionLabel: 'Ver rutina',
+            target: 'socio-rutinas',
+            coachId: latest.coachId,
+          });
+          setAppNotificationBadge(newlyArrived.length);
+          playNotificationChime();
+          vibrateIncomingAlert();
+          void showGymNotification({
+            ...payload,
+            icon: appConfig.icon192Href,
+          });
+        }
+      },
+      canUseMemberMatchers
+        ? {
+            receptionSourceId: activeReceptionSourceId,
+            memberCode: activeMemberCode,
+          }
+        : undefined
+    );
+
+    const unsubMessages = subscribeLiveMessages(
+      isLiveAdmin,
+      authUser.uid,
+      (messages) => {
+        setLiveMessages(messages);
+        if (!messagesHydratedRef.current) {
+          messages.forEach((m) => seenLiveMsgIdsRef.current.add(m.id));
+          messagesHydratedRef.current = true;
+          saveSeenNotificationIds(msgSeenKey, seenLiveMsgIdsRef.current);
+          return;
+        }
+        const notifyCandidates = messages.filter((m) =>
+          shouldNotifyIncomingMessage({
+            viewerMode: workspaceModeRef.current,
+            message: m,
+            currentUid: authUser.uid,
+            seenIds: seenLiveMsgIdsRef.current,
+          })
+        );
+        let addedAny = false;
+        messages.forEach((m) => {
+          if (!seenLiveMsgIdsRef.current.has(m.id)) {
+            seenLiveMsgIdsRef.current.add(m.id);
+            addedAny = true;
+          }
+        });
+        if (addedAny) {
+          saveSeenNotificationIds(msgSeenKey, seenLiveMsgIdsRef.current);
+        }
+        if (notifyCandidates.length > 0) {
+          const latest = notifyCandidates[notifyCandidates.length - 1];
+          const payload = formatIncomingMessageNotification(latest);
+          setIncomingAlert({
+            id: latest.id,
+            title: payload.title,
+            body: payload.body,
+            actionLabel: 'Abrir chat',
+            target: workspaceModeRef.current === 'socio' ? 'socio-chat' : 'coach-chat',
+            coachId: latest.coachId,
+          });
+          setAppNotificationBadge(notifyCandidates.length);
+          playNotificationChime();
+          vibrateIncomingAlert();
+          void showGymNotification({
+            ...payload,
+            icon: appConfig.icon192Href,
+            requireInteraction: workspaceModeRef.current !== 'socio',
+          });
+        }
+      },
+      (msgErr) => {
+        setAuthNotice({
+          tone: 'warning',
+          message: `Aviso de sincronización de mensajes: ${msgErr}`,
+        });
+      },
+      activeReceptionSourceId
+    );
+
+    return () => {
+      unsubRoutines();
+      unsubMessages();
+    };
+  }, [
+    authUser,
+    isLiveAdmin,
+    liveMemberSelfReadyId,
+    state.profile.receptionSourceId,
+    state.profile.founderNumber,
+  ]);
+
   // Refresh from Firestore server when returning to the app/tab (fixes idle WebChannel lag across PCs & closed-app mobile chat wakeups)
   useEffect(() => {
     if (!authUser) return;
@@ -1285,7 +1318,11 @@ export default function App() {
       if (now - lastFocusSyncMsRef.current < 10_000) return;
       lastFocusSyncMsRef.current = now;
 
-      void fetchLiveMessagesFromServer(effectiveAdmin, authUser.uid)
+      void fetchLiveMessagesFromServer(
+        effectiveAdmin,
+        authUser.uid,
+        effectiveAdmin ? null : profileRef.current.receptionSourceId
+      )
         .then((freshMsgs) => {
           setLiveMessages(freshMsgs);
         })
@@ -1842,6 +1879,7 @@ export default function App() {
       filterRoutinesForMember(mergedCoachRoutines, {
         uid: authUser?.uid ?? null,
         memberId: state.profile.memberId || 'current-user',
+        receptionSourceId: state.profile.receptionSourceId ?? null,
         memberCode: sanitizeMemberCode(state.profile.founderNumber),
         memberName: state.profile.name,
       }),
@@ -1851,6 +1889,7 @@ export default function App() {
       state.profile.founderNumber,
       state.profile.memberId,
       state.profile.name,
+      state.profile.receptionSourceId,
     ]
   );
 
@@ -1859,7 +1898,12 @@ export default function App() {
     const mappedLive: DirectMessage[] = liveMessages.map((lm) => ({
       id: lm.id,
       coachId: lm.coachId,
-      memberId: authUser && lm.memberId === authUser.uid ? 'current-user' : lm.memberId,
+      memberId:
+        authUser &&
+        (lm.memberId === authUser.uid ||
+          (state.profile.receptionSourceId && lm.memberId === state.profile.receptionSourceId))
+          ? 'current-user'
+          : lm.memberId,
       senderRole: lm.senderRole === 'coach' ? 'coach' : 'member',
       senderName: lm.senderName,
       kind: lm.kind,
@@ -1871,7 +1915,7 @@ export default function App() {
     }));
     const liveIds = new Set(mappedLive.map((m) => m.id));
     return [...state.directMessages.filter((m) => !liveIds.has(m.id)), ...mappedLive];
-  }, [authUser, liveMessages, state.directMessages]);
+  }, [authUser, liveMessages, state.directMessages, state.profile.receptionSourceId]);
 
   // Silently keep closed-app iOS/Android/Desktop Push subscription synced once user & /members/{uid} are ready
   useEffect(() => {
@@ -2023,6 +2067,7 @@ export default function App() {
         goal: currentProfile.goal,
         tier: currentProfile.tier,
         avatarUrl: currentProfile.avatarUrl || user.photoURL || undefined,
+        passiveSync: true,
       });
       setLiveMemberSelfReadyId(synced.id);
       setState((prev) => ({

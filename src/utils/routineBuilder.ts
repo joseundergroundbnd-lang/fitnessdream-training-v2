@@ -167,12 +167,14 @@ export function filterRoutinesForMember(
   member: {
     uid?: string | null;
     memberId?: string | null;
+    receptionSourceId?: string | null;
     memberCode?: string | null;
     memberName?: string | null;
   }
 ): CoachRoutine[] {
   const uid = (member.uid ?? '').trim();
   const memberId = (member.memberId ?? '').trim();
+  const receptionSourceId = (member.receptionSourceId ?? '').trim();
   const memberCode = (member.memberCode ?? '').trim().toUpperCase();
   const memberName = (member.memberName ?? '').trim().toLowerCase();
 
@@ -181,6 +183,7 @@ export function filterRoutinesForMember(
     if (!target || target === 'all' || target === 'current-user') return true;
     if (uid && target === uid) return true;
     if (memberId && target === memberId) return true;
+    if (receptionSourceId && target === receptionSourceId) return true;
     if (memberCode && r.targetMemberCode && r.targetMemberCode.toUpperCase() === memberCode) {
       return true;
     }

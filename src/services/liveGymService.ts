@@ -552,12 +552,14 @@ export async function upsertSignedInMemberProfile(
     memberNumber?: number;
     memberCode?: string;
     privacyConsents?: MemberPrivacyConsents;
+    passiveSync?: boolean;
   }
 ): Promise<LiveGymMember> {
   const uid = sanitizeId(user.uid);
   const memberRef = doc(db, 'members', uid);
   const privateRef = doc(db, 'members', uid, 'private', 'contact');
   const memberPath = `members/${uid}`;
+  let currentStep = 'get-existing';
 
   try {
     const existingSnap = await getDoc(memberRef);
@@ -599,15 +601,19 @@ export async function upsertSignedInMemberProfile(
       if (user.email) {
         const receptionLink = await lookupReceptionMemberByGoogleEmail(user.email);
         if (receptionLink) {
+          currentStep = 'claim-reception';
+          const claimAvatar =
+            cleanAvatarUrl && cleanAvatarUrl !== BULL_AVATAR_URL ? cleanAvatarUrl : undefined;
           return await claimReceptionMemberWithGoogle(
             user,
             receptionLink,
-            cleanAvatarUrl || undefined,
+            claimAvatar,
             cleanConsents
           );
         }
       }
 
+      currentStep = 'create-self';
       const memberCode = explicitMemberCode || generateMemberCodeFromUid(uid);
       // New self-registered members NEVER get a green QR until Dirección charges a membership in TPV!
       const monthlyFee = 0;
@@ -691,11 +697,68 @@ export async function upsertSignedInMemberProfile(
     }
 
     const data = existingSnap.data();
+    const existingAvatar =
+      typeof data.avatarUrl === 'string' && data.avatarUrl.trim() ? data.avatarUrl.trim() : '';
+    const isReplacingRealAvatarWithDefault =
+      Boolean(existingAvatar) &&
+      existingAvatar !== BULL_AVATAR_URL &&
+      cleanAvatarUrl === BULL_AVATAR_URL;
+    const effectiveNewAvatar =
+      cleanAvatarUrl && cleanAvatarUrl !== existingAvatar && !isReplacingRealAvatarWithDefault
+        ? cleanAvatarUrl
+        : '';
+
+    // Passive sign-in hydration: if the cloud profile already exists, return it directly
+    // without firing redundant writes or overwriting existing photos/fields.
+    if (profileInput.passiveSync === true) {
+      const persistedTier: MembershipTier = normalizeMembershipTier(data.tier);
+      return {
+        id: uid,
+        uid,
+        memberNumber: typeof data.memberNumber === 'number' ? data.memberNumber : undefined,
+        memberCode: String(data.memberCode ?? generateMemberCodeFromUid(uid)),
+        name: String(data.name ?? cleanName),
+        alias: typeof data.alias === 'string' && data.alias.trim() ? data.alias.trim() : undefined,
+        avatarUrl: existingAvatar || (cleanAvatarUrl || undefined),
+        tier: persistedTier,
+        goal: String(data.goal ?? cleanGoal),
+        feeStatus: normalizeFeeStatus(data.feeStatus),
+        monthlyFee: Number(data.monthlyFee ?? 0),
+        billingDay: typeof data.billingDay === 'number' ? data.billingDay : 5,
+        paidUntilDateIso: isValidIsoDate(data.paidUntilDateIso)
+          ? data.paidUntilDateIso.trim()
+          : undefined,
+        lockerNumber:
+          typeof data.lockerNumber === 'number' &&
+          data.lockerNumber >= 1 &&
+          data.lockerNumber <= TOTAL_GYM_LOCKERS
+            ? Math.floor(data.lockerNumber)
+            : undefined,
+        loyaltyPoints: typeof data.loyaltyPoints === 'number' ? data.loyaltyPoints : 0,
+        activityPacks: parseActivityPacksList(data.activityPacks),
+        streakDays: Number(data.streakDays ?? 1),
+        totalCheckIns: Number(data.totalCheckIns ?? 0),
+        lastCheckInLabel: String(data.lastCheckInLabel ?? 'Activo'),
+        daysSinceLastVisit: Number(data.daysSinceLastVisit ?? 0),
+        outreachStatus: (data.outreachStatus as LiveGymMember['outreachStatus']) ?? 'pendiente',
+        assignedCoach: String(data.assignedCoach ?? 'Javi Busta'),
+        isRealMember: Boolean(data.isRealMember ?? true),
+        registeredByReception: data.registeredByReception === true ? true : undefined,
+        receptionSourceId:
+          typeof data.receptionSourceId === 'string' ? data.receptionSourceId : undefined,
+        linkedEmailKey:
+          typeof data.linkedEmailKey === 'string' ? data.linkedEmailKey : undefined,
+        privacyConsents: parsePrivacyConsents(data.privacyConsents),
+        email: cleanEmail,
+        phone: cleanPhone,
+      };
+    }
 
     // Tier 2A: If this member was registered by Dirección via Gmail, they can update their photo & RGPD consents
     if (data.registeredByReception === true) {
+      currentStep = 'update-reception';
       const receptionSelfPatch: Record<string, unknown> = {};
-      if (cleanAvatarUrl) receptionSelfPatch.avatarUrl = cleanAvatarUrl;
+      if (effectiveNewAvatar) receptionSelfPatch.avatarUrl = effectiveNewAvatar;
       if (cleanConsents) receptionSelfPatch.privacyConsents = cleanConsents;
       if (Object.keys(receptionSelfPatch).length > 0) {
         await withCloudWriteTimeout(
@@ -722,9 +785,7 @@ export async function upsertSignedInMemberProfile(
         memberCode: String(data.memberCode ?? generateMemberCodeFromUid(uid)),
         name: String(data.name ?? cleanName),
         alias: typeof data.alias === 'string' && data.alias.trim() ? data.alias.trim() : undefined,
-        avatarUrl:
-          cleanAvatarUrl ||
-          (typeof data.avatarUrl === 'string' && data.avatarUrl.trim() ? data.avatarUrl.trim() : undefined),
+        avatarUrl: effectiveNewAvatar || existingAvatar || undefined,
         tier: persistedTier,
         goal: String(data.goal ?? cleanGoal),
         feeStatus: normalizeFeeStatus(data.feeStatus),
@@ -753,20 +814,22 @@ export async function upsertSignedInMemberProfile(
           typeof data.receptionSourceId === 'string' ? data.receptionSourceId : undefined,
         linkedEmailKey:
           typeof data.linkedEmailKey === 'string' ? data.linkedEmailKey : undefined,
+        privacyConsents: cleanConsents ?? parsePrivacyConsents(data.privacyConsents),
         email: cleanEmail,
         phone: cleanPhone,
       };
     }
 
     // Tier 2B: Self-registered member can update personal identity fields
+    currentStep = 'update-self';
     const updatePayload: Record<string, unknown> = {
       name: cleanName,
       alias: cleanAlias,
       goal: cleanGoal,
       updatedAt: serverTimestamp(),
     };
-    if (cleanAvatarUrl) {
-      updatePayload.avatarUrl = cleanAvatarUrl;
+    if (effectiveNewAvatar) {
+      updatePayload.avatarUrl = effectiveNewAvatar;
     }
     if (cleanConsents) {
       updatePayload.privacyConsents = cleanConsents;
@@ -823,13 +886,11 @@ export async function upsertSignedInMemberProfile(
       memberCode: finalMemberCode,
       name: cleanName,
       alias: cleanAlias,
-      avatarUrl:
-        cleanAvatarUrl ||
-        (typeof data.avatarUrl === 'string' && data.avatarUrl.trim() ? data.avatarUrl.trim() : undefined),
+      avatarUrl: effectiveNewAvatar || existingAvatar || undefined,
       tier: persistedTier,
       goal: cleanGoal,
       feeStatus: normalizeFeeStatus(data.feeStatus),
-      monthlyFee: Number(data.monthlyFee ?? (persistedTier === 'Socio Fundador' ? 34.9 : 46.9)),
+      monthlyFee: Number(data.monthlyFee ?? 0),
       billingDay: typeof data.billingDay === 'number' ? data.billingDay : 5,
       paidUntilDateIso: isValidIsoDate(data.paidUntilDateIso)
         ? data.paidUntilDateIso.trim()
@@ -841,6 +902,7 @@ export async function upsertSignedInMemberProfile(
           ? Math.floor(data.lockerNumber)
           : undefined,
       loyaltyPoints: typeof data.loyaltyPoints === 'number' ? data.loyaltyPoints : 0,
+      activityPacks: parseActivityPacksList(data.activityPacks),
       streakDays: Number(data.streakDays ?? 1),
       totalCheckIns: Number(data.totalCheckIns ?? 0),
       lastCheckInLabel: String(data.lastCheckInLabel ?? 'Activo'),
@@ -848,11 +910,12 @@ export async function upsertSignedInMemberProfile(
       outreachStatus: (data.outreachStatus as LiveGymMember['outreachStatus']) ?? 'pendiente',
       assignedCoach: String(data.assignedCoach ?? 'Javi Busta'),
       isRealMember: Boolean(data.isRealMember ?? true),
+      privacyConsents: cleanConsents ?? parsePrivacyConsents(data.privacyConsents),
       email: cleanEmail,
       phone: cleanPhone,
     };
   } catch (error) {
-    console.error(`[FitnessDreams] Error guardando socio en ${memberPath}:`, error);
+    console.error(`[FitnessDreams] Error guardando socio en ${memberPath} (paso: ${currentStep}):`, error);
     throw new Error(formatFirestoreErrorMessage(error, 'guardar tu perfil de socio'));
   }
 }
@@ -1652,8 +1715,43 @@ export async function publishLiveRoutine(params: {
       ? params.frequency
       : 'Diaria';
 
+  // If the coach targeted a temporary pilot_* Reception ID, automatically resolve the member's
+  // claimed Google UID (if already claimed) so the routine lands immediately in their mobile app!
+  let resolvedTargetMemberId = sanitizeId(params.targetMemberId || 'all');
+  const normalizedTargetCode = params.targetMemberCode?.trim()
+    ? sanitizeMemberCode(params.targetMemberCode.trim())
+    : '';
+  if (resolvedTargetMemberId !== 'all' && resolvedTargetMemberId.startsWith('pilot_')) {
+    try {
+      const claimedBySource = await getDocs(
+        query(
+          collection(db, 'members'),
+          where('receptionSourceId', '==', resolvedTargetMemberId),
+          limit(1)
+        )
+      );
+      if (!claimedBySource.empty) {
+        resolvedTargetMemberId = sanitizeId(claimedBySource.docs[0].id);
+      } else if (normalizedTargetCode) {
+        const claimedByCode = await getDocs(
+          query(
+            collection(db, 'members'),
+            where('memberCode', '==', normalizedTargetCode),
+            limit(5)
+          )
+        );
+        const claimedDoc = claimedByCode.docs.find((d) => !d.id.startsWith('pilot_'));
+        if (claimedDoc) {
+          resolvedTargetMemberId = sanitizeId(claimedDoc.id);
+        }
+      }
+    } catch {
+      // Fall back to original targetMemberId; Firestore rules also match receptionSourceId & targetMemberCode.
+    }
+  }
+
   const payload: Record<string, unknown> = {
-    targetMemberId: sanitizeId(params.targetMemberId || 'all'),
+    targetMemberId: resolvedTargetMemberId,
     title: clampText(params.title, 120, 'Rutina FitnessDreams'),
     frequency: validFrequency,
     dayLabel: clampText(params.dayLabel, 80, 'Hoy'),
@@ -1670,8 +1768,8 @@ export async function publishLiveRoutine(params: {
   if (params.targetMemberName) {
     payload.targetMemberName = clampText(params.targetMemberName, 100);
   }
-  if (params.targetMemberCode) {
-    payload.targetMemberCode = clampText(params.targetMemberCode, 32);
+  if (normalizedTargetCode) {
+    payload.targetMemberCode = clampText(normalizedTargetCode, 32);
   }
   if (params.exercises && params.exercises.length > 0) {
     payload.exercises = params.exercises.slice(0, 20).map((ex) => {
@@ -1950,76 +2048,157 @@ export function subscribeLiveAccessLogs(
   );
 }
 
+function mapCoachRoutineSnap(
+  snap: QueryDocumentSnapshot<DocumentData>
+): { routine: LiveCoachRoutineDoc; sortMs: number } {
+  const d = snap.data();
+  const ts = formatTimestampLabel(d.createdAt);
+  const freq: LiveCoachRoutineDoc['frequency'] =
+    d.frequency === 'Semanal' || d.frequency === 'Mensual' || d.frequency === 'Trimestral'
+      ? d.frequency
+      : 'Diaria';
+  return {
+    routine: {
+      id: snap.id,
+      targetMemberId: String(d.targetMemberId ?? 'all'),
+      targetMemberName: typeof d.targetMemberName === 'string' ? d.targetMemberName : undefined,
+      targetMemberCode: typeof d.targetMemberCode === 'string' ? d.targetMemberCode : undefined,
+      title: String(d.title ?? 'Rutina Coach'),
+      frequency: freq,
+      dayLabel: String(d.dayLabel ?? 'En directo'),
+      coachId: String(d.coachId ?? 'coach-javi'),
+      coachName: String(d.coachName ?? 'Javi Busta'),
+      coachRole: String(d.coachRole ?? 'Coach'),
+      goal: String(d.goal ?? ''),
+      coachMessage: String(d.coachMessage ?? ''),
+      machineCodes: Array.isArray(d.machineCodes) ? d.machineCodes.map(String) : [],
+      exercises: Array.isArray(d.exercises)
+        ? (d.exercises as import('../types/gym').CoachRoutineExercise[])
+        : undefined,
+      cardioBlock:
+        d.cardioBlock && typeof d.cardioBlock === 'object'
+          ? (d.cardioBlock as import('../types/gym').CoachRoutineCardioBlock)
+          : undefined,
+      createdByUid: String(d.createdByUid ?? ''),
+      createdAtLabel: ts.label,
+    },
+    sortMs: ts.ms,
+  };
+}
+
 export function subscribeLiveRoutines(
   isAdminUser: boolean,
   uid: string,
-  onData: (routines: LiveCoachRoutineDoc[]) => void
+  onData: (routines: LiveCoachRoutineDoc[]) => void,
+  extraMatchers?: {
+    receptionSourceId?: string | null;
+    memberCode?: string | null;
+  }
 ): Unsubscribe {
   const path = 'coachRoutines';
-  const q = isAdminUser
-    ? query(collection(db, path), limit(50))
-    : query(collection(db, path), where('targetMemberId', 'in', ['all', sanitizeId(uid)]), limit(35));
+  if (isAdminUser) {
+    const q = query(collection(db, path), limit(60));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs
+          .map(mapCoachRoutineSnap)
+          .sort((a, b) => b.sortMs - a.sortMs)
+          .map((entry) => entry.routine)
+          .slice(0, 40);
+        onData(list);
+      },
+      (error) => {
+        console.error('[FitnessDreams] Error suscripción coachRoutines (admin):', error);
+      }
+    );
+  }
 
-  return onSnapshot(
-    q,
+  const cleanUid = sanitizeId(uid);
+  const cleanReceptionSourceId = extraMatchers?.receptionSourceId?.trim()
+    ? sanitizeId(extraMatchers.receptionSourceId.trim())
+    : '';
+  const cleanMemberCode = extraMatchers?.memberCode?.trim()
+    ? sanitizeMemberCode(extraMatchers.memberCode.trim())
+    : '';
+
+  const targetIds = ['all', cleanUid];
+  if (cleanReceptionSourceId && !targetIds.includes(cleanReceptionSourceId)) {
+    targetIds.push(cleanReceptionSourceId);
+  }
+
+  let primaryEntries: Array<{ routine: LiveCoachRoutineDoc; sortMs: number }> = [];
+  let codeEntries: Array<{ routine: LiveCoachRoutineDoc; sortMs: number }> = [];
+
+  const emitMerged = () => {
+    const byId = new Map<string, { routine: LiveCoachRoutineDoc; sortMs: number }>();
+    for (const item of primaryEntries) byId.set(item.routine.id, item);
+    for (const item of codeEntries) byId.set(item.routine.id, item);
+    const merged = Array.from(byId.values())
+      .sort((a, b) => b.sortMs - a.sortMs)
+      .map((entry) => entry.routine)
+      .slice(0, 30);
+    onData(merged);
+  };
+
+  const primaryQuery = query(
+    collection(db, path),
+    where('targetMemberId', 'in', targetIds),
+    limit(35)
+  );
+  const unsubPrimary = onSnapshot(
+    primaryQuery,
     (snapshot) => {
-      const list: LiveCoachRoutineDoc[] = snapshot.docs
-        .map((snap) => {
-          const d = snap.data();
-          const ts = formatTimestampLabel(d.createdAt);
-          const freq: LiveCoachRoutineDoc['frequency'] =
-            d.frequency === 'Semanal' || d.frequency === 'Mensual' || d.frequency === 'Trimestral'
-              ? d.frequency
-              : 'Diaria';
-          return {
-            routine: {
-              id: snap.id,
-              targetMemberId: String(d.targetMemberId ?? 'all'),
-              targetMemberName: typeof d.targetMemberName === 'string' ? d.targetMemberName : undefined,
-              targetMemberCode: typeof d.targetMemberCode === 'string' ? d.targetMemberCode : undefined,
-              title: String(d.title ?? 'Rutina Coach'),
-              frequency: freq,
-              dayLabel: String(d.dayLabel ?? 'En directo'),
-              coachId: String(d.coachId ?? 'coach-javi'),
-              coachName: String(d.coachName ?? 'Javi Busta'),
-              coachRole: String(d.coachRole ?? 'Coach'),
-              goal: String(d.goal ?? ''),
-              coachMessage: String(d.coachMessage ?? ''),
-              machineCodes: Array.isArray(d.machineCodes) ? d.machineCodes.map(String) : [],
-              exercises: Array.isArray(d.exercises)
-                ? (d.exercises as import('../types/gym').CoachRoutineExercise[])
-                : undefined,
-              cardioBlock:
-                d.cardioBlock && typeof d.cardioBlock === 'object'
-                  ? (d.cardioBlock as import('../types/gym').CoachRoutineCardioBlock)
-                  : undefined,
-              createdByUid: String(d.createdByUid ?? ''),
-              createdAtLabel: ts.label,
-            },
-            sortMs: ts.ms,
-          };
-        })
-        .sort((a, b) => b.sortMs - a.sortMs)
-        .map((entry) => entry.routine)
-        .slice(0, 25);
-      onData(list);
+      primaryEntries = snapshot.docs.map(mapCoachRoutineSnap);
+      emitMerged();
     },
     (error) => {
-      console.error('[FitnessDreams] Error suscripción coachRoutines:', error);
+      console.error('[FitnessDreams] Error suscripción coachRoutines (principal):', error);
     }
   );
+
+  let unsubByCode: Unsubscribe | null = null;
+  if (cleanMemberCode && cleanMemberCode.length >= 3) {
+    const codeQuery = query(
+      collection(db, path),
+      where('targetMemberCode', '==', cleanMemberCode),
+      limit(25)
+    );
+    unsubByCode = onSnapshot(
+      codeQuery,
+      (snapshot) => {
+        codeEntries = snapshot.docs.map(mapCoachRoutineSnap);
+        emitMerged();
+      },
+      (error) => {
+        console.warn('[FitnessDreams] Aviso suscripción coachRoutines por código de socio:', error);
+      }
+    );
+  }
+
+  return () => {
+    unsubPrimary();
+    if (unsubByCode) unsubByCode();
+  };
 }
 
 export function subscribeLiveMessages(
   isAdminUser: boolean,
   uid: string,
   onData: (messages: LiveDirectMessageDoc[]) => void,
-  onError?: (errorMessage: string) => void
+  onError?: (errorMessage: string) => void,
+  receptionSourceId?: string | null
 ): Unsubscribe {
   const path = 'directMessages';
+  const cleanUid = sanitizeId(uid);
+  const cleanSourceId = receptionSourceId?.trim() ? sanitizeId(receptionSourceId.trim()) : '';
+  const memberIds =
+    cleanSourceId && cleanSourceId !== cleanUid ? [cleanUid, cleanSourceId] : [cleanUid];
   const q = isAdminUser
     ? query(collection(db, path), limit(150))
-    : query(collection(db, path), where('memberId', '==', sanitizeId(uid)), limit(100));
+    : memberIds.length > 1
+      ? query(collection(db, path), where('memberId', 'in', memberIds), limit(100))
+      : query(collection(db, path), where('memberId', '==', cleanUid), limit(100));
 
   return onSnapshot(
     q,
@@ -2056,12 +2235,19 @@ export function subscribeLiveMessages(
 
 export async function fetchLiveMessagesFromServer(
   isAdminUser: boolean,
-  uid: string
+  uid: string,
+  receptionSourceId?: string | null
 ): Promise<LiveDirectMessageDoc[]> {
   const path = 'directMessages';
+  const cleanUid = sanitizeId(uid);
+  const cleanSourceId = receptionSourceId?.trim() ? sanitizeId(receptionSourceId.trim()) : '';
+  const memberIds =
+    cleanSourceId && cleanSourceId !== cleanUid ? [cleanUid, cleanSourceId] : [cleanUid];
   const q = isAdminUser
     ? query(collection(db, path), limit(150))
-    : query(collection(db, path), where('memberId', '==', sanitizeId(uid)), limit(100));
+    : memberIds.length > 1
+      ? query(collection(db, path), where('memberId', 'in', memberIds), limit(100))
+      : query(collection(db, path), where('memberId', '==', cleanUid), limit(100));
   const snapshot = await getDocsFromServer(q);
   return snapshot.docs
     .map((snap) => {
@@ -4059,6 +4245,7 @@ export async function claimReceptionMemberWithGoogle(
   // Always re-fetch the live link document from Firestore so any TPV payment charged
   // while the member was on the registration screen is immediately honored (QR green + paidUntilDateIso).
   const freshLinkSnap = await getDoc(linkRef).catch(() => null);
+  const rawLinkData = freshLinkSnap && freshLinkSnap.exists() ? freshLinkSnap.data() : null;
   const effectiveLink: MemberEmailLink =
     freshLinkSnap && freshLinkSnap.exists()
       ? mapMemberEmailLinkDoc(freshLinkSnap.id, freshLinkSnap.data())
@@ -4076,12 +4263,26 @@ export async function claimReceptionMemberWithGoogle(
     parsePrivacyConsents(chosenPrivacyConsents) ?? parsePrivacyConsents(effectiveLink.privacyConsents);
 
   const existingSnap = await getDoc(memberRef).catch(() => null);
-  let resolvedFeeStatus: FeeStatus = normalizeFeeStatus(effectiveLink.feeStatus);
+  // Preserve exact stored values from /memberEmailLinks/{emailKey} so Firestore exact-equality rules always match!
+  const exactLinkMemberCode =
+    rawLinkData && typeof rawLinkData.memberCode === 'string' && rawLinkData.memberCode.trim()
+      ? rawLinkData.memberCode
+      : sanitizeMemberCode(effectiveLink.memberCode);
+  let resolvedFeeStatus: FeeStatus =
+    rawLinkData && (rawLinkData.feeStatus === 'al-dia' || rawLinkData.feeStatus === 'pendiente')
+      ? rawLinkData.feeStatus
+      : normalizeFeeStatus(effectiveLink.feeStatus);
   let resolvedPaidUntil: string | undefined = isValidIsoDate(effectiveLink.paidUntilDateIso)
     ? effectiveLink.paidUntilDateIso.trim()
     : undefined;
-  let resolvedTier: MembershipTier = normalizeMembershipTier(effectiveLink.tier);
-  let resolvedMonthlyFee = Math.max(0, Math.min(2000, roundEur(effectiveLink.monthlyFee)));
+  let resolvedTier: MembershipTier =
+    rawLinkData && typeof rawLinkData.tier === 'string'
+      ? normalizeMembershipTier(rawLinkData.tier)
+      : normalizeMembershipTier(effectiveLink.tier);
+  let resolvedMonthlyFee =
+    rawLinkData && typeof rawLinkData.monthlyFee === 'number'
+      ? rawLinkData.monthlyFee
+      : Math.max(0, Math.min(2000, roundEur(effectiveLink.monthlyFee)));
   let resolvedBillingDay = Math.min(28, Math.max(1, Math.round(effectiveLink.billingDay ?? 5)));
   let resolvedActivityPacks = effectiveLink.activityPacks;
   let resolvedLockerNumber = effectiveLink.lockerNumber;
@@ -4089,9 +4290,9 @@ export async function claimReceptionMemberWithGoogle(
   if (!existingSnap || !existingSnap.exists()) {
     const createPayload: Record<string, unknown> = {
       uid,
-      memberCode: sanitizeMemberCode(effectiveLink.memberCode),
+      memberCode: exactLinkMemberCode,
       name: clampText(effectiveLink.name, 100, 'Socio'),
-      tier: resolvedTier,
+      tier: rawLinkData && typeof rawLinkData.tier === 'string' ? rawLinkData.tier : resolvedTier,
       goal: clampText(effectiveLink.goal || 'Alta en recepción', 120, 'Alta en recepción'),
       feeStatus: resolvedFeeStatus,
       monthlyFee: resolvedMonthlyFee,
@@ -4167,8 +4368,16 @@ export async function claimReceptionMemberWithGoogle(
     if (typeof existingData.lockerNumber === 'number' && existingData.lockerNumber >= 1) {
       resolvedLockerNumber = Math.floor(existingData.lockerNumber);
     }
+    const existingAvatar =
+      typeof existingData.avatarUrl === 'string' && existingData.avatarUrl.trim()
+        ? existingData.avatarUrl.trim()
+        : '';
+    const isReplacingRealAvatarWithDefault =
+      Boolean(existingAvatar) && existingAvatar !== BULL_AVATAR_URL && cleanAvatar === BULL_AVATAR_URL;
     const existingUpdate: Record<string, unknown> = {};
-    if (cleanAvatar) existingUpdate.avatarUrl = cleanAvatar;
+    if (cleanAvatar && cleanAvatar !== existingAvatar && !isReplacingRealAvatarWithDefault) {
+      existingUpdate.avatarUrl = cleanAvatar;
+    }
     if (resolvedConsents) existingUpdate.privacyConsents = resolvedConsents;
     if (Object.keys(existingUpdate).length > 0) {
       await withCloudWriteTimeout(
@@ -4177,7 +4386,9 @@ export async function claimReceptionMemberWithGoogle(
           updatedAt: serverTimestamp(),
         }),
         'guardar tu foto y consentimientos'
-      );
+      ).catch((err) => {
+        console.warn('[FitnessDreams] Aviso actualizando foto/consentimientos en ficha existente:', err);
+      });
     }
   }
 
@@ -4263,9 +4474,44 @@ export async function migratePilotAccountingTransactionsToClaimedUid(
 }
 
 /**
+ * Re-links any coach routines sent to a temporary `pilot_*` ID to the member's
+ * real claimed Google UID so routines from Javi/Joel/Miguel always arrive on the member's phone.
+ */
+export async function migratePilotCoachRoutinesToClaimedUid(
+  pilotMemberId: string,
+  claimedUid: string
+): Promise<number> {
+  const cleanPilotId = sanitizeId(pilotMemberId);
+  const cleanClaimedUid = sanitizeId(claimedUid);
+  if (!cleanPilotId || !cleanClaimedUid || cleanPilotId === cleanClaimedUid) return 0;
+  try {
+    const rtSnap = await getDocs(
+      query(
+        collection(db, 'coachRoutines'),
+        where('targetMemberId', '==', cleanPilotId),
+        limit(50)
+      )
+    );
+    let migrated = 0;
+    for (const rtDoc of rtSnap.docs) {
+      await updateDoc(rtDoc.ref, {
+        targetMemberId: cleanClaimedUid,
+      })
+        .then(() => {
+          migrated += 1;
+        })
+        .catch(() => {});
+    }
+    return migrated;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Called automatically when an admin (Dirección) sees a claimed reception member (`receptionSourceId`),
- * preserving any paid status / paidUntilDateIso / lockers / receipts from the temporary `pilot_*` doc
- * onto `members/{claimedUid}` BEFORE deleting the placeholder doc so zero payments are ever lost.
+ * preserving any paid status / paidUntilDateIso / lockers / receipts / routines from the temporary `pilot_*` doc
+ * onto `members/{claimedUid}` BEFORE deleting the placeholder doc so zero payments or routines are ever lost.
  */
 export async function reconcileClaimedReceptionMember(
   pilotMemberId: string,
@@ -4275,8 +4521,11 @@ export async function reconcileClaimedReceptionMember(
   const cleanClaimedUid = sanitizeId(claimedUid);
   if (!cleanPilotId || cleanPilotId === cleanClaimedUid) return;
   try {
-    // Always migrate any TPV receipts recorded under pilot_* to the real Google UID
-    await migratePilotAccountingTransactionsToClaimedUid(cleanPilotId, cleanClaimedUid);
+    // Always migrate any TPV receipts AND coach routines recorded under pilot_* to the real Google UID
+    await Promise.all([
+      migratePilotAccountingTransactionsToClaimedUid(cleanPilotId, cleanClaimedUid),
+      migratePilotCoachRoutinesToClaimedUid(cleanPilotId, cleanClaimedUid),
+    ]);
 
     const pilotRef = doc(db, 'members', cleanPilotId);
     const pilotSnap = await getDoc(pilotRef);

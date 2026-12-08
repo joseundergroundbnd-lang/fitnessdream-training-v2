@@ -92,6 +92,22 @@ test('filterRoutinesForMember isolates exclusive routines to the target member o
     sergioVisible.map((r) => r.id),
     ['r-all', 'r-sergio']
   );
+
+  const germanRoutines: CoachRoutine[] = [
+    { ...base, id: 'r-pilot', targetMemberId: 'pilot_1796600001_ab', targetMemberName: 'Germán', targetMemberCode: 'FD-0008' },
+    { ...base, id: 'r-other', targetMemberId: 'pilot_1796600002_cd', targetMemberName: 'Ricardo', targetMemberCode: 'FD-0009' },
+  ];
+  const germanVisible = filterRoutinesForMember(germanRoutines, {
+    uid: 'google_uid_german',
+    memberId: 'google_uid_german',
+    receptionSourceId: 'pilot_1796600001_ab',
+    memberCode: 'FD-0008',
+    memberName: 'Germán',
+  });
+  assert.deepEqual(
+    germanVisible.map((r) => r.id),
+    ['r-pilot']
+  );
 });
 
 test('buildActiveExercisesFromCoachRoutine hydrates pyramid sets and cardio block', () => {

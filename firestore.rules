@@ -48,6 +48,14 @@ service cloud.firestore {
         || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
+    function hasCallerMemberDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/members/$(request.auth.uid));
+    }
+
+    function callerMemberDoc() {
+      return get(/databases/$(database)/documents/members/$(request.auth.uid)).data;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -1329,43 +1337,45 @@ service cloud.firestore {
 
       allow update: if isValidId(memberId)
         && isSignedIn()
-        && isValidGymMember(incoming())
         && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           // Tier 1: Reception PC / Coaches / Scanner can manage all operational fields
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name',
-            'alias',
-            'avatarUrl',
-            'memberNumber',
-            'memberCode',
-            'tier',
-            'goal',
-            'feeStatus',
-            'monthlyFee',
-            'billingDay',
-            'paidUntilDateIso',
-            'lockerNumber',
-            'loyaltyPoints',
-            'activityPacks',
-            'completedChallengesCount',
-            'streakDays',
-            'totalCheckIns',
-            'lastCheckInLabel',
-            'daysSinceLastVisit',
-            'outreachStatus',
-            'lastOutreachNote',
-            'assignedCoach',
-            'registeredByReception',
-            'receptionSourceId',
-            'linkedEmailKey',
-            'privacyConsents',
-            'updatedAt'
-          ]))
+          (isAdmin()
+            && isValidGymMember(incoming())
+            && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'alias',
+              'avatarUrl',
+              'memberNumber',
+              'memberCode',
+              'tier',
+              'goal',
+              'feeStatus',
+              'monthlyFee',
+              'billingDay',
+              'paidUntilDateIso',
+              'lockerNumber',
+              'loyaltyPoints',
+              'activityPacks',
+              'completedChallengesCount',
+              'streakDays',
+              'totalCheckIns',
+              'lastCheckInLabel',
+              'daysSinceLastVisit',
+              'outreachStatus',
+              'lastOutreachNote',
+              'assignedCoach',
+              'registeredByReception',
+              'receptionSourceId',
+              'linkedEmailKey',
+              'privacyConsents',
+              'updatedAt'
+            ]))
           ||
           // Tier 2A: Member registered by Reception via Gmail can update their photo & RGPD consents (Art. 7.3 RGPD)
+          // Validates modified fields directly so untouched legacy fields never block profile sync.
           (isOwner(memberId)
             && 'registeredByReception' in existing()
             && existing().registeredByReception == true
@@ -1373,9 +1383,12 @@ service cloud.firestore {
               'avatarUrl',
               'privacyConsents',
               'updatedAt'
-            ]))
+            ])
+            && (!('avatarUrl' in incoming().diff(existing()).affectedKeys()) || isSafeImageUrl(incoming().avatarUrl))
+            && (!('privacyConsents' in incoming().diff(existing()).affectedKeys()) || isValidPrivacyConsents(incoming().privacyConsents)))
           ||
           // Tier 2B: Self-registered member can edit their own personal identity data & RGPD consents
+          // Strictly blocks financial/privilege fields while validating modified identity fields directly.
           (isOwner(memberId)
             && (!('registeredByReception' in existing()) || existing().registeredByReception == false)
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1387,7 +1400,14 @@ service cloud.firestore {
               'memberNumber',
               'privacyConsents',
               'updatedAt'
-            ]))
+            ])
+            && (!('name' in incoming().diff(existing()).affectedKeys()) || (incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 100))
+            && (!('alias' in incoming().diff(existing()).affectedKeys()) || (incoming().alias is string && incoming().alias.size() <= 40))
+            && (!('goal' in incoming().diff(existing()).affectedKeys()) || (incoming().goal is string && incoming().goal.size() >= 1 && incoming().goal.size() <= 120))
+            && (!('avatarUrl' in incoming().diff(existing()).affectedKeys()) || isSafeImageUrl(incoming().avatarUrl))
+            && (!('memberCode' in incoming().diff(existing()).affectedKeys()) || (incoming().memberCode is string && incoming().memberCode.size() >= 3 && incoming().memberCode.size() <= 32 && incoming().memberCode.matches('^[A-Z0-9\\-]+$')))
+            && (!('memberNumber' in incoming().diff(existing()).affectedKeys()) || (incoming().memberNumber is number && incoming().memberNumber >= 1 && incoming().memberNumber <= 999999))
+            && (!('privacyConsents' in incoming().diff(existing()).affectedKeys()) || isValidPrivacyConsents(incoming().privacyConsents)))
         );
 
       allow delete: if isValidId(memberId) && isAdmin();
@@ -1426,7 +1446,7 @@ service cloud.firestore {
         allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
         allow create: if isValidId(memberId)
           && isValidId(subId)
-          && isVerified()
+          && isSignedIn()
           && isValidPushSubscription(incoming())
           && incoming().subId == subId
           && incoming().uid == memberId
@@ -1436,7 +1456,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/members/$(memberId));
         allow update: if isValidId(memberId)
           && isValidId(subId)
-          && isVerified()
+          && isSignedIn()
           && isValidPushSubscription(incoming())
           && incoming().subId == existing().subId
           && incoming().uid == existing().uid
@@ -1501,10 +1521,40 @@ service cloud.firestore {
     // ---------------------------------------------------------
     match /coachRoutines/{routineId} {
       allow get: if isValidId(routineId) && (
-        isAdmin() || (isSignedIn() && (existing().targetMemberId == 'all' || existing().targetMemberId == request.auth.uid))
+        isAdmin() || (
+          isSignedIn() && (
+            existing().targetMemberId == 'all'
+            || existing().targetMemberId == request.auth.uid
+            || (
+              hasCallerMemberDoc()
+              && 'receptionSourceId' in callerMemberDoc()
+              && existing().targetMemberId == callerMemberDoc().receptionSourceId
+            )
+            || (
+              hasCallerMemberDoc()
+              && 'memberCode' in callerMemberDoc()
+              && 'targetMemberCode' in existing()
+              && existing().targetMemberCode == callerMemberDoc().memberCode
+            )
+          )
+        )
       );
       allow list: if isAdmin() || (
-        isSignedIn() && (existing().targetMemberId == 'all' || existing().targetMemberId == request.auth.uid)
+        isSignedIn() && (
+          existing().targetMemberId == 'all'
+          || existing().targetMemberId == request.auth.uid
+          || (
+            hasCallerMemberDoc()
+            && 'receptionSourceId' in callerMemberDoc()
+            && existing().targetMemberId == callerMemberDoc().receptionSourceId
+          )
+          || (
+            hasCallerMemberDoc()
+            && 'memberCode' in callerMemberDoc()
+            && 'targetMemberCode' in existing()
+            && existing().targetMemberCode == callerMemberDoc().memberCode
+          )
+        )
       );
       allow create: if isValidId(routineId)
         && isVerified()
@@ -1518,6 +1568,8 @@ service cloud.firestore {
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly([
+          'targetMemberId',
+          'targetMemberCode',
           'title',
           'frequency',
           'dayLabel',
@@ -1535,10 +1587,30 @@ service cloud.firestore {
     // 5. Live Direct Messages (/directMessages/{messageId})
     // ---------------------------------------------------------
     match /directMessages/{messageId} {
-      allow get: if isValidId(messageId) && (isAdmin() || (isSignedIn() && existing().memberId == request.auth.uid));
-      allow list: if isAdmin() || (isSignedIn() && existing().memberId == request.auth.uid);
+      allow get: if isValidId(messageId) && (
+        isAdmin() || (
+          isSignedIn() && (
+            existing().memberId == request.auth.uid
+            || (
+              hasCallerMemberDoc()
+              && 'receptionSourceId' in callerMemberDoc()
+              && existing().memberId == callerMemberDoc().receptionSourceId
+            )
+          )
+        )
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          existing().memberId == request.auth.uid
+          || (
+            hasCallerMemberDoc()
+            && 'receptionSourceId' in callerMemberDoc()
+            && existing().memberId == callerMemberDoc().receptionSourceId
+          )
+        )
+      );
       allow create: if isValidId(messageId)
-        && isVerified()
+        && isSignedIn()
         && isValidLiveDirectMessage(incoming())
         && incoming().authorUid == request.auth.uid
         && incoming().createdAt == request.time
