@@ -4100,9 +4100,12 @@ function mapMemberInvoiceDoc(id: string, d: DocumentData): MemberInvoice {
     invoiceNumber: String(d.invoiceNumber ?? id),
     dateIso: String(d.dateIso ?? ''),
     timeLabel: String(d.timeLabel ?? '00:00'),
-    issuerName: String(d.issuerName ?? 'FitnessDreams Benidorm'),
+    issuerName: String(d.issuerName ?? 'Fitnessdreambenidorm S.L.'),
     issuerCif: typeof d.issuerCif === 'string' ? d.issuerCif : '',
-    issuerAddress: String(d.issuerAddress ?? 'Benidorm (Alicante)'),
+    issuerAddress: String(
+      d.issuerAddress ??
+        'Avinguda Alfonso Puchades, 25, Local Perez Pascual, 03502 Benidorm, Alicante'
+    ),
     issuerEmail: String(d.issuerEmail ?? 'fitnessdream472@gmail.com'),
     memberId: typeof d.memberId === 'string' && d.memberId ? d.memberId : undefined,
     memberCode: typeof d.memberCode === 'string' && d.memberCode ? d.memberCode : undefined,
@@ -4254,9 +4257,13 @@ export async function saveLiveMemberInvoice(params: {
     invoiceNumber: clampText(invoice.invoiceNumber, 40, 'FAC-0001'),
     dateIso: clampText(invoice.dateIso, 16, '2026-01-01'),
     timeLabel: clampText(invoice.timeLabel, 16, '09:00'),
-    issuerName: clampText(invoice.issuerName, 120, 'FitnessDreams Benidorm'),
+    issuerName: clampText(invoice.issuerName, 120, 'Fitnessdreambenidorm S.L.'),
     issuerCif: clampText(invoice.issuerCif ?? '', 32),
-    issuerAddress: clampText(invoice.issuerAddress, 200, 'Benidorm (Alicante)'),
+    issuerAddress: clampText(
+      invoice.issuerAddress,
+      200,
+      'Avinguda Alfonso Puchades, 25, Local Perez Pascual, 03502 Benidorm, Alicante'
+    ),
     issuerEmail: clampText(invoice.issuerEmail, 160, 'fitnessdream472@gmail.com'),
     memberName: clampText(invoice.memberName, 120, 'Socio'),
     concept: clampText(invoice.concept, 200, 'Cuota Gimnasio'),

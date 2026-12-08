@@ -26,6 +26,7 @@ import {
   Mail,
   PlayCircle,
   Plus,
+  Printer,
   QrCode,
   Receipt,
   RefreshCw,
@@ -138,6 +139,16 @@ import {
   hasCachedGmailSendToken,
   sendZClosureEmailWithExcel,
 } from '../services/gmailAccountingService';
+import {
+  connectDirectPosPrinter,
+  disconnectDirectPosPrinter,
+  getDirectPosPrinterLabel,
+  isDirectPosHardwareSupported,
+  isDirectPosPrinterConnected,
+  openCashDrawerNow,
+  printPosTicketAndOpenDrawer,
+  tryAutoReconnectDirectPosPrinter,
+} from '../utils/posPrinterDrawer';
 
 interface AccountingPosPanelProps {
   authUser: User | null;
@@ -349,6 +360,24 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   const [posNotice, setPosNotice] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(
     null
   );
+  const [openingDrawer, setOpeningDrawer] = useState(false);
+  const [connectingPrinter, setConnectingPrinter] = useState(false);
+  const [directPrinterLabel, setDirectPrinterLabel] = useState<string | null>(() =>
+    getDirectPosPrinterLabel()
+  );
+  const directPosHardwareAvailable = useMemo(() => isDirectPosHardwareSupported(), []);
+
+  useEffect(() => {
+    let active = true;
+    void tryAutoReconnectDirectPosPrinter().then((connected) => {
+      if (active && connected) {
+        setDirectPrinterLabel(getDirectPosPrinterLabel());
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Pre-select member handed off from "Recepción y Altas" or "Panel de Avisos (Impagos)"
   useEffect(() => {
@@ -1061,6 +1090,83 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     setPosNotice(null);
   };
 
+  const handleOpenCashDrawer = async () => {
+    if (openingDrawer) return;
+    setOpeningDrawer(true);
+    try {
+      const res = await openCashDrawerNow({
+        issuerCif: clubOperationsConfig?.issuerCif,
+      });
+      setDirectPrinterLabel(getDirectPosPrinterLabel());
+      setPosNotice({
+        tone: 'ok',
+        text: res.label,
+      });
+    } catch (err) {
+      setPosNotice({
+        tone: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo enviar la señal de apertura al cajón portamonedas.',
+      });
+    } finally {
+      setOpeningDrawer(false);
+    }
+  };
+
+  const handleReprintPosTicket = async (tx: AccountingTransaction) => {
+    try {
+      const res = await printPosTicketAndOpenDrawer(tx, {
+        issuerCif: clubOperationsConfig?.issuerCif,
+      });
+      setDirectPrinterLabel(getDirectPosPrinterLabel());
+      setPosNotice({
+        tone: 'ok',
+        text: res.label,
+      });
+    } catch (err) {
+      setPosNotice({
+        tone: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo enviar el ticket a la impresora térmica.',
+      });
+    }
+  };
+
+  const handleToggleDirectPosPrinter = async () => {
+    if (connectingPrinter) return;
+    setConnectingPrinter(true);
+    try {
+      if (isDirectPosPrinterConnected()) {
+        await disconnectDirectPosPrinter();
+        setDirectPrinterLabel(null);
+        setPosNotice({
+          tone: 'ok',
+          text: 'Impresora USB/Serie directa desconectada. El TPV volverá a usar la impresora predeterminada del sistema.',
+        });
+        return;
+      }
+      const res = await connectDirectPosPrinter();
+      if (res.ok) {
+        setDirectPrinterLabel(res.label || 'Impresora Térmica USB');
+        setPosNotice({
+          tone: 'ok',
+          text: `${res.label || 'Impresora TPV'} vinculada directamente por ESC/POS. Al cobrar o pulsar «Apertura Cajón» imprimirá y abrirá el cajón al instante sin cuadros de diálogo.`,
+        });
+      } else if (res.error) {
+        setPosNotice({
+          tone: 'warn',
+          text: res.error,
+        });
+      }
+    } finally {
+      setConnectingPrinter(false);
+    }
+  };
+
   const handleChargePos = async (method: PaymentMethod) => {
     // Hard double-charge guard: if already charged, alert and block duplicate payment
     if (lockedPaidTx) {
@@ -1226,6 +1332,11 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         }
       }
       setLastChargedTxId(tx.id);
+      const printOutcome = await printPosTicketAndOpenDrawer(tx, {
+        issuerCif: clubOperationsConfig?.issuerCif,
+      }).catch(() => null);
+      setDirectPrinterLabel(getDirectPosPrinterLabel());
+      const printNote = printOutcome ? ` · ${printOutcome.label}` : '';
       const untilPhrase = effectivePaidUntilIso
         ? ` · Próximo pago: ${formatDateEsFromIso(effectivePaidUntilIso)}`
         : '';
@@ -1248,7 +1359,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         tone: res.savedToCloud ? 'ok' : 'warn',
         text: `COBRADO (${tx.receiptNumber}) · ${formatEur(tx.finalAmountEur)} en ${
           method === 'efectivo' ? 'Metálico' : 'Tarjeta'
-        } para ${memberDisplayName}.${tokenNote}${cloudNote}`,
+        } para ${memberDisplayName}.${tokenNote}${printNote}${cloudNote}`,
       });
       setWalkInName('');
       setPosNotes('');
@@ -3402,6 +3513,42 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   Hacer Factura (Email + Perfil Socio)
                 </button>
 
+                <button
+                  type="button"
+                  disabled={openingDrawer}
+                  onClick={() => void handleOpenCashDrawer()}
+                  title="Abrir cajón portamonedas inmediatamente para dar cambio o revisar efectivo"
+                  className="min-h-[44px] px-4 rounded-xl bg-emerald-500/18 hover:bg-emerald-500/28 border-2 border-emerald-400/70 text-emerald-200 text-xs font-black inline-flex items-center gap-2 cursor-pointer transition-all active:scale-[0.98] disabled:opacity-60"
+                >
+                  <Unlock className="w-4 h-4 text-emerald-300" />
+                  {openingDrawer ? 'Abriendo cajón...' : 'Apertura Cajón'}
+                </button>
+
+                {directPosHardwareAvailable && (
+                  <button
+                    type="button"
+                    disabled={connectingPrinter}
+                    onClick={() => void handleToggleDirectPosPrinter()}
+                    title={
+                      directPrinterLabel
+                        ? `Conectada: ${directPrinterLabel}. Pulsa para desconectar.`
+                        : 'Vincular impresora térmica USB/Serie (ESC/POS) para impresión directa sin diálogo y apertura de cajón sin gastar papel'
+                    }
+                    className={`min-h-[44px] px-3.5 rounded-xl border-2 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98] disabled:opacity-60 ${
+                      directPrinterLabel
+                        ? 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/70 text-sky-100'
+                        : 'bg-[#131B28] hover:border-sky-400/60 border-white/20 text-slate-300'
+                    }`}
+                  >
+                    <Printer className="w-4 h-4 text-sky-300" />
+                    {connectingPrinter
+                      ? 'Conectando...'
+                      : directPrinterLabel
+                        ? 'Impresora USB Directa'
+                        : 'Vincular Impresora USB'}
+                  </button>
+                )}
+
                 {selectedMember && (
                   <button
                     type="button"
@@ -3428,6 +3575,15 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
               {lockedPaidTx && (
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleReprintPosTicket(lockedPaidTx)}
+                    className="min-h-[42px] px-3.5 rounded-xl bg-[#131B28] hover:bg-[#1B2638] border-2 border-sky-400/50 text-sky-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
+                  >
+                    <Printer className="w-4 h-4 text-sky-300" />
+                    Reimprimir Ticket
+                  </button>
+
                   {isMembershipCategory &&
                     billingPeriodOptions.find(
                       (o) => o.isAdvance && o.key !== activeBillingPeriod?.key
@@ -5349,6 +5505,16 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       <td className="py-2.5 pl-2 text-right whitespace-nowrap">
                         {!voided && (
                           <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleReprintPosTicket(tx)}
+                              title="Imprimir ticket térmico en la impresora del TPV"
+                              aria-label={`Imprimir ticket ${tx.receiptNumber}`}
+                              className="px-2 py-1 rounded-lg bg-sky-500/12 hover:bg-sky-500/25 border border-sky-400/40 text-[10px] font-bold text-sky-200 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Printer className="w-3 h-3" />
+                              Ticket
+                            </button>
                             <button
                               type="button"
                               onClick={() => {

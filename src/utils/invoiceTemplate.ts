@@ -1,9 +1,17 @@
 import type { AccountingTransaction, MemberInvoice } from '../types/gym';
 import { formatEur } from './accountingLogic';
 
-export const DEFAULT_ISSUER_NAME = 'FitnessDreams Benidorm';
-export const DEFAULT_ISSUER_ADDRESS = 'Av. de Beniardà, Benidorm (Alicante), España';
+export const DEFAULT_ISSUER_NAME = 'Fitnessdreambenidorm S.L.';
+export const DEFAULT_ISSUER_ADDRESS =
+  'Avinguda Alfonso Puchades, 25, Local Perez Pascual, 03502 Benidorm, Alicante';
 export const DEFAULT_ISSUER_EMAIL = 'fitnessdream472@gmail.com';
+export const PENDING_CIF_LABEL = 'Pendiente de asignación';
+
+export interface ReceiptFiscalOptions {
+  issuerName?: string;
+  issuerCif?: string;
+  issuerAddress?: string;
+}
 
 function escapeHtml(raw: string): string {
   return raw
@@ -27,7 +35,7 @@ function formatDateEs(dateIso: string): string {
 export function buildInvoiceHtmlDocument(invoice: MemberInvoice): string {
   const cifDisplay = invoice.issuerCif.trim()
     ? escapeHtml(invoice.issuerCif.trim())
-    : 'Pendiente de CIF (rellenar por Dirección)';
+    : PENDING_CIF_LABEL;
   const paymentLabel =
     invoice.paymentMethod === 'efectivo' ? 'Efectivo (Metálico)' : 'Tarjeta bancaria / TPV';
 
@@ -357,7 +365,13 @@ export function buildInvoiceHtmlDocument(invoice: MemberInvoice): string {
 /**
  * Generates a clean downloadable purchase receipt ticket for any member payment.
  */
-export function buildReceiptTicketHtmlDocument(tx: AccountingTransaction): string {
+export function buildReceiptTicketHtmlDocument(
+  tx: AccountingTransaction,
+  options?: ReceiptFiscalOptions
+): string {
+  const issuerName = options?.issuerName?.trim() || DEFAULT_ISSUER_NAME;
+  const issuerAddress = options?.issuerAddress?.trim() || DEFAULT_ISSUER_ADDRESS;
+  const cifDisplay = options?.issuerCif?.trim() || PENDING_CIF_LABEL;
   const paymentLabel =
     tx.paymentMethod === 'efectivo' ? 'Metálico (Efectivo)' : 'Tarjeta bancaria / TPV';
   return `<!DOCTYPE html>
@@ -365,8 +379,13 @@ export function buildReceiptTicketHtmlDocument(tx: AccountingTransaction): strin
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ticket ${escapeHtml(tx.receiptNumber)} · ${escapeHtml(DEFAULT_ISSUER_NAME)}</title>
+  <title>Ticket ${escapeHtml(tx.receiptNumber)} · ${escapeHtml(issuerName)}</title>
   <style>
+    @page {
+      size: 80mm auto;
+      margin: 0;
+    }
+    * { box-sizing: border-box; }
     body {
       margin: 0;
       padding: 28px 16px;
@@ -383,15 +402,16 @@ export function buildReceiptTicketHtmlDocument(tx: AccountingTransaction): strin
       box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
     }
     .center { text-align: center; }
-    h1 { margin: 0 0 4px; font-size: 18px; letter-spacing: 0.04em; }
-    .sub { font-size: 11px; color: #64748b; margin: 0 0 14px; }
-    .divider { border-top: 1px dashed #94a3b8; margin: 12px 0; }
-    .row { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; margin: 6px 0; }
+    h1 { margin: 0 0 2px; font-size: 17px; letter-spacing: 0.04em; }
+    .company { margin: 0 0 4px; font-size: 12.5px; font-weight: 700; color: #0f172a; }
+    .sub { font-size: 11px; color: #475569; margin: 0 0 10px; line-height: 1.4; }
+    .divider { border-top: 1px dashed #64748b; margin: 10px 0; }
+    .row { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; margin: 5px 0; }
     .row strong { text-align: right; }
-    .total { font-size: 18px; font-weight: 800; margin-top: 10px; }
+    .total { font-size: 17px; font-weight: 800; margin-top: 8px; }
     .badge {
       display: inline-block;
-      margin-top: 12px;
+      margin-top: 10px;
       padding: 4px 10px;
       border-radius: 999px;
       font-size: 11px;
@@ -402,7 +422,7 @@ export function buildReceiptTicketHtmlDocument(tx: AccountingTransaction): strin
     .print-btn {
       display: block;
       width: 100%;
-      margin-top: 18px;
+      margin-top: 16px;
       padding: 10px;
       border: none;
       border-radius: 10px;
@@ -412,8 +432,24 @@ export function buildReceiptTicketHtmlDocument(tx: AccountingTransaction): strin
       cursor: pointer;
     }
     @media print {
-      body { background: #fff; padding: 0; }
-      .ticket { box-shadow: none; }
+      body {
+        background: #ffffff;
+        padding: 0;
+        width: 76mm;
+      }
+      .ticket {
+        max-width: 76mm;
+        width: 76mm;
+        border-radius: 0;
+        padding: 3mm 2.5mm;
+        box-shadow: none;
+      }
+      h1 { font-size: 14px; }
+      .company { font-size: 11.5px; }
+      .sub { font-size: 10px; color: #000000; }
+      .row { font-size: 11px; }
+      .total { font-size: 14px; }
+      .badge { background: none; color: #000000; border: 1px solid #000000; }
       .print-btn { display: none; }
     }
   </style>
@@ -422,7 +458,12 @@ export function buildReceiptTicketHtmlDocument(tx: AccountingTransaction): strin
   <article class="ticket">
     <div class="center">
       <h1>FITNESSDREAMS BENIDORM</h1>
-      <p class="sub">TICKET DE COMPRA OFICIAL<br />${escapeHtml(DEFAULT_ISSUER_ADDRESS)}</p>
+      <p class="company">${escapeHtml(issuerName)}</p>
+      <p class="sub">
+        CIF: ${escapeHtml(cifDisplay)}<br />
+        ${escapeHtml(issuerAddress)}<br />
+        TICKET DE COMPRA OFICIAL
+      </p>
     </div>
     <div class="divider"></div>
     <div class="row"><span>Ticket Nº</span><strong>${escapeHtml(tx.receiptNumber)}</strong></div>
@@ -440,10 +481,10 @@ export function buildReceiptTicketHtmlDocument(tx: AccountingTransaction): strin
     <div class="row"><span>Pago</span><strong>${escapeHtml(paymentLabel)}</strong></div>
     <div class="divider"></div>
     <div class="row total"><span>TOTAL (IVA inc.)</span><strong>${escapeHtml(formatEur(tx.finalAmountEur))}</strong></div>
-    ${tx.notes?.trim() ? `<p class="sub" style="margin-top:10px;">Nota: ${escapeHtml(tx.notes.trim())}</p>` : ''}
+    ${tx.notes?.trim() ? `<p class="sub" style="margin-top:8px;">Nota: ${escapeHtml(tx.notes.trim())}</p>` : ''}
     <div class="center">
       <span class="badge">${tx.status === 'anulada' ? 'TICKET ANULADO' : 'PAGO CONFIRMADO'}</span>
-      <p class="sub" style="margin-top:10px;">Atendido por: ${escapeHtml(tx.recordedByName)}</p>
+      <p class="sub" style="margin-top:8px;">Atendido por: ${escapeHtml(tx.recordedByName)}</p>
     </div>
     <button class="print-btn" onclick="window.print()">Imprimir / Guardar PDF</button>
   </article>
@@ -468,9 +509,15 @@ export function downloadInvoiceDocument(invoice: MemberInvoice): void {
   downloadHtmlFile(`Factura-${safeNum}-FitnessDreams.html`, buildInvoiceHtmlDocument(invoice));
 }
 
-export function downloadReceiptTicketDocument(tx: AccountingTransaction): void {
+export function downloadReceiptTicketDocument(
+  tx: AccountingTransaction,
+  options?: ReceiptFiscalOptions
+): void {
   const safeNum = tx.receiptNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
-  downloadHtmlFile(`Ticket-${safeNum}-FitnessDreams.html`, buildReceiptTicketHtmlDocument(tx));
+  downloadHtmlFile(
+    `Ticket-${safeNum}-FitnessDreams.html`,
+    buildReceiptTicketHtmlDocument(tx, options)
+  );
 }
 
 export function printHtmlDocument(html: string): void {
@@ -482,22 +529,25 @@ export function printHtmlDocument(html: string): void {
   iframe.style.height = '0';
   iframe.style.border = '0';
   document.body.appendChild(iframe);
-  const doc = iframe.contentWindow?.document;
-  if (!doc || !iframe.contentWindow) {
+  const win = iframe.contentWindow;
+  const doc = win?.document;
+  if (!doc || !win) {
     document.body.removeChild(iframe);
     return;
   }
+  const cleanup = () => {
+    if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+  };
+  win.addEventListener('afterprint', cleanup, { once: true });
   doc.open();
   doc.write(html);
   doc.close();
   window.setTimeout(() => {
     try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
+      win.focus();
+      win.print();
     } finally {
-      window.setTimeout(() => {
-        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-      }, 1500);
+      window.setTimeout(cleanup, 15_000);
     }
-  }, 250);
+  }, 180);
 }

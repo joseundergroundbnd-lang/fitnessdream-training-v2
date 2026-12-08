@@ -10,9 +10,10 @@ import type {
 import { BULL_AVATAR_URL } from '../data/seedData';
 
 export const CURRENT_PRIVACY_POLICY_VERSION = '2026.1-RGPD-ES';
-export const PRIVACY_CONTROLLER_NAME = 'FitnessDreams Benidorm';
+export const PRIVACY_CONTROLLER_NAME = 'Fitnessdreambenidorm S.L.';
 export const PRIVACY_CONTROLLER_EMAIL = 'fitnessdreamsbenidorm@gmail.com';
-export const PRIVACY_CONTROLLER_ADDRESS = 'Av. de Beniardà, Benidorm (Alicante), España';
+export const PRIVACY_CONTROLLER_ADDRESS =
+  'Avinguda Alfonso Puchades, 25, Local Perez Pascual, 03502 Benidorm, Alicante';
 export const AEPD_WEBSITE_URL = 'https://www.aepd.es';
 
 const SAFE_DATA_IMAGE_REGEX = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
