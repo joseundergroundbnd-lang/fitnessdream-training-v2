@@ -78,6 +78,7 @@ import {
   migratePilotAccountingTransactionsToClaimedUid,
   publishClubAnnouncement,
   publishLiveRoutine,
+  reassignLiveAccountingTransactionToMember,
   reconcileClaimedReceptionMember,
   recordLiveAccountingTransaction,
   recordLiveStaffClockEvent,
@@ -312,9 +313,13 @@ import {
   getLocalDateIso,
   getTierBasePriceEur,
   isAccessGrantingTransaction,
+  isMultiWordFullName,
+  isTemporaryPilotMemberId,
   mapTierToSaleCategory,
   mergeOrAddGymAccessToroPack,
   mergeOrAddToroClassPacks,
+  normalizeComparableMemberCode,
+  normalizeIdentityText,
   reconcileMemberPaymentQrState,
   resolvePaidUntilDateForSale,
   type MemberSaleMembershipUpdate,
@@ -1920,8 +1925,11 @@ export default function App() {
       return;
     }
 
-    // 1. Migrate any orphaned pilot_* transactions to the member's real claimed Google UID
-    for (const member of liveMembers) {
+    // 1. Migrate any orphaned pilot_* or unlinked TPV transactions to the member's real claimed Google UID
+    const realUidMembers = liveMembers.filter(
+      (m) => !isTemporaryPilotMemberId(m.id) && m.id !== 'current-user'
+    );
+    for (const member of realUidMembers) {
       if (
         member.receptionSourceId &&
         member.receptionSourceId !== member.id &&
@@ -1932,8 +1940,45 @@ export default function App() {
           migratedPilotTxKeysRef.current.add(migKey);
           void migratePilotAccountingTransactionsToClaimedUid(
             member.receptionSourceId,
-            member.id
+            member.id,
+            { claimedMemberCode: member.memberCode }
           );
+        }
+      }
+    }
+
+    // 1b. Also heal orphaned active transactions recorded on a pilot_* ID or without memberId
+    // when they uniquely match a real Google UID member by memberCode or accent-insensitive full name
+    for (const tx of mergedAccountingTransactions) {
+      if (tx.status !== 'cobrada') continue;
+      const txMid = tx.memberId?.trim() || '';
+      if (txMid && !isTemporaryPilotMemberId(txMid)) continue;
+
+      let matchedReal: LiveGymMember | null = null;
+      const txCode = normalizeComparableMemberCode(tx.memberCode);
+      if (txCode && txCode.length >= 4) {
+        const byCode = realUidMembers.filter(
+          (m) => normalizeComparableMemberCode(m.memberCode) === txCode
+        );
+        if (byCode.length === 1) matchedReal = byCode[0];
+      }
+      if (!matchedReal) {
+        const txName = normalizeIdentityText(tx.memberName);
+        if (isMultiWordFullName(txName)) {
+          const byName = realUidMembers.filter((m) => normalizeIdentityText(m.name) === txName);
+          if (byName.length === 1) matchedReal = byName[0];
+        }
+      }
+      if (matchedReal) {
+        const txMigKey = `tx:${tx.id}->${matchedReal.id}`;
+        if (!migratedPilotTxKeysRef.current.has(txMigKey)) {
+          migratedPilotTxKeysRef.current.add(txMigKey);
+          void reassignLiveAccountingTransactionToMember({
+            txId: tx.id,
+            targetMemberId: matchedReal.id,
+            targetMemberCode: matchedReal.memberCode,
+            previousPilotMemberId: txMid.startsWith('pilot_') ? txMid : undefined,
+          }).catch(() => {});
         }
       }
     }
@@ -3502,6 +3547,114 @@ export default function App() {
     }
 
     return { savedToCloud, error: cloudError };
+  };
+
+  const handleLinkTransactionToMember = async (
+    tx: AccountingTransaction,
+    member: LiveGymMember
+  ): Promise<{ ok: boolean; message: string }> => {
+    const effectiveAdmin = Boolean(
+      authUser && (isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email)))
+    );
+    if (!effectiveAdmin || !authUser) {
+      return {
+        ok: false,
+        message: 'Conecta una cuenta de Dirección autorizada para vincular cobros en la nube.',
+      };
+    }
+    const previousPilotId =
+      tx.memberId && tx.memberId.startsWith('pilot_') && tx.memberId !== member.id
+        ? tx.memberId
+        : undefined;
+    const reassignedTx: AccountingTransaction = {
+      ...tx,
+      memberId: member.id,
+      memberCode: member.memberCode || tx.memberCode,
+      memberName: member.name || tx.memberName,
+    };
+
+    try {
+      // 1. Reassign the receipt directly to the member's real UID & memberCode in Firestore
+      await reassignLiveAccountingTransactionToMember({
+        txId: tx.id,
+        targetMemberId: member.id,
+        targetMemberCode: member.memberCode,
+        previousPilotMemberId: previousPilotId,
+      });
+
+      setLiveAccountingTransactions((prev) =>
+        prev.map((item) => (item.id === tx.id ? reassignedTx : item))
+      );
+      setState((prev) => ({
+        ...prev,
+        accountingTransactions: prev.accountingTransactions.map((item) =>
+          item.id === tx.id ? reassignedTx : item
+        ),
+      }));
+
+      // 2. Activate green QR + paidUntilDateIso immediately on their real UID doc
+      const shouldActivateQr = isAccessGrantingTransaction(reassignedTx);
+      const effectiveBillingDay = member.billingDay ?? 5;
+      const derivedFromTxIso = extractPaidUntilDateIsoFromTransaction(
+        reassignedTx,
+        effectiveBillingDay
+      );
+      const resolvedPaidUntilIso = resolvePaidUntilDateForSale({
+        derivedFromTxIso,
+        existingPaidUntilIso: member.paidUntilDateIso,
+        categoryOrTier:
+          reassignedTx.category !== 'otro' &&
+          reassignedTx.category !== 'taquilla' &&
+          reassignedTx.category !== 'fit-cafe-tienda'
+            ? reassignedTx.category
+            : member.tier || 'Normal',
+        shouldActivateQr,
+      });
+      if (shouldActivateQr) {
+        await handleUpdateMemberReceptionSettings(
+          member.id,
+          {
+            feeStatus: 'al-dia',
+            ...(resolvedPaidUntilIso ? { paidUntilDateIso: resolvedPaidUntilIso } : {}),
+            ...(reassignedTx.finalAmountEur > 0 && member.monthlyFee === 0
+              ? { monthlyFee: reassignedTx.finalAmountEur }
+              : {}),
+          },
+          {
+            memberCode: member.memberCode,
+            memberName: member.name,
+            linkedEmailKey: member.linkedEmailKey,
+          }
+        );
+      }
+
+      // 3. Deliver the receipt ticket to the member's App Socio chat (+ push notification)
+      await handleSendDirectMessage({
+        coachId: 'recepcion',
+        memberId: member.id,
+        memberCode: member.memberCode,
+        memberName: member.name,
+        senderRole: 'coach',
+        senderName: 'Recepción FitnessDreams',
+        kind: 'text',
+        text: buildPurchaseTicketMessageText(reassignedTx),
+      }).catch(() => {});
+
+      return {
+        ok: true,
+        message: shouldActivateQr
+          ? `¡Listo! Ticket ${tx.receiptNumber} vinculado a ${member.name} (${member.memberCode}). Su QR ya está EN VERDE y el ticket aparece en su móvil.`
+          : `¡Listo! Ticket ${tx.receiptNumber} vinculado y enviado al móvil de ${member.name} (${member.memberCode}).`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo vincular el cobro con la cuenta del socio.',
+      };
+    }
   };
 
   const handleRecordGroupAccountingSales = async (
@@ -6973,6 +7126,7 @@ export default function App() {
             onUpdateAccountingEmailRecipients={handleUpdateAccountingEmailRecipients}
             onRecordAccountingSale={handleRecordAccountingSale}
             onRecordGroupAccountingSales={handleRecordGroupAccountingSales}
+            onLinkTransactionToMember={handleLinkTransactionToMember}
             onVoidAccountingSale={handleVoidAccountingSale}
             onSaveDailyCashClosure={handleSaveDailyCashClosure}
             onMarkClosureEmailSent={handleMarkClosureEmailSent}

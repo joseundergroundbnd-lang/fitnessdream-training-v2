@@ -3907,6 +3907,59 @@ export async function voidLiveAccountingTransaction(
   }
 }
 
+/**
+ * Links an existing TPV accounting transaction directly onto a member's real Google UID (and memberCode)
+ * so it appears immediately in their Profile & Payment History. If the receipt previously belonged
+ * to a temporary `pilot_*` reception placeholder, reconciles & merges that placeholder as well.
+ */
+export async function reassignLiveAccountingTransactionToMember(params: {
+  txId: string;
+  targetMemberId: string;
+  targetMemberCode?: string;
+  previousPilotMemberId?: string;
+}): Promise<void> {
+  const cleanTxId = sanitizeId(params.txId);
+  const cleanTargetId = sanitizeId(params.targetMemberId);
+  const cleanTargetCode = params.targetMemberCode?.trim()
+    ? sanitizeMemberCode(params.targetMemberCode.trim())
+    : '';
+  if (!cleanTxId || !cleanTargetId) return;
+
+  const patch: Record<string, unknown> = {
+    memberId: cleanTargetId,
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanTargetCode && cleanTargetCode.length >= 3) {
+    patch.memberCode = cleanTargetCode;
+  }
+
+  try {
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'accountingTransactions', cleanTxId), patch),
+      'vincular el ticket de cobro al socio'
+    );
+  } catch {
+    // Graceful fallback if older rules only allow updating memberId
+    await withCloudWriteTimeout(
+      updateDoc(doc(db, 'accountingTransactions', cleanTxId), {
+        memberId: cleanTargetId,
+        updatedAt: serverTimestamp(),
+      }),
+      'vincular el ticket de cobro al socio'
+    );
+  }
+
+  if (
+    params.previousPilotMemberId &&
+    params.previousPilotMemberId.startsWith('pilot_') &&
+    params.previousPilotMemberId !== cleanTargetId
+  ) {
+    void reconcileClaimedReceptionMember(params.previousPilotMemberId, cleanTargetId).catch(
+      () => {}
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 13. Daily Z Cash Register Closures (/dailyCashClosures/{closureId})
 // ---------------------------------------------------------------------------

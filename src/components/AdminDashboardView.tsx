@@ -85,7 +85,9 @@ import {
   filterInvoicesForMember,
   filterTransactionsForMember,
   formatEur,
+  isTemporaryPilotMemberId,
   matchesMemberSearchQuery,
+  normalizeIdentityText,
   type MemberSaleMembershipUpdate,
 } from '../utils/accountingLogic';
 import {
@@ -271,6 +273,10 @@ interface AdminDashboardViewProps {
       memberUpdate?: MemberSaleMembershipUpdate;
     }>
   ) => Promise<{ savedCount: number; cloudSyncedCount: number; error?: string }>;
+  onLinkTransactionToMember?: (
+    tx: AccountingTransaction,
+    member: DirectoryMemberWithSource
+  ) => Promise<{ ok: boolean; message: string }>;
   onVoidAccountingSale: (txId: string, reason: string) => Promise<void>;
   onSaveDailyCashClosure: (
     closure: DailyCashClosure
@@ -400,6 +406,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onUpdateAccountingEmailRecipients,
   onRecordAccountingSale,
   onRecordGroupAccountingSales,
+  onLinkTransactionToMember,
   onVoidAccountingSale,
   onSaveDailyCashClosure,
   onMarkClosureEmailSent,
@@ -495,6 +502,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     feeStatus: 'pendiente',
   });
   const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState<string | null>(null);
+  const [receiptLinkerMemberId, setReceiptLinkerMemberId] = useState<string | null>(null);
+  const [linkingTxId, setLinkingTxId] = useState<string | null>(null);
   const [renumberingMembers, setRenumberingMembers] = useState(false);
   const [justDeletedNotice, setJustDeletedNotice] = useState<string | null>(null);
 
@@ -1336,6 +1345,43 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           Ver QR Socio
                         </button>
 
+                        {onLinkTransactionToMember && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReceiptLinkerMemberId((prev) =>
+                                prev === activeDirectoryMember.id ? null : activeDirectoryMember.id
+                              )
+                            }
+                            className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                              receiptLinkerMemberId === activeDirectoryMember.id
+                                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                : 'bg-[#131B28] hover:border-emerald-400 border-white/15 text-emerald-200'
+                            }`}
+                          >
+                            <Receipt className="w-3.5 h-3.5 text-emerald-300" />
+                            <span>
+                              {receiptLinkerMemberId === activeDirectoryMember.id
+                                ? 'Cerrar cobros'
+                                : 'Vincular cobro / Ticket'}
+                            </span>
+                          </button>
+                        )}
+
+                        <span
+                          className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 ${
+                            !isTemporaryPilotMemberId(activeDirectoryMember.id) &&
+                            activeDirectoryMember.id !== 'current-user'
+                              ? 'bg-emerald-500/10 border-emerald-400/35 text-emerald-200'
+                              : 'bg-amber-500/10 border-amber-400/35 text-amber-200'
+                          }`}
+                        >
+                          {!isTemporaryPilotMemberId(activeDirectoryMember.id) &&
+                          activeDirectoryMember.id !== 'current-user'
+                            ? 'App móvil vinculada'
+                            : 'Ficha recepción (aún sin entrar en App)'}
+                        </span>
+
                         {onSetMemberQrBlock && (
                           activeDirectoryMember.qrBlocked ? (
                             <button
@@ -1529,6 +1575,109 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             </div>
                           </form>
                         )}
+
+                      {/* 1-Click Receipt Linker & QR Green Re-sync Panel (Dirección -> Usuarios) */}
+                      {onLinkTransactionToMember &&
+                        receiptLinkerMemberId === activeDirectoryMember.id && (() => {
+                          const memberTokens = normalizeIdentityText(activeDirectoryMember.name)
+                            .split(' ')
+                            .filter((w) => w.length >= 3);
+                          const activeTxs = accountingTransactions
+                            .filter((tx) => tx.status === 'cobrada')
+                            .map((tx) => {
+                              const txNorm = normalizeIdentityText(tx.memberName);
+                              const alreadyLinkedToThis =
+                                tx.memberId === activeDirectoryMember.id;
+                              const overlapScore = memberTokens.reduce(
+                                (acc, token) => (txNorm.includes(token) ? acc + 1 : acc),
+                                0
+                              );
+                              return { tx, alreadyLinkedToThis, overlapScore };
+                            })
+                            .sort((a, b) => {
+                              if (a.overlapScore !== b.overlapScore) {
+                                return b.overlapScore - a.overlapScore;
+                              }
+                              return b.tx.createdAtMs - a.tx.createdAtMs;
+                            })
+                            .slice(0, 12);
+
+                          return (
+                            <div className="rounded-xl bg-[#090F19] border border-emerald-400/40 p-3.5 space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <p className="text-xs font-bold text-emerald-200 flex items-center gap-1.5">
+                                    <Receipt className="w-4 h-4 text-emerald-400" />
+                                    Vincular cobro TPV y activar QR Verde a {activeDirectoryMember.name}
+                                  </p>
+                                  <p className="text-[11px] text-slate-300 mt-0.5">
+                                    Si el socio pagó en caja pero entró con otro correo o nombre en la App, elige su ticket abajo para pasárselo a su móvil y poner su QR en verde al instante.
+                                  </p>
+                                </div>
+                              </div>
+
+                              {activeTxs.length === 0 ? (
+                                <p className="text-xs text-slate-400">
+                                  No hay cobros recientes registrados en caja.
+                                </p>
+                              ) : (
+                                <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                                  {activeTxs.map(({ tx, alreadyLinkedToThis, overlapScore }) => (
+                                    <div
+                                      key={tx.id}
+                                      className={`rounded-lg border px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                                        overlapScore > 0
+                                          ? 'bg-emerald-950/35 border-emerald-400/45'
+                                          : 'bg-[#0D131F] border-white/10'
+                                      }`}
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="text-xs font-bold text-white truncate">
+                                          {tx.receiptNumber} · {tx.memberName} ·{' '}
+                                          <span className="text-emerald-300">
+                                            {formatEur(tx.finalAmountEur)}
+                                          </span>
+                                        </p>
+                                        <p className="text-[11px] text-slate-300 truncate">
+                                          {tx.dateIso} {tx.timeLabel} · {tx.concept}
+                                          {alreadyLinkedToThis ? ' · (Ya en esta ficha)' : ''}
+                                        </p>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={linkingTxId !== null}
+                                        onClick={async () => {
+                                          setLinkingTxId(tx.id);
+                                          try {
+                                            const res = await onLinkTransactionToMember(
+                                              tx,
+                                              activeDirectoryMember
+                                            );
+                                            setUserActionTone(res.ok ? 'ok' : 'warn');
+                                            setUserActionNotice(res.message);
+                                            if (res.ok) {
+                                              setReceiptLinkerMemberId(null);
+                                            }
+                                          } finally {
+                                            setLinkingTxId(null);
+                                          }
+                                        }}
+                                        className="min-h-[34px] px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-[#04070D] text-[11px] font-black inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                                      >
+                                        <Send className="w-3.5 h-3.5" />
+                                        {linkingTxId === tx.id
+                                          ? 'Enviando...'
+                                          : alreadyLinkedToThis
+                                            ? 'Refrescar QR + Reenviar ticket'
+                                            : 'Vincular y poner QR Verde'}
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                       <p className="text-[11px] text-slate-400">
                         Ficha informativa del socio. Todas las contrataciones de membresías, actividades (Jiu-Jitsu / Boxeo), taquillas, cobros y pagos adelantados se realizan exclusivamente desde <strong className="text-amber-300">MEMBRESIAS y TPV</strong>.
