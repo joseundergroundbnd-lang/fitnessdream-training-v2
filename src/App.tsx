@@ -111,8 +111,10 @@ import {
   subscribeLiveWorkoutLogs,
   subscribeMemberOwnPayments,
   subscribeMemberSuggestions,
+  subscribeOwnMemberEmailLink,
   subscribePrivacyArcoRequests,
   subscribeStaffTimeLogs,
+  syncExistingMemberDocFromReceptionLink,
   syncLiveClassBooking,
   syncRealRosterMembersToCloud,
   updateLiveClubAnnouncement,
@@ -891,32 +893,140 @@ export default function App() {
     };
 
     let emailLinkEffectActive = true;
-    const staleProfileAtConnect = isStaleForeignLocalProfile(
-      profileRef.current,
-      authUser,
-      isLiveAdmin
-    );
-    if (authUser.email && (!profileRef.current.isRegistered || staleProfileAtConnect)) {
-      setCheckingReceptionLink(true);
-      void lookupReceptionMemberByGoogleEmail(authUser.email)
-        .then((foundLink) => {
-          if (!emailLinkEffectActive) return;
-          setReceptionEmailLink(foundLink);
-        })
-        .catch(() => {
-          // Optional lookup
-        })
-        .finally(() => {
-          if (emailLinkEffectActive) setCheckingReceptionLink(false);
-        });
-    }
+    let latestSelfDoc: LiveGymMember | null = null;
+    let hadLiveSelfDoc = false;
+    let lastSyncedLinkSignature = '';
+
+    const applySyncedMemberToProfile = (synced: LiveGymMember) => {
+      setLiveMemberSelfReadyId(synced.id);
+      setReceptionEmailLink(null);
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          isRegistered: true,
+          memberId: synced.id,
+          name: synced.name || prev.profile.name,
+          alias: synced.alias || prev.profile.alias,
+          email: authUser.email || synced.email || prev.profile.email,
+          phone: synced.phone || prev.profile.phone,
+          avatarUrl: synced.avatarUrl || prev.profile.avatarUrl,
+          founderNumber: synced.memberCode,
+          memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
+          feeStatus: synced.feeStatus,
+          tier: synced.tier,
+          goal: synced.goal || prev.profile.goal,
+          monthlyFee: synced.monthlyFee,
+          billingDay: synced.billingDay ?? prev.profile.billingDay,
+          paidUntilDateIso: synced.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
+          lockerNumber: synced.lockerNumber ?? prev.profile.lockerNumber,
+          qrBlocked: Boolean(synced.qrBlocked),
+          qrBlockedReason: synced.qrBlockedReason,
+          qrBlockedAtIso: synced.qrBlockedAtIso,
+          qrBlockedBy: synced.qrBlockedBy,
+          loyaltyPoints:
+            typeof synced.loyaltyPoints === 'number'
+              ? synced.loyaltyPoints
+              : prev.profile.loyaltyPoints,
+          activityPacks:
+            Array.isArray(synced.activityPacks) && synced.activityPacks.length > 0
+              ? synced.activityPacks
+              : prev.profile.activityPacks,
+          registeredByReception:
+            synced.registeredByReception ?? prev.profile.registeredByReception,
+          receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
+          linkedEmailKey: synced.linkedEmailKey ?? prev.profile.linkedEmailKey,
+          privacyConsents: synced.privacyConsents ?? prev.profile.privacyConsents,
+        },
+      }));
+    };
+
     unsubs.push(() => {
       emailLinkEffectActive = false;
     });
 
+    // Real-time Reception Gmail link listener for non-admin members:
+    // Whenever Dirección creates, re-creates, charges, or blocks this member's Gmail in Reception/TPV,
+    // their phone immediately syncs /members/{uid}, turns QR green, and fetches all tickets!
+    if (!isLiveAdmin && authUser.email) {
+      unsubs.push(
+        subscribeOwnMemberEmailLink(authUser.email, (link) => {
+          if (!emailLinkEffectActive || !link) return;
+          const sig = `${link.memberId}|${link.claimedByUid ?? ''}|${link.memberCode}|${link.feeStatus}|${link.paidUntilDateIso ?? ''}|${link.tier}|${link.monthlyFee}|${link.qrBlocked ? '1' : '0'}|${link.lockerNumber ?? ''}`;
+          if (sig === lastSyncedLinkSignature) return;
+
+          const currentDoc = latestSelfDoc;
+          const needsSync =
+            !currentDoc ||
+            currentDoc.registeredByReception !== true ||
+            currentDoc.linkedEmailKey !== link.emailKey ||
+            currentDoc.memberCode !== link.memberCode ||
+            currentDoc.feeStatus !== link.feeStatus ||
+            (Boolean(link.paidUntilDateIso) &&
+              currentDoc.paidUntilDateIso !== link.paidUntilDateIso) ||
+            Boolean(link.qrBlocked) !== Boolean(currentDoc.qrBlocked) ||
+            link.claimedByUid !== authUser.uid ||
+            (link.memberId.startsWith('pilot_') &&
+              currentDoc.receptionSourceId !== link.memberId);
+
+          if (!needsSync) {
+            lastSyncedLinkSignature = sig;
+            return;
+          }
+
+          lastSyncedLinkSignature = sig;
+          const syncPromise = currentDoc
+            ? syncExistingMemberDocFromReceptionLink(authUser, link)
+            : claimReceptionMemberWithGoogle(authUser, link);
+
+          void syncPromise
+            .then((synced) => {
+              if (!emailLinkEffectActive) return;
+              latestSelfDoc = synced;
+              hadLiveSelfDoc = true;
+              applySyncedMemberToProfile(synced);
+              void fetchMemberOwnPaymentsFromServer(authUser.uid, {
+                receptionSourceId: synced.receptionSourceId,
+                memberCode: synced.memberCode,
+              })
+                .then((txs) => {
+                  if (emailLinkEffectActive && txs.length > 0) {
+                    setLiveMemberOwnPayments(txs);
+                  }
+                })
+                .catch(() => {});
+            })
+            .catch(() => {
+              lastSyncedLinkSignature = '';
+            });
+        })
+      );
+    }
+
     unsubs.push(
       subscribeLiveMemberSelf(authUser.uid, (selfDoc) => {
         if (!selfDoc) {
+          latestSelfDoc = null;
+          // If the member previously had a live doc during this session (e.g. Dirección just deleted
+          // and is re-creating them with the same Gmail), do NOT auto-recreate a blank self-doc —
+          // let subscribeOwnMemberEmailLink claim the new Reception profile cleanly!
+          if (hadLiveSelfDoc) {
+            if (authUser.email) {
+              void lookupReceptionMemberByGoogleEmail(authUser.email)
+                .then((foundLink) => {
+                  if (!emailLinkEffectActive || !foundLink) return;
+                  return claimReceptionMemberWithGoogle(authUser, foundLink).then((claimed) => {
+                    if (!emailLinkEffectActive) return;
+                    latestSelfDoc = claimed;
+                    hadLiveSelfDoc = true;
+                    applySyncedMemberToProfile(claimed);
+                  });
+                })
+                .catch(() => {});
+            }
+            return;
+          }
+
           if (autoCreatedSelfUidRef.current === authUser.uid) return;
           const currentProfile = profileRef.current;
           const staleForeignProfile = isStaleForeignLocalProfile(
@@ -924,102 +1034,42 @@ export default function App() {
             authUser,
             isLiveAdmin
           );
-          if (staleForeignProfile && workspaceModeRef.current === 'socio') {
-            setState((prev) => ({
-              ...prev,
-              profile: {
-                ...prev.profile,
-                isRegistered: false,
-                memberId: 'current-user',
-                name: '',
-                alias: '',
-                email: authUser.email || '',
-                phone: '',
-                avatarUrl: BULL_AVATAR_URL,
-                registeredByReception: undefined,
-                receptionSourceId: undefined,
-                linkedEmailKey: undefined,
-                feeStatus: 'pendiente',
-                monthlyFee: 0,
-                paidUntilDateIso: undefined,
-                qrBlocked: undefined,
-                qrBlockedReason: undefined,
-                qrBlockedAtIso: undefined,
-                qrBlockedBy: undefined,
-              },
-            }));
-          }
-          // If the member is still on the registration screen (or switched Google accounts on this device),
-          // check for a Reception Gmail link first so they see all Reception fields locked and can add their photo cleanly!
-          if (
-            (!currentProfile.isRegistered || staleForeignProfile) &&
-            workspaceModeRef.current === 'socio'
-          ) {
-            if (authUser.email) {
-              setCheckingReceptionLink(true);
-              void lookupReceptionMemberByGoogleEmail(authUser.email)
-                .then((foundLink) => {
-                  if (!emailLinkEffectActive) return;
-                  if (foundLink) {
-                    setReceptionEmailLink(foundLink);
-                  }
-                })
-                .catch(() => {
-                  // ignore
-                })
-                .finally(() => {
-                  if (emailLinkEffectActive) setCheckingReceptionLink(false);
-                });
-            }
-            return;
-          }
           autoCreatedSelfUidRef.current = authUser.uid;
           const resolvedName = resolveGoogleSyncMemberName({
-            profileName: currentProfile.name,
-            isRegistered: currentProfile.isRegistered,
+            profileName: staleForeignProfile ? '' : currentProfile.name,
+            isRegistered: staleForeignProfile ? false : currentProfile.isRegistered,
             googleDisplayName: authUser.displayName,
             googleEmail: authUser.email,
           });
           void upsertSignedInMemberProfile(authUser, {
             name: resolvedName,
-            email: authUser.email || currentProfile.email || '',
-            phone: currentProfile.phone || '',
-            goal: currentProfile.goal || 'Hipertrofia y Fuerza',
-            tier: currentProfile.tier || 'Socio Fundador',
-            avatarUrl: currentProfile.avatarUrl || authUser.photoURL || undefined,
+            email: authUser.email || (staleForeignProfile ? '' : currentProfile.email) || '',
+            phone: staleForeignProfile ? '' : currentProfile.phone || '',
+            goal: staleForeignProfile
+              ? 'Hipertrofia y Fuerza'
+              : currentProfile.goal || 'Hipertrofia y Fuerza',
+            tier: staleForeignProfile ? 'Normal' : currentProfile.tier || 'Normal',
+            avatarUrl:
+              (staleForeignProfile ? undefined : currentProfile.avatarUrl) ||
+              authUser.photoURL ||
+              undefined,
             passiveSync: true,
           })
             .then((created) => {
-              setLiveMemberSelfReadyId(created.id);
-              setState((prev) => ({
-                ...prev,
-                profile: {
-                  ...prev.profile,
-                  memberId: created.id,
-                  name: created.name,
-                  alias: created.alias || prev.profile.alias,
-                  email: authUser.email || prev.profile.email,
-                  phone: created.phone || prev.profile.phone,
-                  avatarUrl: created.avatarUrl || prev.profile.avatarUrl,
-                  founderNumber: created.memberCode,
-                  memberNumber: created.memberNumber ?? prev.profile.memberNumber,
-                  feeStatus: created.feeStatus,
-                  tier: created.tier,
-                  monthlyFee: created.monthlyFee,
-                  billingDay: created.billingDay ?? prev.profile.billingDay,
-                  paidUntilDateIso: created.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
-                  lockerNumber: created.lockerNumber ?? prev.profile.lockerNumber,
-                  qrBlocked: Boolean(created.qrBlocked),
-                  qrBlockedReason: created.qrBlockedReason,
-                  qrBlockedAtIso: created.qrBlockedAtIso,
-                  qrBlockedBy: created.qrBlockedBy,
-                  registeredByReception:
-                    created.registeredByReception ?? prev.profile.registeredByReception,
-                  receptionSourceId:
-                    created.receptionSourceId ?? prev.profile.receptionSourceId,
-                  linkedEmailKey: created.linkedEmailKey ?? prev.profile.linkedEmailKey,
-                },
-              }));
+              if (!emailLinkEffectActive) return;
+              latestSelfDoc = created;
+              hadLiveSelfDoc = true;
+              applySyncedMemberToProfile(created);
+              void fetchMemberOwnPaymentsFromServer(authUser.uid, {
+                receptionSourceId: created.receptionSourceId,
+                memberCode: created.memberCode,
+              })
+                .then((txs) => {
+                  if (emailLinkEffectActive && txs.length > 0) {
+                    setLiveMemberOwnPayments(txs);
+                  }
+                })
+                .catch(() => {});
             })
             .catch((err) => {
               autoCreatedSelfUidRef.current = null;
@@ -1031,17 +1081,19 @@ export default function App() {
             });
           return;
         }
+        latestSelfDoc = selfDoc;
+        hadLiveSelfDoc = true;
         setLiveMemberSelfReadyId(selfDoc.id);
         setReceptionEmailLink(null);
         setState((prev) => ({
           ...prev,
           profile: {
             ...prev.profile,
-            isRegistered:
-              prev.profile.isRegistered || Boolean(selfDoc.registeredByReception),
+            isRegistered: true,
             memberId: selfDoc.id,
             name: selfDoc.name || prev.profile.name,
             alias: selfDoc.alias || prev.profile.alias,
+            email: authUser.email || prev.profile.email,
             avatarUrl: selfDoc.avatarUrl || prev.profile.avatarUrl,
             tier: selfDoc.tier,
             goal: selfDoc.goal || prev.profile.goal,
@@ -2285,106 +2337,97 @@ export default function App() {
           Boolean(user.email?.trim()) &&
           currentProfile.email.trim().toLowerCase() !== user.email!.trim().toLowerCase()));
 
-    if (staleForeignProfile && workspaceModeRef.current === 'socio') {
-      setState((prev) => ({
-        ...prev,
-        profile: {
-          ...prev.profile,
-          isRegistered: false,
-          memberId: 'current-user',
-          name: '',
-          alias: '',
-          email: user.email || '',
-          phone: '',
-          avatarUrl: BULL_AVATAR_URL,
-          registeredByReception: undefined,
-          receptionSourceId: undefined,
-          linkedEmailKey: undefined,
-          feeStatus: 'pendiente',
-          monthlyFee: 0,
-          paidUntilDateIso: undefined,
-          qrBlocked: undefined,
-          qrBlockedReason: undefined,
-          qrBlockedAtIso: undefined,
-          qrBlockedBy: undefined,
-        },
-      }));
-    }
-
     const effectiveIsRegistered = staleForeignProfile ? false : currentProfile.isRegistered;
+    autoCreatedSelfUidRef.current = user.uid;
 
-    // Check Gmail pre-registration from Reception BEFORE creating a generic self-profile
-    if (!adminFlag && !effectiveIsRegistered && user.email) {
+    let synced: LiveGymMember | null = null;
+
+    // 1. Always check Gmail pre-registration from Reception first and claim/sync straight into the app!
+    if (!adminFlag && user.email) {
       setCheckingReceptionLink(true);
-      const foundLink = await lookupReceptionMemberByGoogleEmail(user.email).catch(
-        () => null
-      );
+      const foundLink = await lookupReceptionMemberByGoogleEmail(user.email).catch(() => null);
       setCheckingReceptionLink(false);
       if (foundLink) {
-        setReceptionEmailLink(foundLink);
-        setAuthNotice({
-          tone: 'success',
-          message: `¡Ficha de recepción encontrada para ${foundLink.name} (${foundLink.memberCode})! Todos tus datos se han rellenado solos: solo añade tu foto y pulsa entrar.`,
-        });
-        return;
+        synced = await claimReceptionMemberWithGoogle(
+          user,
+          foundLink,
+          user.photoURL || undefined
+        );
       }
     }
 
-    if (adminFlag || effectiveIsRegistered) {
-      autoCreatedSelfUidRef.current = user.uid;
+    // 2. Otherwise create/hydrate the member's real Google UID doc directly and pass straight into the app!
+    if (!synced) {
       const resolvedName = resolveGoogleSyncMemberName({
-        profileName: currentProfile.name,
+        profileName: staleForeignProfile ? '' : currentProfile.name,
         isRegistered: effectiveIsRegistered,
         googleDisplayName: user.displayName,
         googleEmail: user.email,
       });
-      const synced = await upsertSignedInMemberProfile(user, {
+      synced = await upsertSignedInMemberProfile(user, {
         name: resolvedName,
-        email: user.email || currentProfile.email,
-        phone: currentProfile.phone,
-        goal: currentProfile.goal,
-        tier: currentProfile.tier,
-        avatarUrl: currentProfile.avatarUrl || user.photoURL || undefined,
+        email: user.email || (staleForeignProfile ? '' : currentProfile.email),
+        phone: staleForeignProfile ? '' : currentProfile.phone,
+        goal: staleForeignProfile
+          ? 'Hipertrofia y Fuerza'
+          : currentProfile.goal || 'Hipertrofia y Fuerza',
+        tier: staleForeignProfile ? 'Normal' : currentProfile.tier || 'Normal',
+        avatarUrl:
+          (staleForeignProfile ? undefined : currentProfile.avatarUrl) ||
+          user.photoURL ||
+          undefined,
         passiveSync: true,
       });
-      setLiveMemberSelfReadyId(synced.id);
-      setState((prev) => ({
-        ...prev,
-        profile: {
-          ...prev.profile,
-          memberId: synced.id,
-          name: synced.name,
-          alias: synced.alias || prev.profile.alias,
-          email: user.email || prev.profile.email,
-          phone: synced.phone || prev.profile.phone,
-          founderNumber: synced.memberCode,
-          memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
-          feeStatus: synced.feeStatus,
-          paidUntilDateIso: synced.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
-          lockerNumber: synced.lockerNumber ?? prev.profile.lockerNumber,
-          qrBlocked: Boolean(synced.qrBlocked),
-          qrBlockedReason: synced.qrBlockedReason,
-          qrBlockedAtIso: synced.qrBlockedAtIso,
-          qrBlockedBy: synced.qrBlockedBy,
-          tier: synced.tier,
-          monthlyFee: synced.monthlyFee,
-          billingDay: synced.billingDay ?? prev.profile.billingDay,
-          registeredByReception:
-            synced.registeredByReception ?? prev.profile.registeredByReception,
-          receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
-          linkedEmailKey: synced.linkedEmailKey ?? prev.profile.linkedEmailKey,
-        },
-      }));
     }
+
+    setLiveMemberSelfReadyId(synced.id);
+    setReceptionEmailLink(null);
+    setState((prev) => ({
+      ...prev,
+      profile: {
+        ...prev.profile,
+        isRegistered: true,
+        memberId: synced.id,
+        name: synced.name,
+        alias: synced.alias || prev.profile.alias,
+        email: user.email || synced.email || prev.profile.email,
+        phone: synced.phone || prev.profile.phone,
+        avatarUrl: synced.avatarUrl || prev.profile.avatarUrl,
+        founderNumber: synced.memberCode,
+        memberNumber: synced.memberNumber ?? prev.profile.memberNumber,
+        feeStatus: synced.feeStatus,
+        paidUntilDateIso: synced.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
+        lockerNumber: synced.lockerNumber ?? prev.profile.lockerNumber,
+        qrBlocked: Boolean(synced.qrBlocked),
+        qrBlockedReason: synced.qrBlockedReason,
+        qrBlockedAtIso: synced.qrBlockedAtIso,
+        qrBlockedBy: synced.qrBlockedBy,
+        tier: synced.tier,
+        goal: synced.goal || prev.profile.goal,
+        monthlyFee: synced.monthlyFee,
+        billingDay: synced.billingDay ?? prev.profile.billingDay,
+        registeredByReception:
+          synced.registeredByReception ?? prev.profile.registeredByReception,
+        receptionSourceId: synced.receptionSourceId ?? prev.profile.receptionSourceId,
+        linkedEmailKey: synced.linkedEmailKey ?? prev.profile.linkedEmailKey,
+      },
+    }));
+
+    if (!adminFlag) {
+      void fetchMemberOwnPaymentsFromServer(synced.id, {
+        receptionSourceId: synced.receptionSourceId,
+        memberCode: synced.memberCode,
+      })
+        .then((txs) => {
+          if (txs.length > 0) setLiveMemberOwnPayments(txs);
+        })
+        .catch(() => {});
+    }
+
     if (adminFlag) {
       setAuthNotice({
         tone: 'success',
         message: `Conectado con Google como ${user.email}. Acceso total de Dirección y Coaches ACTIVO en la nube (compartido entre ${OFFICIAL_GYM_EMAIL} y ${BOOTSTRAPPED_OWNER_EMAIL}).`,
-      });
-    } else {
-      setAuthNotice({
-        tone: 'info',
-        message: `Conectado con Google como ${user.email}. Completa tu ficha para sincronizar tu perfil de socio.`,
       });
     }
   };
@@ -2400,7 +2443,26 @@ export default function App() {
       if (!user) {
         return;
       }
-      await finishGoogleSignedInUser(user);
+      try {
+        await finishGoogleSignedInUser(user);
+      } catch (syncErr) {
+        console.warn('[FitnessDreams] Aviso sincronizando ficha al entrar con Google:', syncErr);
+        // Never trap an already-authenticated Google user on the login screen:
+        // enter the app immediately and let live listeners finish syncing in real time.
+        setState((prev) => ({
+          ...prev,
+          profile: {
+            ...prev.profile,
+            isRegistered: true,
+            memberId: user.uid,
+            name: user.displayName || prev.profile.name || 'Socio FitnessDreams',
+            alias:
+              (user.displayName || prev.profile.alias || 'Socio').trim().split(' ')[0] || 'Socio',
+            email: user.email || prev.profile.email,
+            avatarUrl: user.photoURL || prev.profile.avatarUrl,
+          },
+        }));
+      }
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -6439,8 +6501,13 @@ export default function App() {
   const canUseStaffWorkspaceSwitcher = isStartedFromCoachApp || isStartedFromDireccionApp;
   const staffCoachLabel = isStartedFromCoachApp ? appConfig.shortName : 'Coach';
 
-  // Show Registration & Camera Photo Capture view on first entry or when editing profile
-  if (!state.profile.isRegistered || editingProfile) {
+  // App Socio: clean single-button Google login until signed in and synced
+  const requiresSocioGoogleAccess =
+    workspaceMode === 'socio' &&
+    !canUseStaffWorkspaceSwitcher &&
+    (!authReady || !authUser || !state.profile.isRegistered);
+
+  if (requiresSocioGoogleAccess || !state.profile.isRegistered || editingProfile) {
     return (
       <>
         {canUseStaffWorkspaceSwitcher && (
@@ -6476,25 +6543,12 @@ export default function App() {
             </div>
           </div>
         )}
-        {authError && (
-          <div
-            role="alert"
-            className="bg-red-950/95 border-b border-red-500/50 px-4 py-3 text-xs text-red-100 flex items-center justify-between gap-3"
-          >
-            <span className="max-w-4xl mx-auto">{authError}</span>
-            <button
-              type="button"
-              onClick={() => setAuthError(null)}
-              className="px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white font-semibold shrink-0 cursor-pointer"
-            >
-              Cerrar
-            </button>
-          </div>
-        )}
         <RegistrationView
           initialProfile={state.profile}
           authUser={authUser}
+          authReady={authReady}
           isSigningIn={isSigningIn}
+          authError={authError}
           authNeedsBrowserHelp={authNeedsBrowserHelp}
           receptionEmailLink={receptionEmailLink}
           checkingReceptionLink={checkingReceptionLink}

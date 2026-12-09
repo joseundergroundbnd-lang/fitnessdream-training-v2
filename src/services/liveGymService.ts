@@ -854,11 +854,16 @@ async function upsertSignedInMemberProfileInternal(
       const memberCode = explicitMemberCode || generateMemberCodeFromUid(uid);
       // New self-registered members NEVER get a green QR until Dirección charges a membership in TPV!
       const monthlyFee = 0;
+      const selfNormalizedEmail = (user.email || '').trim().toLowerCase();
+      const selfLinkedEmailKey = isValidStaffEmail(selfNormalizedEmail)
+        ? sanitizeId(normalizeMemberEmailKey(selfNormalizedEmail))
+        : undefined;
 
       const createPayload: Record<string, unknown> = {
         uid,
         memberCode,
         ...(explicitMemberNumber ? { memberNumber: explicitMemberNumber } : {}),
+        ...(selfLinkedEmailKey ? { linkedEmailKey: selfLinkedEmailKey } : {}),
         name: cleanName,
         alias: cleanAlias,
         tier: defaultTier,
@@ -936,6 +941,7 @@ async function upsertSignedInMemberProfileInternal(
         outreachStatus: 'pendiente',
         assignedCoach: 'Javi Busta',
         isRealMember: true,
+        linkedEmailKey: selfLinkedEmailKey,
         privacyConsents: cleanConsents,
         email: cleanEmail,
         phone: cleanPhone,
@@ -943,6 +949,53 @@ async function upsertSignedInMemberProfileInternal(
     }
 
     const data = existingSnap.data();
+    const selfNormalizedEmail = (user.email || '').trim().toLowerCase();
+    const selfLinkedEmailKey = isValidStaffEmail(selfNormalizedEmail)
+      ? sanitizeId(normalizeMemberEmailKey(selfNormalizedEmail))
+      : undefined;
+
+    // Even when /members/{uid} ALREADY exists, check if Dirección created/updated a Gmail link
+    // (for instance when Dirección created or re-created the member in Reception with the same Gmail).
+    if (selfNormalizedEmail && isValidStaffEmail(selfNormalizedEmail)) {
+      const receptionLink = await lookupReceptionMemberByGoogleEmail(selfNormalizedEmail).catch(
+        () => null
+      );
+      if (receptionLink) {
+        const needsLinkSync =
+          data.registeredByReception !== true ||
+          data.linkedEmailKey !== receptionLink.emailKey ||
+          data.memberCode !== receptionLink.memberCode ||
+          normalizeFeeStatus(data.feeStatus) !== receptionLink.feeStatus ||
+          (receptionLink.paidUntilDateIso &&
+            data.paidUntilDateIso !== receptionLink.paidUntilDateIso) ||
+          Boolean(receptionLink.qrBlocked) !== Boolean(data.qrBlocked) ||
+          receptionLink.claimedByUid !== uid ||
+          (receptionLink.memberId.startsWith('pilot_') &&
+            data.receptionSourceId !== receptionLink.memberId);
+        if (needsLinkSync) {
+          currentStep = 'sync-existing-reception-link';
+          const syncedFromLink = await syncExistingMemberDocFromReceptionLinkInternal(
+            user,
+            receptionLink,
+            data
+          ).catch(() => null);
+          if (syncedFromLink) {
+            return syncedFromLink;
+          }
+        }
+      } else if (
+        selfLinkedEmailKey &&
+        !data.linkedEmailKey &&
+        data.registeredByReception !== true
+      ) {
+        // Backfill linkedEmailKey on legacy self-registered docs so Reception TPV always finds this UID by Gmail
+        await updateDoc(memberRef, {
+          linkedEmailKey: selfLinkedEmailKey,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
+
     const existingAvatar =
       typeof data.avatarUrl === 'string' && data.avatarUrl.trim() ? data.avatarUrl.trim() : '';
     const isReplacingRealAvatarWithDefault =
@@ -1257,11 +1310,127 @@ export async function createWalkInPilotMember(input: {
     avatarUrl: clampText(p.avatarUrl, 160, '/src/assets/images/toro_avatar_jiujitsu_1795893745555.jpg'),
   }));
 
-  const memberRef = doc(db, 'members', memberId);
-  const privateRef = doc(db, 'members', memberId, 'private', 'contact');
   const normalizedEmail = cleanEmail.trim().toLowerCase();
   const hasValidEmail = isValidStaffEmail(normalizedEmail);
   const linkedEmailKey = hasValidEmail ? normalizeMemberEmailKey(normalizedEmail) : undefined;
+
+  // Before creating a new temporary `pilot_*` profile, check if a real Google UID member
+  // ALREADY exists for this exact Gmail! If so, update that real Google UID doc directly
+  // so no duplicate pilot_* profile is ever created and QR/tickets hit their phone immediately.
+  if (hasValidEmail && linkedEmailKey) {
+    try {
+      let existingRealUid: string | null = null;
+      let existingRealData: Record<string, unknown> | null = null;
+
+      const existingLinkSnap = await getDoc(doc(db, 'memberEmailLinks', sanitizeId(linkedEmailKey))).catch(
+        () => null
+      );
+      if (existingLinkSnap && existingLinkSnap.exists()) {
+        const claimedUid = existingLinkSnap.data().claimedByUid;
+        if (
+          typeof claimedUid === 'string' &&
+          claimedUid.trim() &&
+          !claimedUid.trim().startsWith('pilot_')
+        ) {
+          const claimedSnap = await getDoc(doc(db, 'members', sanitizeId(claimedUid))).catch(() => null);
+          if (claimedSnap && claimedSnap.exists()) {
+            existingRealUid = claimedSnap.id;
+            existingRealData = claimedSnap.data();
+          }
+        }
+      }
+
+      if (!existingRealUid) {
+        const byEmailKeySnap = await getDocs(
+          query(collection(db, 'members'), where('linkedEmailKey', '==', linkedEmailKey), limit(10))
+        ).catch(() => null);
+        const realDoc = byEmailKeySnap?.docs.find((d) => !d.id.startsWith('pilot_'));
+        if (realDoc) {
+          existingRealUid = realDoc.id;
+          existingRealData = realDoc.data();
+        }
+      }
+
+      if (existingRealUid && existingRealData) {
+        const realRef = doc(db, 'members', existingRealUid);
+        const realPrivateRef = doc(db, 'members', existingRealUid, 'private', 'contact');
+        const effectiveGoal = cleanTier === 'Premium' ? 'Sala + 3 clases/semana' : 'Alta en recepción';
+        const reusePatch: Record<string, unknown> = {
+          name: cleanName,
+          memberCode,
+          tier: cleanTier,
+          goal: effectiveGoal,
+          feeStatus,
+          monthlyFee,
+          billingDay,
+          assignedCoach: cleanCoach,
+          registeredByReception: true,
+          linkedEmailKey,
+          updatedAt: serverTimestamp(),
+        };
+        if (memberNumber) reusePatch.memberNumber = memberNumber;
+        if (cleanAlias) reusePatch.alias = cleanAlias;
+        if (cleanAvatarUrl) reusePatch.avatarUrl = cleanAvatarUrl;
+        if (cleanPacks.length > 0) reusePatch.activityPacks = cleanPacks;
+        if (cleanConsents) reusePatch.privacyConsents = cleanConsents;
+
+        await withCloudWriteTimeout(updateDoc(realRef, reusePatch), 'vincular y actualizar socio existente');
+        await withCloudWriteTimeout(
+          setDoc(
+            realPrivateRef,
+            {
+              uid: existingRealUid,
+              email: normalizedEmail,
+              phone: cleanPhone,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          ),
+          'actualizar contacto privado del socio',
+          5000
+        ).catch(() => {});
+
+        await upsertMemberEmailLink({
+          email: normalizedEmail,
+          memberId: existingRealUid,
+          claimedByUid: existingRealUid,
+          memberCode,
+          memberNumber,
+          name: cleanName,
+          alias: cleanAlias || undefined,
+          phone: cleanPhone,
+          avatarUrl:
+            cleanAvatarUrl ||
+            (typeof existingRealData.avatarUrl === 'string' ? existingRealData.avatarUrl : undefined),
+          tier: cleanTier,
+          goal: effectiveGoal,
+          feeStatus,
+          monthlyFee,
+          billingDay,
+          loyaltyPoints:
+            typeof existingRealData.loyaltyPoints === 'number' ? existingRealData.loyaltyPoints : 0,
+          activityPacks: cleanPacks,
+          assignedCoach: cleanCoach,
+          privacyConsents: cleanConsents,
+        }).catch(() => {});
+
+        const refreshedSnap = await getDocFromServer(realRef).catch(() => null);
+        if (refreshedSnap && refreshedSnap.exists()) {
+          return hydrateLiveMemberFromSnapshot(
+            existingRealUid,
+            refreshedSnap.data(),
+            normalizedEmail,
+            cleanPhone
+          );
+        }
+      }
+    } catch (reuseErr) {
+      console.warn('[FitnessDreams] Aviso buscando ficha Google existente por Gmail:', reuseErr);
+    }
+  }
+
+  const memberRef = doc(db, 'members', memberId);
+  const privateRef = doc(db, 'members', memberId, 'private', 'contact');
 
   const docPayload: Record<string, unknown> = {
     uid: memberId,
@@ -5101,6 +5270,218 @@ export async function lookupReceptionMemberByGoogleEmail(
   }
 }
 
+/**
+ * Real-time listener on the signed-in member's own /memberEmailLinks/{emailKey} document.
+ * Allows the member's phone to immediately detect when Dirección creates, updates, charges,
+ * or re-creates their membership using their Gmail — even if /members/{uid} already existed!
+ */
+export function subscribeOwnMemberEmailLink(
+  email: string | null | undefined,
+  onLink: (link: MemberEmailLink | null) => void
+): Unsubscribe {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!isValidStaffEmail(cleanEmail)) {
+    onLink(null);
+    return () => {};
+  }
+  const emailKey = sanitizeId(normalizeMemberEmailKey(cleanEmail));
+  if (emailKey.length < 3) {
+    onLink(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'memberEmailLinks', emailKey),
+    (snap) => {
+      if (!snap.exists()) {
+        onLink(null);
+        return;
+      }
+      onLink(mapMemberEmailLinkDoc(snap.id, snap.data()));
+    },
+    (error) => {
+      console.warn('[FitnessDreams] Aviso escuchando vínculo Gmail propio:', error);
+    }
+  );
+}
+
+/**
+ * Synchronizes an ALREADY EXISTING /members/{uid} document with its admin-authored
+ * /memberEmailLinks/{emailKey} document (authorized by Firestore Tier 2C rules),
+ * and marks claimedByUid = uid so Dirección's PC & TPV automatically converge on this real UID.
+ */
+async function syncExistingMemberDocFromReceptionLinkInternal(
+  user: User,
+  link: MemberEmailLink,
+  existingDataOverride?: Record<string, unknown> | null
+): Promise<LiveGymMember> {
+  const uid = sanitizeId(user.uid);
+  const memberRef = doc(db, 'members', uid);
+  const privateRef = doc(db, 'members', uid, 'private', 'contact');
+  const linkRef = doc(db, 'memberEmailLinks', sanitizeId(link.emailKey));
+
+  const [freshLinkSnap, existingSnap] = await Promise.all([
+    getDoc(linkRef).catch(() => null),
+    existingDataOverride ? Promise.resolve(null) : getDoc(memberRef).catch(() => null),
+  ]);
+
+  const rawLinkData = freshLinkSnap && freshLinkSnap.exists() ? freshLinkSnap.data() : null;
+  const effectiveLink: MemberEmailLink =
+    freshLinkSnap && freshLinkSnap.exists()
+      ? mapMemberEmailLinkDoc(freshLinkSnap.id, freshLinkSnap.data())
+      : link;
+
+  const existingData = existingDataOverride ?? (existingSnap && existingSnap.exists() ? existingSnap.data() : null);
+
+  if (!existingData) {
+    return claimReceptionMemberWithGoogleInternal(user, effectiveLink);
+  }
+
+  // Exact verbatim values from /memberEmailLinks/{emailKey} so Tier 2C equality rules ALWAYS succeed
+  const exactMemberCode =
+    rawLinkData && typeof rawLinkData.memberCode === 'string' && rawLinkData.memberCode.trim()
+      ? rawLinkData.memberCode
+      : sanitizeMemberCode(effectiveLink.memberCode);
+  const exactFeeStatus: FeeStatus =
+    rawLinkData && (rawLinkData.feeStatus === 'al-dia' || rawLinkData.feeStatus === 'pendiente')
+      ? rawLinkData.feeStatus
+      : normalizeFeeStatus(effectiveLink.feeStatus);
+  const exactTier =
+    rawLinkData && typeof rawLinkData.tier === 'string'
+      ? rawLinkData.tier
+      : normalizeMembershipTier(effectiveLink.tier);
+  const exactMonthlyFee =
+    rawLinkData && typeof rawLinkData.monthlyFee === 'number'
+      ? rawLinkData.monthlyFee
+      : Math.max(0, Math.min(2000, roundEur(effectiveLink.monthlyFee)));
+  const exactName =
+    rawLinkData && typeof rawLinkData.name === 'string' && rawLinkData.name.trim()
+      ? rawLinkData.name
+      : clampText(effectiveLink.name, 100, 'Socio');
+  const exactAssignedCoach =
+    rawLinkData && typeof rawLinkData.assignedCoach === 'string' && rawLinkData.assignedCoach.trim()
+      ? rawLinkData.assignedCoach
+      : clampText(effectiveLink.assignedCoach || 'Javi Busta', 60, 'Javi Busta');
+
+  const rawLinkMemberId =
+    rawLinkData && typeof rawLinkData.memberId === 'string' && rawLinkData.memberId.trim()
+      ? rawLinkData.memberId.trim()
+      : effectiveLink.memberId;
+
+  const syncPatch: Record<string, unknown> = {
+    name: exactName,
+    memberCode: exactMemberCode,
+    tier: exactTier,
+    feeStatus: exactFeeStatus,
+    monthlyFee: exactMonthlyFee,
+    assignedCoach: exactAssignedCoach,
+    registeredByReception: true,
+    linkedEmailKey: sanitizeId(effectiveLink.emailKey),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (rawLinkData && typeof rawLinkData.alias === 'string' && rawLinkData.alias.trim()) {
+    syncPatch.alias = clampText(rawLinkData.alias, 40);
+  }
+  if (rawLinkData && typeof rawLinkData.goal === 'string' && rawLinkData.goal.trim()) {
+    syncPatch.goal = clampText(rawLinkData.goal, 120);
+  }
+  if (rawLinkData && typeof rawLinkData.memberNumber === 'number' && rawLinkData.memberNumber >= 1) {
+    syncPatch.memberNumber = rawLinkData.memberNumber;
+  }
+  if (rawLinkData && typeof rawLinkData.billingDay === 'number' && rawLinkData.billingDay >= 1 && rawLinkData.billingDay <= 28) {
+    syncPatch.billingDay = rawLinkData.billingDay;
+  }
+  if (rawLinkData && isValidIsoDate(rawLinkData.paidUntilDateIso)) {
+    syncPatch.paidUntilDateIso = rawLinkData.paidUntilDateIso.trim();
+  }
+  if (
+    rawLinkData &&
+    typeof rawLinkData.lockerNumber === 'number' &&
+    rawLinkData.lockerNumber >= 0 &&
+    rawLinkData.lockerNumber <= TOTAL_GYM_LOCKERS
+  ) {
+    syncPatch.lockerNumber = rawLinkData.lockerNumber;
+  }
+  if (rawLinkMemberId && rawLinkMemberId.startsWith('pilot_')) {
+    syncPatch.receptionSourceId = sanitizeId(rawLinkMemberId);
+  }
+  if (rawLinkData && rawLinkData.qrBlocked === true) {
+    syncPatch.qrBlocked = true;
+    if (typeof rawLinkData.qrBlockedReason === 'string' && rawLinkData.qrBlockedReason.trim()) {
+      syncPatch.qrBlockedReason = clampText(rawLinkData.qrBlockedReason, 240);
+    }
+    if (typeof rawLinkData.qrBlockedAtIso === 'string' && rawLinkData.qrBlockedAtIso.trim()) {
+      syncPatch.qrBlockedAtIso = clampText(rawLinkData.qrBlockedAtIso, 40);
+    }
+    if (typeof rawLinkData.qrBlockedBy === 'string' && rawLinkData.qrBlockedBy.trim()) {
+      syncPatch.qrBlockedBy = clampText(rawLinkData.qrBlockedBy, 120);
+    }
+  } else if (existingData.qrBlocked === true) {
+    syncPatch.qrBlocked = true;
+  }
+
+  await withCloudWriteTimeout(
+    updateDoc(memberRef, syncPatch),
+    'sincronizar tu ficha con Recepción'
+  );
+
+  // Claim the email link with our real Google UID so Dirección & TPV always target members/{uid}
+  if (effectiveLink.claimedByUid !== uid || effectiveLink.memberId !== uid) {
+    await updateDoc(linkRef, {
+      claimedByUid: uid,
+      memberId: uid,
+      updatedAt: serverTimestamp(),
+    }).catch((err) => {
+      console.warn('[FitnessDreams] Aviso reclamando vínculo Gmail tras sincronizar:', err);
+    });
+  }
+
+  // Keep private/contact populated
+  await setDoc(
+    privateRef,
+    {
+      uid,
+      email: effectiveLink.email || user.email || '',
+      phone: clampText(effectiveLink.phone || '', 32),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  ).catch(() => {});
+
+  return hydrateLiveMemberFromSnapshot(
+    uid,
+    {
+      ...existingData,
+      ...syncPatch,
+    },
+    effectiveLink.email || user.email || '',
+    effectiveLink.phone || ''
+  );
+}
+
+export async function syncExistingMemberDocFromReceptionLink(
+  user: User,
+  link: MemberEmailLink
+): Promise<LiveGymMember> {
+  const uid = sanitizeId(user.uid);
+  const existingInFlight = inFlightMemberSyncByUid.get(uid);
+  const runSync = async (): Promise<LiveGymMember> => {
+    if (existingInFlight) {
+      await existingInFlight.catch(() => {});
+    }
+    return syncExistingMemberDocFromReceptionLinkInternal(user, link);
+  };
+  const promise = runSync();
+  inFlightMemberSyncByUid.set(uid, promise);
+  try {
+    return await promise;
+  } finally {
+    if (inFlightMemberSyncByUid.get(uid) === promise) {
+      inFlightMemberSyncByUid.delete(uid);
+    }
+  }
+}
+
 export async function claimReceptionMemberWithGoogle(
   user: User,
   link: MemberEmailLink,
@@ -5277,21 +5658,39 @@ async function claimReceptionMemberWithGoogleInternal(
       5000
     ).catch(() => {});
   } else {
+    // Existing /members/{uid} doc found — sync it verbatim from the admin-authored /memberEmailLinks doc
+    // via Tier 2C so feeStatus, paidUntilDateIso, memberCode, receptionSourceId & linkedEmailKey update immediately!
+    const syncedExisting = await syncExistingMemberDocFromReceptionLinkInternal(
+      user,
+      effectiveLink,
+      existingSnap.data()
+    ).catch(() => null);
+
     const existingData = existingSnap.data();
-    resolvedFeeStatus = normalizeFeeStatus(existingData.feeStatus ?? resolvedFeeStatus);
-    resolvedPaidUntil = isValidIsoDate(existingData.paidUntilDateIso)
-      ? existingData.paidUntilDateIso.trim()
-      : resolvedPaidUntil;
-    resolvedTier = normalizeMembershipTier(existingData.tier ?? resolvedTier);
-    resolvedMonthlyFee =
-      typeof existingData.monthlyFee === 'number' ? existingData.monthlyFee : resolvedMonthlyFee;
-    resolvedBillingDay =
-      typeof existingData.billingDay === 'number' ? existingData.billingDay : resolvedBillingDay;
+    if (syncedExisting) {
+      resolvedFeeStatus = syncedExisting.feeStatus;
+      resolvedPaidUntil = syncedExisting.paidUntilDateIso ?? resolvedPaidUntil;
+      resolvedTier = syncedExisting.tier;
+      resolvedMonthlyFee = syncedExisting.monthlyFee;
+      resolvedBillingDay = syncedExisting.billingDay ?? resolvedBillingDay;
+      resolvedLockerNumber = syncedExisting.lockerNumber ?? resolvedLockerNumber;
+    } else {
+      resolvedFeeStatus = normalizeFeeStatus(existingData.feeStatus ?? resolvedFeeStatus);
+      resolvedPaidUntil = isValidIsoDate(existingData.paidUntilDateIso)
+        ? existingData.paidUntilDateIso.trim()
+        : resolvedPaidUntil;
+      resolvedTier = normalizeMembershipTier(existingData.tier ?? resolvedTier);
+      resolvedMonthlyFee =
+        typeof existingData.monthlyFee === 'number' ? existingData.monthlyFee : resolvedMonthlyFee;
+      resolvedBillingDay =
+        typeof existingData.billingDay === 'number' ? existingData.billingDay : resolvedBillingDay;
+      if (typeof existingData.lockerNumber === 'number' && existingData.lockerNumber >= 1) {
+        resolvedLockerNumber = Math.floor(existingData.lockerNumber);
+      }
+    }
     const parsedPacks = parseActivityPacksList(existingData.activityPacks) ?? [];
     if (parsedPacks.length > 0) resolvedActivityPacks = parsedPacks;
-    if (typeof existingData.lockerNumber === 'number' && existingData.lockerNumber >= 1) {
-      resolvedLockerNumber = Math.floor(existingData.lockerNumber);
-    }
+
     const existingAvatar =
       typeof existingData.avatarUrl === 'string' && existingData.avatarUrl.trim()
         ? existingData.avatarUrl.trim()

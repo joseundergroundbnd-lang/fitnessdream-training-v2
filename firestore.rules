@@ -1319,6 +1319,77 @@ service cloud.firestore {
       allow delete: if isValidId(staffId) && isAdmin();
     }
 
+    function matchesMemberEmailLinkSync(incomingData, existingData) {
+      let emailKey = callerEmailStaffId();
+      let linkPath = /databases/$(database)/documents/memberEmailLinks/$(emailKey);
+      let link = get(linkPath).data;
+      let changed = incomingData.diff(existingData).affectedKeys();
+      return request.auth.token.email is string
+        && exists(linkPath)
+        && incomingData.isRealMember == true
+        && incomingData.registeredByReception == true
+        && 'linkedEmailKey' in incomingData
+        && incomingData.linkedEmailKey == emailKey
+        && incomingData.memberCode == link.memberCode
+        && incomingData.feeStatus == link.feeStatus
+        && incomingData.tier == link.tier
+        && incomingData.monthlyFee == link.monthlyFee
+        && incomingData.name == link.name
+        && incomingData.assignedCoach == link.assignedCoach
+        && (
+          !('paidUntilDateIso' in incomingData)
+          || ('paidUntilDateIso' in link && incomingData.paidUntilDateIso == link.paidUntilDateIso)
+          || ('paidUntilDateIso' in existingData && incomingData.paidUntilDateIso == existingData.paidUntilDateIso)
+        )
+        && (
+          !('receptionSourceId' in incomingData)
+          || incomingData.receptionSourceId == link.memberId
+          || ('receptionSourceId' in existingData && incomingData.receptionSourceId == existingData.receptionSourceId)
+        )
+        && (
+          !('memberNumber' in incomingData)
+          || ('memberNumber' in link && incomingData.memberNumber == link.memberNumber)
+          || ('memberNumber' in existingData && incomingData.memberNumber == existingData.memberNumber)
+        )
+        && (
+          !('billingDay' in incomingData)
+          || ('billingDay' in link && incomingData.billingDay == link.billingDay)
+          || ('billingDay' in existingData && incomingData.billingDay == existingData.billingDay)
+        )
+        && (
+          !('lockerNumber' in incomingData)
+          || ('lockerNumber' in link && incomingData.lockerNumber == link.lockerNumber)
+          || ('lockerNumber' in existingData && incomingData.lockerNumber == existingData.lockerNumber)
+        )
+        && (
+          (('qrBlocked' in link && link.qrBlocked == true) || ('qrBlocked' in existingData && existingData.qrBlocked == true))
+            ? ('qrBlocked' in incomingData && incomingData.qrBlocked == true)
+            : (!('qrBlocked' in incomingData) || incomingData.qrBlocked == false)
+        )
+        && changed.hasOnly([
+          'name',
+          'alias',
+          'memberCode',
+          'memberNumber',
+          'tier',
+          'goal',
+          'feeStatus',
+          'monthlyFee',
+          'billingDay',
+          'paidUntilDateIso',
+          'lockerNumber',
+          'assignedCoach',
+          'registeredByReception',
+          'receptionSourceId',
+          'linkedEmailKey',
+          'qrBlocked',
+          'qrBlockedReason',
+          'qrBlockedAtIso',
+          'qrBlockedBy',
+          'updatedAt'
+        ]);
+    }
+
     // ---------------------------------------------------------
     // 2. Real Gym Members (/members/{memberId}) + PII Split
     // ---------------------------------------------------------
@@ -1339,6 +1410,7 @@ service cloud.firestore {
             && incoming().isRealMember == true
             && incoming().outreachStatus == 'pendiente'
             && (!('registeredByReception' in incoming()) || incoming().registeredByReception == false)
+            && (!('linkedEmailKey' in incoming()) || (request.auth.token.email is string && incoming().linkedEmailKey == callerEmailStaffId()))
             && incoming().feeStatus == 'pendiente'
             && incoming().monthlyFee == 0
             && !('paidUntilDateIso' in incoming())
@@ -1421,7 +1493,7 @@ service cloud.firestore {
             && (!('avatarUrl' in incoming().diff(existing()).affectedKeys()) || isSafeImageUrl(incoming().avatarUrl))
             && (!('privacyConsents' in incoming().diff(existing()).affectedKeys()) || isValidPrivacyConsents(incoming().privacyConsents)))
           ||
-          // Tier 2B: Self-registered member can edit their own personal identity data & RGPD consents
+          // Tier 2B: Self-registered member can edit their own personal identity data, own linkedEmailKey & RGPD consents
           // Strictly blocks financial/privilege fields while validating modified identity fields directly.
           (isOwner(memberId)
             && (!('registeredByReception' in existing()) || existing().registeredByReception == false)
@@ -1432,6 +1504,7 @@ service cloud.firestore {
               'avatarUrl',
               'memberCode',
               'memberNumber',
+              'linkedEmailKey',
               'privacyConsents',
               'updatedAt'
             ])
@@ -1441,7 +1514,16 @@ service cloud.firestore {
             && (!('avatarUrl' in incoming().diff(existing()).affectedKeys()) || isSafeImageUrl(incoming().avatarUrl))
             && (!('memberCode' in incoming().diff(existing()).affectedKeys()) || (incoming().memberCode is string && incoming().memberCode.size() >= 3 && incoming().memberCode.size() <= 32 && incoming().memberCode.matches('^[A-Z0-9\\-]+$')))
             && (!('memberNumber' in incoming().diff(existing()).affectedKeys()) || (incoming().memberNumber is number && incoming().memberNumber >= 1 && incoming().memberNumber <= 999999))
+            && (!('linkedEmailKey' in incoming().diff(existing()).affectedKeys()) || (request.auth.token.email is string && incoming().linkedEmailKey == callerEmailStaffId()))
             && (!('privacyConsents' in incoming().diff(existing()).affectedKeys()) || isValidPrivacyConsents(incoming().privacyConsents)))
+          ||
+          // Tier 2C: Owner syncs/links an existing /members/{uid} doc verbatim from admin-authored /memberEmailLinks/{emailKey}
+          (isOwner(memberId)
+            && request.auth.token.email is string
+            && exists(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId()))
+            && isValidGymMember(incoming())
+            && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+            && matchesMemberEmailLinkSync(incoming(), existing()))
         );
 
       allow delete: if isValidId(memberId) && isAdmin();
