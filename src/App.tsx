@@ -1117,7 +1117,23 @@ export default function App() {
     // 3. Admin-only real members directory & authorized gym/coach accounts
     if (isLiveAdmin) {
       let activeEffect = true;
-      void fetchAllLiveMembersFromServer()
+      const triggerSupersededPilotReconciliation = (
+        pairs: Array<{ pilotId: string; claimedUid: string }>
+      ) => {
+        for (const pair of pairs) {
+          if (
+            pair.pilotId &&
+            pair.claimedUid &&
+            pair.pilotId !== pair.claimedUid &&
+            pair.pilotId.startsWith('pilot_') &&
+            !reconciledPilotIdsRef.current.has(pair.pilotId)
+          ) {
+            reconciledPilotIdsRef.current.add(pair.pilotId);
+            void reconcileClaimedReceptionMember(pair.pilotId, pair.claimedUid);
+          }
+        }
+      };
+      void fetchAllLiveMembersFromServer(triggerSupersededPilotReconciliation)
         .then((serverMembers) => {
           if (activeEffect) {
             if (!membersHydratedRef.current) {
@@ -1194,7 +1210,8 @@ export default function App() {
               tone: 'warning',
               message: `Aviso al cargar socios de la nube: ${membersErr}`,
             });
-          }
+          },
+          triggerSupersededPilotReconciliation
         )
       );
       unsubs.push(subscribeAuthorizedStaff(setLiveAuthorizedStaff));
@@ -1218,7 +1235,7 @@ export default function App() {
 
       // Immediate server-direct pull so opening PC B immediately gets the freshest cloud records
       void Promise.allSettled([
-        fetchAllLiveMembersFromServer().then(setLiveMembers),
+        fetchAllLiveMembersFromServer(triggerSupersededPilotReconciliation).then(setLiveMembers),
         fetchAccountingTransactionsFromServer().then(setLiveAccountingTransactions),
         fetchDailyCashClosuresFromServer().then(setLiveDailyCashClosures),
         fetchClubOperationsConfigFromServer().then((cfg) => {
@@ -1490,9 +1507,10 @@ export default function App() {
       .catch(() => {});
   }, [authUser, isLiveAdmin]);
 
-  // Whenever a signed-in member opens their QR Pass modal, verify live qrBlocked & fee status directly from Firestore
+  // Whenever a signed-in member opens their QR Pass or Profile modal, verify live qrBlocked, fee status,
+  // and latest payment tickets directly from Firestore server (bypasses any stale mobile cache).
   useEffect(() => {
-    if (!isAccessModalOpen || !authUser) return;
+    if ((!isAccessModalOpen && !isProfileModalOpen) || !authUser) return;
     void fetchLiveMemberSelfFromServer(authUser.uid)
       .then((freshSelf) => {
         if (!freshSelf) return;
@@ -1500,6 +1518,9 @@ export default function App() {
           ...prev,
           profile: {
             ...prev.profile,
+            founderNumber: freshSelf.memberCode || prev.profile.founderNumber,
+            memberNumber: freshSelf.memberNumber ?? prev.profile.memberNumber,
+            receptionSourceId: freshSelf.receptionSourceId ?? prev.profile.receptionSourceId,
             feeStatus: freshSelf.feeStatus,
             paidUntilDateIso: freshSelf.paidUntilDateIso ?? prev.profile.paidUntilDateIso,
             tier: freshSelf.tier,
@@ -1510,9 +1531,19 @@ export default function App() {
             qrBlockedBy: freshSelf.qrBlockedBy,
           },
         }));
+        void fetchMemberOwnPaymentsFromServer(authUser.uid, {
+          receptionSourceId: freshSelf.receptionSourceId ?? profileRef.current.receptionSourceId,
+          memberCode: freshSelf.memberCode || profileRef.current.founderNumber,
+        })
+          .then((freshPayments) => {
+            if (freshPayments.length > 0) {
+              setLiveMemberOwnPayments(freshPayments);
+            }
+          })
+          .catch(() => {});
       })
       .catch(() => {});
-  }, [isAccessModalOpen, authUser]);
+  }, [isAccessModalOpen, isProfileModalOpen, authUser]);
 
   // Auto-upload any locally created walk-in members (local_pilot_*) WITH THEIR PHOTO & SETTINGS to Firestore once an authorized gym/coach account connects
   useEffect(() => {
@@ -2581,6 +2612,11 @@ export default function App() {
       paidUntilDateIso?: string;
       loyaltyPoints?: number;
       activityPacks?: ActivityPack[];
+    },
+    hints?: {
+      memberCode?: string;
+      memberName?: string;
+      linkedEmailKey?: string;
     }
   ) => {
     const effectiveAdmin = Boolean(
@@ -2593,7 +2629,7 @@ export default function App() {
           ? getDefaultMonthlyFeeForTier(updates.tier)
           : undefined;
     if (effectiveAdmin) {
-      const canonicalLive = findCanonicalMemberForId(memberId, liveMembers);
+      const canonicalLive = findCanonicalMemberForId(memberId, liveMembers, hints);
       const resolvedCloudMemberId = canonicalLive?.id ?? memberId;
       const isLocalOnlyDemo =
         resolvedCloudMemberId === 'current-user' ||
@@ -2601,13 +2637,24 @@ export default function App() {
         (!canonicalLive && localDemoMembers.some((m) => m.id === resolvedCloudMemberId));
 
       if (!isLocalOnlyDemo) {
-        await updateLiveMemberReceptionSettings(resolvedCloudMemberId, {
-          ...updates,
-          monthlyFee: nextMonthlyFee,
-        });
+        const updateRes = await updateLiveMemberReceptionSettings(
+          resolvedCloudMemberId,
+          {
+            ...updates,
+            monthlyFee: nextMonthlyFee,
+          },
+          {
+            memberCode: hints?.memberCode ?? canonicalLive?.memberCode,
+            memberName: hints?.memberName ?? canonicalLive?.name,
+            linkedEmailKey: hints?.linkedEmailKey ?? canonicalLive?.linkedEmailKey,
+          }
+        );
+        const finalUpdatedId = updateRes?.resolvedMemberId || resolvedCloudMemberId;
         setLiveMembers((prev) =>
           prev.map((m) =>
-            m.id === resolvedCloudMemberId || m.receptionSourceId === memberId
+            m.id === finalUpdatedId ||
+            m.id === resolvedCloudMemberId ||
+            m.receptionSourceId === memberId
               ? {
                   ...m,
                   tier: updates.tier ?? m.tier,
@@ -3263,16 +3310,21 @@ export default function App() {
     let savedToCloud = false;
     let cloudError: string | undefined;
 
-    // Resolve canonical member ID (if a temporary pilot_* alta was already claimed on the member's
-    // iPhone/Android with Google, route BOTH the receipt AND the QR green activation to their real UID!)
+    // Resolve canonical member ID (if a temporary pilot_* alta was already claimed or self-registered
+    // on the member's iPhone/Android with Google, route BOTH the receipt AND the QR green activation
+    // AND the chat ticket directly to their real Google UID!)
     const rawTargetMemberId = memberUpdate?.memberId || grantGymPass?.memberId || tx.memberId;
     const allKnownMembers = [...liveMembers, ...localDemoMembers];
+    const resolutionHints = {
+      memberCode: tx.memberCode,
+      memberName: tx.memberName,
+    };
     const canonicalMember =
-      findCanonicalMemberForId(rawTargetMemberId, liveMembers) ??
-      findCanonicalMemberForId(rawTargetMemberId, allKnownMembers);
-    const targetMemberId = canonicalMember?.id ?? rawTargetMemberId;
+      findCanonicalMemberForId(rawTargetMemberId, liveMembers, resolutionHints) ??
+      findCanonicalMemberForId(rawTargetMemberId, allKnownMembers, resolutionHints);
+    let targetMemberId = canonicalMember?.id ?? rawTargetMemberId;
 
-    const enrichedTx: AccountingTransaction = {
+    let enrichedTx: AccountingTransaction = {
       ...tx,
       memberId: targetMemberId ?? tx.memberId,
       memberCode: canonicalMember?.memberCode ?? tx.memberCode,
@@ -3289,10 +3341,18 @@ export default function App() {
         setIsLiveAdmin(true);
       }
       try {
-        await recordLiveAccountingTransaction({
+        const cloudRecordRes = await recordLiveAccountingTransaction({
           tx: enrichedTx,
           recordedByUid: authUser.uid,
         });
+        if (cloudRecordRes.resolvedMemberId) {
+          targetMemberId = cloudRecordRes.resolvedMemberId;
+          enrichedTx = {
+            ...enrichedTx,
+            memberId: cloudRecordRes.resolvedMemberId,
+            memberCode: cloudRecordRes.resolvedMemberCode || enrichedTx.memberCode,
+          };
+        }
         savedToCloud = true;
         setLiveAccountingTransactions((prev) => [
           enrichedTx,
@@ -3318,7 +3378,11 @@ export default function App() {
     }));
 
     if (targetMemberId) {
-      const memberRecord = canonicalMember;
+      const memberRecord =
+        findCanonicalMemberForId(targetMemberId, liveMembers, {
+          memberCode: enrichedTx.memberCode,
+          memberName: enrichedTx.memberName,
+        }) ?? canonicalMember;
       let nextPacks = memberRecord?.activityPacks ?? [];
       let packsChanged = false;
 
@@ -3402,7 +3466,11 @@ export default function App() {
       // Single atomic update (ensures QR turns GREEN immediately in Firestore & on the member's phone)
       if (Object.keys(settingsPayload).length > 0) {
         try {
-          await handleUpdateMemberReceptionSettings(targetMemberId, settingsPayload);
+          await handleUpdateMemberReceptionSettings(targetMemberId, settingsPayload, {
+            memberCode: enrichedTx.memberCode,
+            memberName: enrichedTx.memberName,
+            linkedEmailKey: memberRecord?.linkedEmailKey,
+          });
         } catch (memberErr) {
           const memberErrMsg =
             memberErr instanceof Error
@@ -3421,6 +3489,8 @@ export default function App() {
         await handleSendDirectMessage({
           coachId: 'recepcion',
           memberId: enrichedTx.memberId,
+          memberCode: enrichedTx.memberCode,
+          memberName: enrichedTx.memberName,
           senderRole: 'coach',
           senderName: 'Recepción FitnessDreams',
           kind: 'text',
@@ -5570,15 +5640,19 @@ export default function App() {
 
   // Bidirectional Member <-> Coach Messaging & Voice Audio Handler (never silently drops cloud errors)
   const handleSendDirectMessage = async (
-    msg: Omit<DirectMessage, 'id' | 'timestampLabel'>
+    msg: Omit<DirectMessage, 'id' | 'timestampLabel'> & {
+      memberCode?: string;
+      memberName?: string;
+    }
   ): Promise<SendDirectMessageResult> => {
     const now = new Date();
     const timeLabel = `Hoy, ${String(now.getHours()).padStart(2, '0')}:${String(
       now.getMinutes()
     ).padStart(2, '0')}`;
     const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const { memberCode: hintMemberCode, memberName: hintMemberName, ...baseMsg } = msg;
     const created: DirectMessage = {
-      ...msg,
+      ...baseMsg,
       id: msgId,
       timestampLabel: timeLabel,
     };
@@ -5595,7 +5669,10 @@ export default function App() {
     }
 
     // Guard: coach replies to other members require an authorized gym/coach Google account
-    if (msg.senderRole === 'coach' && !isLiveAdmin) {
+    const effectiveAdmin = Boolean(
+      isLiveAdmin || (authUser.emailVerified && isOwnerEmail(authUser.email))
+    );
+    if (msg.senderRole === 'coach' && !effectiveAdmin) {
       setState((prev) => ({
         ...prev,
         directMessages: [...prev.directMessages, created],
@@ -5620,6 +5697,8 @@ export default function App() {
         authorUid: authUser.uid,
         coachId: msg.coachId,
         memberId: targetMemberUid,
+        memberCode: hintMemberCode,
+        memberName: hintMemberName,
         senderRole: msg.senderRole === 'coach' ? 'coach' : 'socio',
         senderName: msg.senderName,
         kind: msg.kind,

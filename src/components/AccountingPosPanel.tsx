@@ -92,6 +92,7 @@ import {
   computeMemberAdvanceCoverage,
   computePaidUntilDateIsoForBillingPeriod,
   extractBillingPeriodKeyFromTransaction,
+  findCanonicalMemberForId,
   formatEur,
   formatTimeHHmm,
   getBillingPeriodOptions,
@@ -382,9 +383,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   // Pre-select member handed off from "Recepción y Altas" or "Panel de Avisos (Impagos)"
   useEffect(() => {
     if (!initialSelectedMemberId) return;
-    const match = directoryMembers.find(
-      (m) => m.id === initialSelectedMemberId || m.receptionSourceId === initialSelectedMemberId
-    );
+    const match = findCanonicalMemberForId(initialSelectedMemberId, directoryMembers);
     if (match) {
       setSelectedMemberId(match.id);
       setPosBillingDay(match.billingDay ?? 5);
@@ -588,10 +587,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   }, [directoryMembers, memberSearchQuery]);
 
   const selectedMember = useMemo(
-    () =>
-      directoryMembers.find(
-        (m) => m.id === selectedMemberId || m.receptionSourceId === selectedMemberId
-      ) ?? null,
+    () => findCanonicalMemberForId(selectedMemberId, directoryMembers),
     [directoryMembers, selectedMemberId]
   );
 

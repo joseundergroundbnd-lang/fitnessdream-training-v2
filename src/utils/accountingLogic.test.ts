@@ -26,6 +26,7 @@ import {
   filterInvoicesForMember,
   filterTransactionsForMember,
   findCanonicalMemberForId,
+  findUnlinkedPilotDuplicates,
   getBillingPeriodOptions,
   matchesMemberSearchQuery,
   mergeOrAddGymAccessToroPack,
@@ -1196,5 +1197,69 @@ test('evaluateMemberClassDisciplineAccess gates Jiu-Jitsu and Boxeo to contracte
   );
 });
 
+test('findCanonicalMemberForId prefers real Google UID over pilot_* placeholder even when both exist or Gmail link was missing (accent-insensitive full name)', () => {
+  const members = [
+    {
+      id: 'pilot_1765200000_abcd',
+      uid: 'pilot_1765200000_abcd',
+      memberCode: 'FD-0061',
+      name: 'Maria Angeles Diaz',
+    },
+    {
+      id: 'google_uid_maria_angeles_999',
+      uid: 'google_uid_maria_angeles_999',
+      memberCode: 'FD-9F2A',
+      name: 'María Ángeles Díaz',
+    },
+    {
+      id: 'pilot_1765200001_efgh',
+      uid: 'pilot_1765200001_efgh',
+      memberCode: 'FD-0062',
+      name: 'Carlos Linked',
+    },
+    {
+      id: 'google_uid_carlos_linked',
+      uid: 'google_uid_carlos_linked',
+      receptionSourceId: 'pilot_1765200001_efgh',
+      memberCode: 'FD-0062',
+      name: 'Carlos L.',
+    },
+    {
+      id: 'pilot_1765200002_ambig',
+      uid: 'pilot_1765200002_ambig',
+      memberCode: 'FD-0063',
+      name: 'Jose',
+    },
+    {
+      id: 'google_uid_jose_1',
+      uid: 'google_uid_jose_1',
+      memberCode: 'FD-11AA',
+      name: 'Jose',
+    },
+  ];
 
+  // Unlinked duplicate with Spanish accents + different auto-generated memberCode resolves to Maria's real UID
+  const resolvedMaria = findCanonicalMemberForId('pilot_1765200000_abcd', members, {
+    memberCode: 'FD-0061',
+    memberName: 'Maria Angeles Diaz',
+  });
+  assert.equal(resolvedMaria?.id, 'google_uid_maria_angeles_999');
 
+  // Linked member where BOTH pilot_* and real UID are in array resolves to real UID FIRST
+  const resolvedCarlos = findCanonicalMemberForId('pilot_1765200001_efgh', members);
+  assert.equal(resolvedCarlos?.id, 'google_uid_carlos_linked');
+
+  // Single-word name ("Jose") does NOT falsely merge onto another member without code/email/source link
+  const resolvedSingleName = findCanonicalMemberForId('pilot_1765200002_ambig', members);
+  assert.equal(resolvedSingleName?.id, 'pilot_1765200002_ambig');
+
+  // findUnlinkedPilotDuplicates catches both Carlos (receptionSourceId) and Maria (fullName), skipping single-word Jose
+  const duplicates = findUnlinkedPilotDuplicates(members);
+  assert.equal(duplicates.length, 2);
+  const mariaDup = duplicates.find((d) => d.pilot.id === 'pilot_1765200000_abcd');
+  assert.equal(mariaDup?.claimed.id, 'google_uid_maria_angeles_999');
+  assert.equal(mariaDup?.reason, 'fullName');
+  const carlosDup = duplicates.find((d) => d.pilot.id === 'pilot_1765200001_efgh');
+  assert.equal(carlosDup?.claimed.id, 'google_uid_carlos_linked');
+  assert.equal(carlosDup?.reason, 'receptionSourceId');
+});

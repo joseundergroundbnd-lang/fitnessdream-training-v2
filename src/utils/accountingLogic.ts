@@ -1094,17 +1094,20 @@ export function buildCashRegisterHistoryDays(
   });
 }
 
-function normalizeIdentityText(raw?: string): string {
+export function normalizeIdentityText(raw?: string | null): string {
   if (!raw) return '';
   return raw
     .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/\s*\(@[^)]+\)\s*/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-function normalizeComparableMemberCode(raw?: string | null): string {
+export function normalizeComparableMemberCode(raw?: string | null): string {
   const cleaned = (raw ?? '').trim().toUpperCase().replace(/^#/, '');
   if (!cleaned) return '';
   const digitsOnly = cleaned.replace(/^FD-?/, '');
@@ -1114,21 +1117,173 @@ function normalizeComparableMemberCode(raw?: string | null): string {
   return cleaned;
 }
 
+export function isTemporaryPilotMemberId(raw?: string | null): boolean {
+  const clean = (raw ?? '').trim();
+  return clean.startsWith('pilot_') || clean.startsWith('local_pilot_');
+}
+
+export function isMultiWordFullName(normalizedName: string): boolean {
+  if (!normalizedName || normalizedName.length < 6) return false;
+  const words = normalizedName.split(' ').filter((w) => w.length >= 2);
+  return words.length >= 2;
+}
+
 function stripAliasFromDisplayName(raw?: string | null): string {
   return (raw ?? '').replace(/\s*\(@[^)]+\)\s*$/g, '').trim();
 }
 
-export function findCanonicalMemberForId<
-  T extends { id: string; uid?: string | null; receptionSourceId?: string | null }
->(rawMemberId: string | null | undefined, members: T[]): T | null {
+export interface CanonicalMemberLike {
+  id: string;
+  uid?: string | null;
+  receptionSourceId?: string | null;
+  linkedEmailKey?: string | null;
+  memberCode?: string | null;
+  name?: string | null;
+}
+
+export function findCanonicalMemberForId<T extends CanonicalMemberLike>(
+  rawMemberId: string | null | undefined,
+  members: T[],
+  hints?: {
+    memberCode?: string | null;
+    memberName?: string | null;
+    linkedEmailKey?: string | null;
+  }
+): T | null {
   const clean = rawMemberId?.trim();
   if (!clean) return null;
+
+  const isTempTarget = isTemporaryPilotMemberId(clean);
+  const directMatch = members.find((m) => m.id === clean) ?? null;
+
+  // When resolving a temporary pilot_* / local_pilot_* reception alta, ALWAYS prefer
+  // the member's real claimed Google UID document if one exists (even if pilot_* is still in memory).
+  if (isTempTarget) {
+    const realUidMembers = members.filter(
+      (m) => !isTemporaryPilotMemberId(m.id) && m.id !== 'current-user'
+    );
+
+    const bySource = realUidMembers.find((m) => m.receptionSourceId === clean);
+    if (bySource) return bySource;
+
+    const targetEmailKey = (hints?.linkedEmailKey ?? directMatch?.linkedEmailKey ?? '')
+      .trim()
+      .toLowerCase();
+    if (targetEmailKey) {
+      const byEmail = realUidMembers.find(
+        (m) => (m.linkedEmailKey ?? '').trim().toLowerCase() === targetEmailKey
+      );
+      if (byEmail) return byEmail;
+    }
+
+    const targetCode = normalizeComparableMemberCode(hints?.memberCode ?? directMatch?.memberCode);
+    if (targetCode && targetCode.length >= 4) {
+      const codeMatches = realUidMembers.filter(
+        (m) => normalizeComparableMemberCode(m.memberCode) === targetCode
+      );
+      if (codeMatches.length === 1) return codeMatches[0];
+    }
+
+    const targetName = normalizeIdentityText(
+      stripAliasFromDisplayName(hints?.memberName ?? directMatch?.name)
+    );
+    if (isMultiWordFullName(targetName)) {
+      const nameMatches = realUidMembers.filter(
+        (m) => normalizeIdentityText(stripAliasFromDisplayName(m.name)) === targetName
+      );
+      if (nameMatches.length === 1) return nameMatches[0];
+    }
+
+    if (directMatch) return directMatch;
+    return members.find((m) => m.uid === clean) ?? null;
+  }
+
   return (
-    members.find((m) => m.id === clean) ??
+    directMatch ??
     members.find((m) => m.uid === clean) ??
     members.find((m) => m.receptionSourceId === clean) ??
     null
   );
+}
+
+export interface UnlinkedPilotDuplicateMatch<T extends CanonicalMemberLike> {
+  pilot: T;
+  claimed: T;
+  reason: 'receptionSourceId' | 'linkedEmailKey' | 'memberCode' | 'fullName';
+}
+
+/**
+ * Detects temporary reception `pilot_*` records that already have a real Google UID member doc
+ * (either formally linked via `receptionSourceId`, or unlinked due to missing/different Gmail
+ * but uniquely matching by `linkedEmailKey`, `memberCode`, or accent-insensitive full name).
+ */
+export function findUnlinkedPilotDuplicates<T extends CanonicalMemberLike>(
+  members: T[]
+): UnlinkedPilotDuplicateMatch<T>[] {
+  const pilots = members.filter((m) => m.id.startsWith('pilot_'));
+  if (pilots.length === 0) return [];
+  const realMembers = members.filter(
+    (m) => !isTemporaryPilotMemberId(m.id) && m.id !== 'current-user'
+  );
+  if (realMembers.length === 0) return [];
+
+  const matches: UnlinkedPilotDuplicateMatch<T>[] = [];
+  const matchedPilotIds = new Set<string>();
+
+  for (const pilot of pilots) {
+    if (matchedPilotIds.has(pilot.id)) continue;
+
+    // 1. Direct receptionSourceId link
+    const bySource = realMembers.find((r) => r.receptionSourceId === pilot.id);
+    if (bySource) {
+      matchedPilotIds.add(pilot.id);
+      matches.push({ pilot, claimed: bySource, reason: 'receptionSourceId' });
+      continue;
+    }
+
+    // 2. Exact linkedEmailKey match
+    const pilotEmailKey = (pilot.linkedEmailKey ?? '').trim().toLowerCase();
+    if (pilotEmailKey) {
+      const byEmail = realMembers.find(
+        (r) => (r.linkedEmailKey ?? '').trim().toLowerCase() === pilotEmailKey
+      );
+      if (byEmail) {
+        matchedPilotIds.add(pilot.id);
+        matches.push({ pilot, claimed: byEmail, reason: 'linkedEmailKey' });
+        continue;
+      }
+    }
+
+    // 3. Unique sequential/exact memberCode match
+    const pilotCode = normalizeComparableMemberCode(pilot.memberCode);
+    if (pilotCode && pilotCode.length >= 4) {
+      const codeMatches = realMembers.filter(
+        (r) => normalizeComparableMemberCode(r.memberCode) === pilotCode
+      );
+      if (codeMatches.length === 1) {
+        matchedPilotIds.add(pilot.id);
+        matches.push({ pilot, claimed: codeMatches[0], reason: 'memberCode' });
+        continue;
+      }
+    }
+
+    // 4. Unique accent-insensitive multi-word full name match (e.g. "Maria Angeles Diaz")
+    const pilotName = normalizeIdentityText(stripAliasFromDisplayName(pilot.name));
+    if (isMultiWordFullName(pilotName)) {
+      const sameNamePilots = pilots.filter(
+        (p) => normalizeIdentityText(stripAliasFromDisplayName(p.name)) === pilotName
+      );
+      const sameNameReals = realMembers.filter(
+        (r) => normalizeIdentityText(stripAliasFromDisplayName(r.name)) === pilotName
+      );
+      if (sameNamePilots.length === 1 && sameNameReals.length === 1) {
+        matchedPilotIds.add(pilot.id);
+        matches.push({ pilot, claimed: sameNameReals[0], reason: 'fullName' });
+      }
+    }
+  }
+
+  return matches;
 }
 
 export function resolvePaidUntilDateForSale(params: {

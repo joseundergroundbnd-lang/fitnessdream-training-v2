@@ -1893,7 +1893,7 @@ service cloud.firestore {
         && incoming().recordedByUid == existing().recordedByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'memberId', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'memberId', 'memberCode', 'updatedAt'])
         && isAdmin();
       allow delete: if false;
     }
