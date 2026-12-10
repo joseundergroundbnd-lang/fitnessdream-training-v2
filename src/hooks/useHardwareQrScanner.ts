@@ -68,6 +68,82 @@ export function useHardwareQrScanner({
       }
     };
 
+    const flushBuffer = (
+      raw: string,
+      times: number[],
+      inEditable: boolean,
+      target: EventTarget | null,
+      eventToCancel?: KeyboardEvent
+    ) => {
+      if (raw.length < 4) return;
+
+      const isBurst = isLikelyHardwareScannerBurst(times, {
+        minChars: 4,
+        maxAvgGapMs: inEditable ? 75 : 130,
+        maxTotalDurationMs: 3200,
+      });
+      const isFdPayload = looksLikeFitnessDreamsQrPayload(raw);
+
+      // Inside an input/textarea, only intercept when it is unmistakably a rapid scanner burst
+      // carrying a FitnessDreams QR payload so normal manual typing is never disturbed.
+      if (inEditable && !(isBurst && isFdPayload)) {
+        return;
+      }
+      // Outside inputs, intercept any fast scanner burst or valid FD QR payload.
+      if (!inEditable && !isBurst && !isFdPayload) {
+        return;
+      }
+
+      const normalized = normalizeHardwareQrScan(raw);
+      if (!normalized) return;
+
+      eventToCancel?.preventDefault();
+      eventToCancel?.stopPropagation();
+
+      // If cursor happened to sit inside a search/text input during a scanner burst,
+      // clear the raw mangled string out of that input cleanly.
+      if (
+        inEditable &&
+        (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)
+      ) {
+        const nativeSetter = Object.getOwnPropertyDescriptor(
+          target instanceof HTMLInputElement
+            ? HTMLInputElement.prototype
+            : HTMLTextAreaElement.prototype,
+          'value'
+        )?.set;
+        const currentVal = target.value;
+        if (currentVal.endsWith(raw)) {
+          const stripped = currentVal.slice(0, currentVal.length - raw.length);
+          nativeSetter?.call(target, stripped);
+          target.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+
+      const wallNow = Date.now();
+      if (
+        lastFiredRef.current.normalized === normalized &&
+        wallNow - lastFiredRef.current.at < dedupeMs
+      ) {
+        return;
+      }
+      lastFiredRef.current = { normalized, at: wallNow };
+
+      const nowDate = new Date();
+      const atLabel = `${String(nowDate.getHours()).padStart(2, '0')}:${String(
+        nowDate.getMinutes()
+      ).padStart(2, '0')}:${String(nowDate.getSeconds()).padStart(2, '0')}`;
+
+      setLastHardwareScan({
+        raw,
+        normalized,
+        atLabel,
+        atMs: wallNow,
+      });
+      setHardwareScanCount((prev) => prev + 1);
+      void onScanRef.current(normalized, raw);
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
@@ -79,82 +155,15 @@ export function useHardwareQrScanner({
         const raw = bufferRef.current;
         const times = [...timestampsRef.current];
         resetBuffer();
-
-        if (raw.length < 4) return;
-
-        const isBurst = isLikelyHardwareScannerBurst(times, {
-          minChars: 4,
-          maxAvgGapMs: inEditable ? 55 : 80,
-          maxTotalDurationMs: 2200,
-        });
-        const isFdPayload = looksLikeFitnessDreamsQrPayload(raw);
-
-        // Inside an input/textarea, only intercept when it is unmistakably a rapid scanner burst
-        // carrying a FitnessDreams QR payload so normal manual typing is never disturbed.
-        if (inEditable && !(isBurst && isFdPayload)) {
-          return;
-        }
-        // Outside inputs, intercept any fast scanner burst or valid FD QR payload.
-        if (!inEditable && !isBurst && !isFdPayload) {
-          return;
-        }
-
-        const normalized = normalizeHardwareQrScan(raw);
-        if (!normalized) return;
-
-        e.preventDefault();
-        e.stopPropagation();
-
-        // If cursor happened to sit inside a search/text input during a scanner burst,
-        // clear the raw mangled string out of that input cleanly.
-        if (
-          inEditable &&
-          (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
-        ) {
-          const nativeSetter = Object.getOwnPropertyDescriptor(
-            e.target instanceof HTMLInputElement
-              ? HTMLInputElement.prototype
-              : HTMLTextAreaElement.prototype,
-            'value'
-          )?.set;
-          const currentVal = e.target.value;
-          if (currentVal.endsWith(raw)) {
-            const stripped = currentVal.slice(0, currentVal.length - raw.length);
-            nativeSetter?.call(e.target, stripped);
-            e.target.dispatchEvent(new Event('input', { bubbles: true }));
-          }
-        }
-
-        const wallNow = Date.now();
-        if (
-          lastFiredRef.current.normalized === normalized &&
-          wallNow - lastFiredRef.current.at < dedupeMs
-        ) {
-          return;
-        }
-        lastFiredRef.current = { normalized, at: wallNow };
-
-        const nowDate = new Date();
-        const atLabel = `${String(nowDate.getHours()).padStart(2, '0')}:${String(
-          nowDate.getMinutes()
-        ).padStart(2, '0')}:${String(nowDate.getSeconds()).padStart(2, '0')}`;
-
-        setLastHardwareScan({
-          raw,
-          normalized,
-          atLabel,
-          atMs: wallNow,
-        });
-        setHardwareScanCount((prev) => prev + 1);
-        void onScanRef.current(normalized, raw);
+        flushBuffer(raw, times, inEditable, e.target, e);
         return;
       }
 
       // Accumulate single printable characters
       if (e.key.length === 1) {
         const lastTime = timestampsRef.current[timestampsRef.current.length - 1];
-        // If too much time passed since the previous character, start a fresh burst buffer
-        if (typeof lastTime === 'number' && now - lastTime > 120) {
+        // Allow up to 260ms between characters to handle Bluetooth/2.4GHz HID packet jitter
+        if (typeof lastTime === 'number' && now - lastTime > 260) {
           bufferRef.current = '';
           timestampsRef.current = [];
         }
@@ -164,10 +173,16 @@ export function useHardwareQrScanner({
         if (idleTimerRef.current !== null) {
           window.clearTimeout(idleTimerRef.current);
         }
+        const capturedTarget = e.target;
         idleTimerRef.current = window.setTimeout(() => {
-          bufferRef.current = '';
-          timestampsRef.current = [];
-        }, 420);
+          const raw = bufferRef.current;
+          const times = [...timestampsRef.current];
+          resetBuffer();
+          // Auto-flush complete FD:MEMBER / FD:STAFF / FD:GUEST payloads even if Tera has no Enter suffix
+          if (!inEditable && raw.length >= 10 && looksLikeFitnessDreamsQrPayload(raw)) {
+            flushBuffer(raw, times, false, capturedTarget);
+          }
+        }, 320);
       }
     };
 

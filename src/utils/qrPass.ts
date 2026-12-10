@@ -47,7 +47,17 @@ export function parseMemberQrPayload(rawInput: string): ParsedQrPayload {
     return { valid: false, memberId: null, memberCode: null, raw };
   }
 
-  // Fallback for manual reception entry (e.g. "FD-0042" or "#0042" or direct UID)
+  // Fallback for manual reception entry (e.g. "FD-0042", "#0042", "3986", or direct UID)
+  if (/^\d{1,6}$/.test(raw)) {
+    const padded = raw.length < 4 ? raw.padStart(4, '0') : raw;
+    return {
+      valid: true,
+      memberId: null,
+      memberCode: `FD-${padded}`,
+      raw,
+    };
+  }
+
   const normalizedCode = sanitizeMemberCode(raw);
   if (/^FD-[A-Z0-9\-]{2,28}$/.test(normalizedCode)) {
     return {
@@ -73,11 +83,11 @@ export function parseMemberQrPayload(rawInput: string): ParsedQrPayload {
 /**
  * Matches a parsed FitnessDreams QR payload against a list of members.
  * Checks exact document ID / UID first (ignoring the 'current-user' local placeholder),
- * then falls back to normalized memberCode (e.g. FD-4821) so scans work even if a member
- * opened their QR before local state finished syncing.
+ * then falls back to normalized memberCode (e.g. FD-4821) and numeric code suffix (e.g. 3986)
+ * so scans work even if a member opened their QR before local state finished syncing.
  */
 export function matchMemberForQrPayload<
-  T extends { id: string; uid?: string; memberCode: string },
+  T extends { id: string; uid?: string; memberCode: string; memberNumber?: number },
 >(parsed: ParsedQrPayload, members: T[]): T | null {
   if (!parsed.valid || members.length === 0) return null;
 
@@ -93,6 +103,18 @@ export function matchMemberForQrPayload<
   if (targetCode) {
     const byCode = members.find((m) => sanitizeMemberCode(m.memberCode) === targetCode);
     if (byCode) return byCode;
+
+    // Numeric suffix fallback: "FD-3986" or "FD-0055" matches memberNumber 3986 / 55 or FD-55
+    const codeDigitsMatch = targetCode.match(/^FD-0*(\d{1,6})$/);
+    if (codeDigitsMatch) {
+      const targetNum = Number(codeDigitsMatch[1]);
+      const byNumericCode = members.find((m) => {
+        if (typeof m.memberNumber === 'number' && m.memberNumber === targetNum) return true;
+        const mDigits = sanitizeMemberCode(m.memberCode).match(/^FD-0*(\d{1,6})$/);
+        return Boolean(mDigits && Number(mDigits[1]) === targetNum);
+      });
+      if (byNumericCode) return byNumericCode;
+    }
   }
 
   // Case-insensitive ID fallback (for manual typing of UIDs)

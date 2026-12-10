@@ -22,6 +22,11 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { auth, db, handleFirestoreError, isOwnerEmail, OperationType } from '../firebase';
+import {
+  resolveSmartScanDirection,
+  type AccessDirection,
+  type AccessGateMode,
+} from '../utils/gymOccupancyAnalytics';
 import type {
   AccountingSaleCategory,
   AccountingTransaction,
@@ -236,6 +241,7 @@ export interface LiveAccessLog {
   memberCode: string;
   feeStatus: FeeStatus;
   allowed: boolean;
+  direction?: AccessDirection;
   reason: string;
   scannerLabel: string;
   scannedByUid: string;
@@ -281,6 +287,7 @@ export interface LiveDirectMessageDoc {
 export interface TurnstileScanOutcome {
   found: boolean;
   allowed: boolean;
+  direction?: AccessDirection;
   status: 'granted' | 'blocked_fee_overdue' | 'blocked_admission' | 'scanner_not_connected' | 'unknown_qr';
   title: string;
   message: string;
@@ -290,6 +297,20 @@ export interface TurnstileScanOutcome {
   feeStatus?: FeeStatus;
   streakDays?: number;
   scannedAtLabel: string;
+  logSavedToCloud?: boolean;
+  cloudError?: string;
+  recordedLog?: LiveAccessLog;
+}
+
+/**
+ * Generates a lexicographically descending document ID ("a_<9999999999999-now>_<rand>")
+ * so Firestore's built-in __name__ ascending index ALWAYS returns the newest accessLogs
+ * first with limit(500) — zero manual indexes required on Firestore Enterprise Edition.
+ */
+function buildDescendingAccessLogId(): string {
+  const revTs = String(Math.max(0, 9999999999999 - Date.now())).padStart(13, '0');
+  const rand = Math.random().toString(36).slice(2, 6);
+  return sanitizeId(`a_${revTs}_${rand}`);
 }
 
 function formatTimestampLabel(ts: unknown): { label: string; ms: number } {
@@ -1739,15 +1760,29 @@ export async function setLiveMemberQrBlock(
     memberCode?: string;
     memberName?: string;
     linkedEmailKey?: string;
+    memberEmail?: string;
   }
 ): Promise<{ resolvedMemberId: string; qrBlocked: boolean; qrBlockedReason: string; qrBlockedAtIso: string; qrBlockedBy: string }> {
   const cleanId = sanitizeId(memberId);
   let targetMemberCode = params.memberCode?.trim() ? sanitizeMemberCode(params.memberCode.trim()) : '';
   let targetReceptionSourceId = '';
+  let targetRawEmail =
+    params.memberEmail?.trim() && isValidStaffEmail(params.memberEmail.trim().toLowerCase())
+      ? params.memberEmail.trim().toLowerCase()
+      : '';
   let targetLinkedEmailKey = params.linkedEmailKey?.trim()
     ? sanitizeId(params.linkedEmailKey.trim().toLowerCase())
     : '';
+  if (!targetLinkedEmailKey && targetRawEmail) {
+    targetLinkedEmailKey = normalizeMemberEmailKey(targetRawEmail);
+  }
   let targetName = params.memberName?.trim() || '';
+  let targetTier: MembershipTier = 'Normal';
+  let targetGoal = 'Entrenamiento';
+  let targetFeeStatus: FeeStatus = 'al-dia';
+  let targetMonthlyFee = 44;
+  let targetCoach = 'Javi Busta';
+  let targetPhone = '600 000 000';
 
   try {
     const initialSnap = await getDoc(doc(db, 'members', cleanId));
@@ -1764,6 +1799,29 @@ export async function setLiveMemberQrBlock(
       }
       if (!targetName && typeof d.name === 'string' && d.name.trim()) {
         targetName = d.name.trim();
+      }
+      targetTier = normalizeMembershipTier(d.tier);
+      if (typeof d.goal === 'string' && d.goal.trim()) targetGoal = d.goal.trim();
+      targetFeeStatus = normalizeFeeStatus(d.feeStatus);
+      if (typeof d.monthlyFee === 'number') targetMonthlyFee = d.monthlyFee;
+      if (typeof d.assignedCoach === 'string' && d.assignedCoach.trim()) {
+        targetCoach = d.assignedCoach.trim();
+      }
+    }
+    if (!targetRawEmail || !targetLinkedEmailKey) {
+      const privateSnap = await getDoc(doc(db, 'members', cleanId, 'private', 'contact')).catch(() => null);
+      if (privateSnap && privateSnap.exists()) {
+        const pd = privateSnap.data();
+        const rawPrivateEmail = typeof pd.email === 'string' ? pd.email.trim().toLowerCase() : '';
+        if (rawPrivateEmail && isValidStaffEmail(rawPrivateEmail)) {
+          if (!targetRawEmail) targetRawEmail = rawPrivateEmail;
+          if (!targetLinkedEmailKey) {
+            targetLinkedEmailKey = normalizeMemberEmailKey(rawPrivateEmail);
+          }
+        }
+        if (typeof pd.phone === 'string' && pd.phone.trim()) {
+          targetPhone = pd.phone.trim();
+        }
       }
     }
   } catch {
@@ -1924,12 +1982,35 @@ export async function setLiveMemberQrBlock(
     await Promise.allSettled([
       syncExistingMemberEmailLinkFromMemberId(resolvedId, linkPatch),
       ...(resolvedId !== cleanId ? [syncExistingMemberEmailLinkFromMemberId(cleanId, linkPatch)] : []),
-      ...Array.from(emailKeysToUpdate).map((ek) =>
-        updateDoc(doc(db, 'memberEmailLinks', ek), {
-          ...linkPatch,
-          updatedAt: serverTimestamp(),
-        })
-      ),
+      ...Array.from(emailKeysToUpdate).map(async (ek) => {
+        try {
+          await updateDoc(doc(db, 'memberEmailLinks', ek), {
+            ...linkPatch,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // If this legacy member did not have a memberEmailLinks doc yet, create it now and apply the block patch
+          if (targetRawEmail && normalizeMemberEmailKey(targetRawEmail) === ek) {
+            await upsertMemberEmailLink({
+              email: targetRawEmail,
+              memberId: resolvedId,
+              claimedByUid: !resolvedId.startsWith('pilot_') ? resolvedId : undefined,
+              memberCode: targetMemberCode || 'FD-0001',
+              name: targetName || 'Socio',
+              phone: targetPhone,
+              tier: targetTier,
+              goal: targetGoal,
+              feeStatus: targetFeeStatus,
+              monthlyFee: targetMonthlyFee,
+              assignedCoach: targetCoach,
+            });
+            await updateDoc(doc(db, 'memberEmailLinks', ek), {
+              ...linkPatch,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }),
     ]);
 
     return {
@@ -2072,6 +2153,8 @@ export async function verifyAndLogTurnstileScan(params: {
   accountingTransactions?: AccountingTransaction[];
   localGuestPasses?: GuestPass[];
   onLocalGuestPassConsumed?: (passId: string, usedAtIso: string) => void;
+  gateMode?: AccessGateMode;
+  recentAccessLogs?: LiveAccessLog[];
 }): Promise<TurnstileScanOutcome> {
   const now = new Date();
   const scannedAtLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
@@ -2124,7 +2207,7 @@ export async function verifyAndLogTurnstileScan(params: {
     const usedAtIso = now.toISOString();
 
     if (passFromFirestore && params.scannerUser && params.isLiveAdmin) {
-      const logId = sanitizeId(`log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+      const logId = buildDescendingAccessLogId();
       const scannerUid = sanitizeId(params.scannerUser.uid);
       const batch = writeBatch(db);
       if (guestEval.allowed) {
@@ -2142,6 +2225,7 @@ export async function verifyAndLogTurnstileScan(params: {
         memberCode: sanitizeMemberCode(matchedPass.code),
         feeStatus: guestEval.allowed ? 'al-dia' : 'pendiente',
         allowed: guestEval.allowed,
+        direction: params.gateMode === 'salida' ? 'salida' : 'entrada',
         reason: clampText(guestEval.title, 200),
         scannerLabel: clampText(params.scannerLabel, 80, 'Móvil Lector Torno'),
         scannedByUid: scannerUid,
@@ -2317,16 +2401,25 @@ export async function verifyAndLogTurnstileScan(params: {
   // sharing memberCode / linkedEmailKey / receptionSourceId / full name, enforce the block strictly!
   if (!matchedMember.qrBlocked) {
     const normMatchedName = normalizeIdentityText(matchedMember.name);
+    const normMatchedEmail = matchedMember.email?.trim().toLowerCase() || '';
+    const normMatchedEmailKey =
+      matchedMember.linkedEmailKey ||
+      (normMatchedEmail && isValidStaffEmail(normMatchedEmail)
+        ? normalizeMemberEmailKey(normMatchedEmail)
+        : '');
     const blockedSibling = params.localFallbackMembers.find((m) => {
       if (!m.qrBlocked) return false;
       if (m.id === matchedMember!.id || m.uid === matchedMember!.uid) return true;
       if (matchedMember!.receptionSourceId && m.id === matchedMember!.receptionSourceId) return true;
       if (m.receptionSourceId && m.receptionSourceId === matchedMember!.id) return true;
-      if (
-        matchedMember!.linkedEmailKey &&
-        m.linkedEmailKey &&
-        m.linkedEmailKey === matchedMember!.linkedEmailKey
-      ) {
+      const mEmail = m.email?.trim().toLowerCase() || '';
+      const mEmailKey =
+        m.linkedEmailKey ||
+        (mEmail && isValidStaffEmail(mEmail) ? normalizeMemberEmailKey(mEmail) : '');
+      if (normMatchedEmailKey && mEmailKey && mEmailKey === normMatchedEmailKey) {
+        return true;
+      }
+      if (normMatchedEmail && mEmail && mEmail === normMatchedEmail) {
         return true;
       }
       if (
@@ -2384,6 +2477,15 @@ export async function verifyAndLogTurnstileScan(params: {
     };
   }
 
+  // Determine whether this scan is an ENTRY ('entrada') or EXIT ('salida') using the same member QR!
+  const resolvedDirection: AccessDirection = resolveSmartScanDirection({
+    mode: params.gateMode ?? 'auto',
+    memberId: matchedMember.id,
+    memberCode: matchedMember.memberCode,
+    recentLogs: params.recentAccessLogs ?? [],
+    nowMs: now.getTime(),
+  });
+
   const baseEvaluation = evaluateTurnstileAccess(
     matchedMember.feeStatus,
     matchedMember.paidUntilDateIso,
@@ -2407,7 +2509,15 @@ export async function verifyAndLogTurnstileScan(params: {
   let evaluation = baseEvaluation;
   let updatedPacksAfterScan: ActivityPack[] | undefined;
 
-  if (baseEvaluation.allowed && tokenCheck.hasGymPass) {
+  if (resolvedDirection === 'salida') {
+    // Exit door ALWAYS opens so a member is never trapped inside the gym, and subtracts 1 from live occupancy.
+    evaluation = {
+      allowed: true,
+      status: 'granted',
+      title: 'SALIDA REGISTRADA · PUERTA ABIERTA',
+      message: 'Salida confirmada. Aforo actualizado (-1) en Estadísticas.',
+    };
+  } else if (baseEvaluation.allowed && tokenCheck.hasGymPass) {
     if (tokenCheck.consumed) {
       updatedPacksAfterScan = tokenCheck.updated;
       evaluation = {
@@ -2425,61 +2535,96 @@ export async function verifyAndLogTurnstileScan(params: {
     }
   }
 
-  // 3. Persist immutable access log & update check-in stats (and Toro con Mancuernas deduction) in Firestore
-  if (cameFromFirestore && params.scannerUser && params.isLiveAdmin) {
-    const logId = sanitizeId(`log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
-    const scannerUid = sanitizeId(params.scannerUser.uid);
+  // 3. Persist immutable access log FIRST as a standalone guaranteed write (never rolled back by a legacy member doc!),
+  // then update member check-in stats separately on allowed ENTRY scans.
+  const logId = buildDescendingAccessLogId();
+  const scannerUid = params.scannerUser ? sanitizeId(params.scannerUser.uid) : 'local_scanner';
+  const cleanScannerLabel = clampText(params.scannerLabel, 80, 'Lector Tera HW0001');
+  const cleanReason = clampText(evaluation.title, 200, resolvedDirection === 'salida' ? 'SALIDA REGISTRADA' : 'ACCESO');
+  let logSavedToCloud = false;
+  let cloudError: string | undefined;
+
+  const canWriteCloudLog =
+    Boolean(params.scannerUser && params.isLiveAdmin) &&
+    !matchedMember.id.startsWith('demo_') &&
+    !matchedMember.id.startsWith('local_') &&
+    (cameFromFirestore || Boolean(matchedMember.id));
+
+  if (canWriteCloudLog) {
     const logRef = doc(db, 'accessLogs', logId);
-    const memberRef = doc(db, 'members', sanitizeId(matchedMember.id));
-
     try {
-      const batch = writeBatch(db);
-      batch.set(logRef, {
-        memberId: sanitizeId(matchedMember.id),
-        memberUid: sanitizeId(matchedMember.uid),
-        memberName: clampText(matchedMember.name, 100, 'Socio'),
-        memberCode: sanitizeMemberCode(matchedMember.memberCode),
-        feeStatus: effectiveScannedFeeStatus,
-        allowed: evaluation.allowed,
-        reason: clampText(evaluation.title, 200),
-        scannerLabel: clampText(params.scannerLabel, 80, 'Móvil Lector Torno'),
-        scannedByUid: scannerUid,
-        createdAt: serverTimestamp(),
-      });
-
-      if (evaluation.allowed) {
-        const memberUpdate: Record<string, unknown> = {
-          daysSinceLastVisit: 0,
-          streakDays: matchedMember.streakDays + 1,
-          totalCheckIns: matchedMember.totalCheckIns + 1,
-          lastCheckInLabel: clampText(`Hoy ${scannedAtLabel}`, 64),
-          outreachStatus:
-            matchedMember.outreachStatus === 'contactado'
-              ? 'reactivado'
-              : matchedMember.outreachStatus,
-          updatedAt: serverTimestamp(),
-        };
-        if (updatedPacksAfterScan) {
-          memberUpdate.activityPacks = updatedPacksAfterScan.slice(0, 6).map((p) => ({
-            discipline: p.discipline,
-            packName: clampText(p.packName, 80, 'Bono Toro'),
-            totalClasses: Math.max(1, Math.min(50, Math.round(p.totalClasses))),
-            usedClasses: Math.max(0, Math.min(50, Math.round(p.usedClasses))),
-            avatarUrl: clampText(p.avatarUrl, 160, TORO_MANCUERNAS_AVATAR_URL),
-          }));
-        }
-        batch.update(memberRef, memberUpdate);
-      }
-
-      await withCloudWriteTimeout(batch.commit(), 'registrar paso en el torno', 6000);
+      await withCloudWriteTimeout(
+        setDoc(logRef, {
+          memberId: sanitizeId(matchedMember.id),
+          memberUid: sanitizeId(matchedMember.uid || matchedMember.id),
+          memberName: clampText(matchedMember.name, 100, 'Socio'),
+          memberCode: sanitizeMemberCode(matchedMember.memberCode),
+          feeStatus: effectiveScannedFeeStatus,
+          allowed: evaluation.allowed,
+          direction: resolvedDirection,
+          reason: cleanReason,
+          scannerLabel: cleanScannerLabel,
+          scannedByUid: scannerUid,
+          createdAt: serverTimestamp(),
+        }),
+        'registrar paso en el torno',
+        6000
+      );
+      logSavedToCloud = true;
     } catch (error) {
-      console.warn(`[FitnessDreams] Aviso guardando historial de acceso ${logId}:`, error);
+      console.error(`[FitnessDreams] Error guardando historial de acceso ${logId}:`, error);
+      cloudError = formatFirestoreErrorMessage(error, 'guardar el paso en el torno');
+    }
+
+    // Update member check-in stats independently so a legacy member field can NEVER abort the accessLog write!
+    if (resolvedDirection === 'entrada' && evaluation.allowed) {
+      const memberRef = doc(db, 'members', sanitizeId(matchedMember.id));
+      const memberUpdate: Record<string, unknown> = {
+        daysSinceLastVisit: 0,
+        streakDays: matchedMember.streakDays + 1,
+        totalCheckIns: matchedMember.totalCheckIns + 1,
+        lastCheckInLabel: clampText(`Hoy ${scannedAtLabel}`, 64),
+        outreachStatus:
+          matchedMember.outreachStatus === 'contactado'
+            ? 'reactivado'
+            : matchedMember.outreachStatus,
+        updatedAt: serverTimestamp(),
+      };
+      if (updatedPacksAfterScan) {
+        memberUpdate.activityPacks = updatedPacksAfterScan.slice(0, 6).map((p) => ({
+          discipline: p.discipline,
+          packName: clampText(p.packName, 80, 'Bono Toro'),
+          totalClasses: Math.max(1, Math.min(50, Math.round(p.totalClasses))),
+          usedClasses: Math.max(0, Math.min(50, Math.round(p.usedClasses))),
+          avatarUrl: clampText(p.avatarUrl, 160, TORO_MANCUERNAS_AVATAR_URL),
+        }));
+      }
+      void updateDoc(memberRef, memberUpdate).catch((err) => {
+        console.warn(`[FitnessDreams] Aviso actualizando contadores del socio tras entrada:`, err);
+      });
     }
   }
+
+  const recordedLog: LiveAccessLog = {
+    id: logId,
+    memberId: sanitizeId(matchedMember.id),
+    memberUid: sanitizeId(matchedMember.uid || matchedMember.id),
+    memberName: clampText(matchedMember.name, 100, 'Socio'),
+    memberCode: sanitizeMemberCode(matchedMember.memberCode),
+    feeStatus: effectiveScannedFeeStatus,
+    allowed: evaluation.allowed,
+    direction: resolvedDirection,
+    reason: cleanReason,
+    scannerLabel: cleanScannerLabel,
+    scannedByUid: scannerUid,
+    createdAtLabel: scannedAtLabel,
+    createdAtMs: now.getTime(),
+  };
 
   return {
     found: true,
     allowed: evaluation.allowed,
+    direction: resolvedDirection,
     status: evaluation.status,
     title: evaluation.title,
     message: evaluation.message,
@@ -2487,9 +2632,78 @@ export async function verifyAndLogTurnstileScan(params: {
     memberCode: matchedMember.memberCode,
     tier: matchedMember.tier,
     feeStatus: matchedMember.feeStatus,
-    streakDays: evaluation.allowed ? matchedMember.streakDays + 1 : matchedMember.streakDays,
+    streakDays:
+      resolvedDirection === 'entrada' && evaluation.allowed
+        ? matchedMember.streakDays + 1
+        : matchedMember.streakDays,
     scannedAtLabel,
+    logSavedToCloud,
+    cloudError,
+    recordedLog,
   };
+}
+
+/**
+ * Records a manual exit from Estadísticas ("En sala ahora mismo") if a member walked out
+ * without scanning their QR, keeping real-time occupancy accurate.
+ */
+export async function recordManualMemberExit(params: {
+  memberId: string;
+  memberUid: string;
+  memberName: string;
+  memberCode: string;
+  scannerUser: User | null;
+  isLiveAdmin: boolean;
+}): Promise<LiveAccessLog> {
+  const now = new Date();
+  const scannedAtLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
+    now.getMinutes()
+  ).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+  const logId = buildDescendingAccessLogId();
+  const scannerUid = params.scannerUser ? sanitizeId(params.scannerUser.uid) : 'local_admin';
+
+  const record: LiveAccessLog = {
+    id: logId,
+    memberId: sanitizeId(params.memberId),
+    memberUid: sanitizeId(params.memberUid || params.memberId),
+    memberName: clampText(params.memberName, 100, 'Socio'),
+    memberCode: sanitizeMemberCode(params.memberCode),
+    feeStatus: 'al-dia',
+    allowed: true,
+    direction: 'salida',
+    reason: 'SALIDA MANUAL (RECEPCIÓN)',
+    scannerLabel: 'Control de Aforo (Dirección)',
+    scannedByUid: scannerUid,
+    createdAtLabel: scannedAtLabel,
+    createdAtMs: now.getTime(),
+  };
+
+  if (
+    params.scannerUser &&
+    params.isLiveAdmin &&
+    !params.memberId.startsWith('demo_') &&
+    !params.memberId.startsWith('local_')
+  ) {
+    await withCloudWriteTimeout(
+      setDoc(doc(db, 'accessLogs', logId), {
+        memberId: record.memberId,
+        memberUid: record.memberUid,
+        memberName: record.memberName,
+        memberCode: record.memberCode,
+        feeStatus: record.feeStatus,
+        allowed: true,
+        direction: 'salida',
+        reason: record.reason,
+        scannerLabel: record.scannerLabel,
+        scannedByUid: scannerUid,
+        createdAt: serverTimestamp(),
+      }),
+      'registrar salida manual en control de aforo',
+      6000
+    );
+  }
+
+  return record;
 }
 
 /**
@@ -2894,9 +3108,13 @@ export function subscribeLiveAccessLogs(
   onData: (logs: LiveAccessLog[]) => void
 ): Unsubscribe {
   const path = 'accessLogs';
+  // Firestore Enterprise Edition does NOT auto-create single-field descending indexes.
+  // Because new accessLogs use reverse-timestamp IDs ("a_<9999999999999-now>_<rand>"),
+  // the built-in __name__ ascending query with limit(500) ALWAYS returns newest scans first
+  // with ZERO manual indexes needed.
   const q = isAdminUser
-    ? query(collection(db, path), limit(60))
-    : query(collection(db, path), where('memberUid', '==', sanitizeId(uid)), limit(25));
+    ? query(collection(db, path), limit(500))
+    : query(collection(db, path), where('memberUid', '==', sanitizeId(uid)), limit(40));
 
   return onSnapshot(
     q,
@@ -2913,6 +3131,7 @@ export function subscribeLiveAccessLogs(
             memberCode: String(d.memberCode ?? '—'),
             feeStatus: normalizeFeeStatus(d.feeStatus),
             allowed: Boolean(d.allowed),
+            direction: d.direction === 'salida' ? ('salida' as const) : ('entrada' as const),
             reason: String(d.reason ?? ''),
             scannerLabel: String(d.scannerLabel ?? 'Lector Torno'),
             scannedByUid: String(d.scannedByUid ?? ''),
@@ -2920,8 +3139,7 @@ export function subscribeLiveAccessLogs(
             createdAtMs: ts.ms,
           };
         })
-        .sort((a, b) => b.createdAtMs - a.createdAtMs)
-        .slice(0, 40);
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
       onData(list);
     },
     (error) => {

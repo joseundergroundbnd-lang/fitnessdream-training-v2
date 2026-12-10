@@ -25,6 +25,7 @@ import {
   Printer,
   QrCode,
   Receipt,
+  RefreshCw,
   Search,
   Send,
   ShieldAlert,
@@ -33,6 +34,8 @@ import {
   Timer,
   Trash2,
   Trophy,
+  Usb,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -45,7 +48,14 @@ import {
   TELJU_LOGO_URL,
 } from '../data/seedData';
 import { buildStandaloneInstallUrl } from '../utils/appIdentity';
+import { useHardwareQrScanner } from '../hooks/useHardwareQrScanner';
+import {
+  computeLiveOccupancy,
+  type AccessGateMode,
+  type InsideMemberPresence,
+} from '../utils/gymOccupancyAnalytics';
 import { ClassAttendanceAnalyticsPanel } from './ClassAttendanceAnalyticsPanel';
+import { GymOccupancyAnalyticsPanel } from './GymOccupancyAnalyticsPanel';
 import type {
   AccountingTransaction,
   ActivityPack,
@@ -320,7 +330,11 @@ interface AdminDashboardViewProps {
   ) => Promise<{ savedToCloud: boolean; locker: GymLocker }>;
   onOpenGestionVideoTutorial?: () => void;
   onOpenScannerVideoTutorial?: () => void;
-  onHardwareAccessScan?: (rawQr: string) => Promise<TurnstileScanOutcome | null>;
+  onHardwareAccessScan?: (
+    rawQr: string,
+    gateMode?: AccessGateMode
+  ) => Promise<TurnstileScanOutcome | null>;
+  onManualMemberExit?: (member: InsideMemberPresence) => Promise<void> | void;
   privacyRequests?: PrivacyArcoRequest[];
   onUpdatePrivacyRequestStatus?: (params: {
     requestId: string;
@@ -421,6 +435,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onOpenGestionVideoTutorial,
   onOpenScannerVideoTutorial,
   onHardwareAccessScan,
+  onManualMemberExit,
   privacyRequests = [],
   onUpdatePrivacyRequestStatus,
   guestPasses = [],
@@ -443,6 +458,110 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [copiedCoachLink, setCopiedCoachLink] = useState<
     'coach-javi' | 'coach-joel' | 'coach-miguel' | 'coach-jiujitsu' | 'coach-boxeo' | null
   >(null);
+
+  // Global Tera HW0001 Access Control (active across ALL Dirección tabs: Altas, TPV, Usuarios, Estadísticas...)
+  const [globalTeraEnabled, setGlobalTeraEnabled] = useState<boolean>(true);
+  const [globalGateMode, setGlobalGateMode] = useState<AccessGateMode>('auto');
+  const [manualScanCode, setManualScanCode] = useState<string>('');
+  const [isScanningManual, setIsScanningManual] = useState<boolean>(false);
+  const [globalTeraFeedback, setGlobalTeraFeedback] = useState<{
+    tone: 'ok' | 'exit' | 'err' | 'warn';
+    title: string;
+    detail: string;
+    atLabel: string;
+    savedNote?: string;
+  } | null>(null);
+
+  const liveOccupancyNow = useMemo(
+    () => computeLiveOccupancy(liveAccessLogs),
+    [liveAccessLogs]
+  );
+
+  const playGlobalTeraBeep = (tone: 'ok' | 'exit' | 'err') => {
+    if (typeof window === 'undefined') return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const freqs =
+        tone === 'ok' ? [880, 1320] : tone === 'exit' ? [1046, 784] : [240, 210];
+      freqs.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = tone === 'err' ? 'sawtooth' : 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.11);
+        gain.gain.exponentialRampToValueAtTime(0.22, now + idx * 0.11 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.18);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.11);
+        osc.stop(now + idx * 0.11 + 0.2);
+      });
+      window.setTimeout(() => {
+        void ctx.close().catch(() => {});
+      }, 600);
+    } catch {
+      // ignore autoplay audio block
+    }
+  };
+
+  const triggerGlobalHardwareAccessScan = async (rawPayload: string) => {
+    const trimmed = rawPayload.trim();
+    if (!trimmed || !onHardwareAccessScan) return;
+    setIsScanningManual(true);
+    try {
+      const outcome = await onHardwareAccessScan(trimmed, globalGateMode);
+      if (!outcome) return;
+      const isExit = outcome.allowed && outcome.direction === 'salida';
+      playGlobalTeraBeep(outcome.allowed ? (isExit ? 'exit' : 'ok') : 'err');
+      setGlobalTeraFeedback({
+        tone: !outcome.allowed
+          ? outcome.status === 'blocked_fee_overdue' || outcome.status === 'blocked_admission'
+            ? 'err'
+            : 'warn'
+          : isExit
+            ? 'exit'
+            : 'ok',
+        title: outcome.title,
+        detail: `${outcome.memberName} (${outcome.memberCode}) · ${outcome.message}`,
+        atLabel: outcome.scannedAtLabel,
+        savedNote:
+          outcome.found && outcome.logSavedToCloud === false
+            ? outcome.cloudError
+              ? `Aviso nube: ${outcome.cloudError}`
+              : 'Aviso: guardado solo en pantalla (revisa que estés conectado con tu correo de Dirección).'
+            : outcome.found && outcome.logSavedToCloud
+              ? 'Guardado en Registro del Torno y Aforo en directo.'
+              : undefined,
+      });
+    } catch (err) {
+      playGlobalTeraBeep('err');
+      setGlobalTeraFeedback({
+        tone: 'err',
+        title: 'ERROR LEYENDO QR CON TERA',
+        detail: err instanceof Error ? err.message : 'No se pudo validar el código ahora mismo.',
+        atLabel: new Date().toLocaleTimeString('es-ES', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+      });
+    } finally {
+      setIsScanningManual(false);
+    }
+  };
+
+  const { lastHardwareScan: globalLastTeraScan, hardwareScanCount: globalTeraScanCount } =
+    useHardwareQrScanner({
+      enabled: globalTeraEnabled && Boolean(onHardwareAccessScan),
+      onScan: (normalized) => {
+        void triggerGlobalHardwareAccessScan(normalized);
+      },
+    });
 
   const handleJumpToAuthorizedEmails = () => {
     setSubtab('recepcion');
@@ -779,9 +898,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             className="w-12 h-12 rounded-xl object-cover border-2 border-amber-400/75 shadow-[0_0_18px_rgba(251,191,36,0.3)] shrink-0"
           />
           <div className="min-w-0">
-            <p className="text-xs font-black uppercase tracking-wider text-amber-300">
-              APP DIRECCIÓN Y RECEPCIÓN · FITNESSDREAMS BENIDORM
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs font-black uppercase tracking-wider text-amber-300">
+                APP DIRECCIÓN Y RECEPCIÓN · FITNESSDREAMS BENIDORM
+              </p>
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/40 text-[10px] font-mono font-bold text-emerald-300">
+                v10.12 · Tera + Aforo
+              </span>
+            </div>
             <h1 className="text-xl sm:text-2xl font-bold text-white truncate">
               Gestión del Club, Altas, Empleados y Estadísticas
             </h1>
@@ -789,6 +913,31 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              void (async () => {
+                try {
+                  if ('serviceWorker' in navigator) {
+                    const regs = await navigator.serviceWorker.getRegistrations();
+                    await Promise.all(regs.map((r) => r.unregister()));
+                  }
+                  if ('caches' in window) {
+                    const keys = await caches.keys();
+                    await Promise.all(keys.map((k) => caches.delete(k)));
+                  }
+                } catch {
+                  // ignore cache cleanup errors
+                }
+                window.location.reload();
+              })();
+            }}
+            title="Forzar descarga de la última versión publicada en Vercel/GitHub"
+            className="min-h-[42px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-emerald-300" />
+            Actualizar app
+          </button>
           {onOpenScannerVideoTutorial && (
             <button
               type="button"
@@ -809,6 +958,168 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* GLOBAL TERA HW0001 ACCESS BAR (ACTIVE ON EVERY DIRECCIÓN TAB + ENTRY/EXIT SMART MODE) */}
+      {onHardwareAccessScan && (
+        <div className="rounded-2xl bg-[#08131E] border border-[#00A8FF]/40 p-3.5 sm:p-4 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  globalTeraEnabled
+                    ? 'bg-[#00A8FF]/20 text-[#33C1FF]'
+                    : 'bg-white/5 text-slate-400'
+                }`}
+              >
+                <Usb className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-black text-white">
+                    Control de Acceso Tera HW0001
+                  </span>
+                  <span
+                    className={`text-[11px] font-bold ${
+                      globalTeraEnabled ? 'text-emerald-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {globalTeraEnabled ? '● Escuchando en toda Dirección' : '○ En pausa'}
+                    {globalTeraScanCount > 0 ? ` · ${globalTeraScanCount} lecturas` : ''}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 truncate">
+                  {globalLastTeraScan
+                    ? `Último QR: ${globalLastTeraScan.normalized} (${globalLastTeraScan.atLabel})`
+                    : 'Pasa el QR del socio por el lector Tera estés en la pestaña que estés. Mismo QR sirve para entrar y salir.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Live Occupancy Shortcut */}
+              <button
+                type="button"
+                onClick={() => setSubtab('estadisticas')}
+                className="min-h-[36px] px-3 rounded-xl bg-[#060910] border border-[#00A8FF]/40 text-xs font-bold text-white flex items-center gap-1.5 hover:border-[#00A8FF] cursor-pointer"
+                title="Ver Aforo en Directo y Horas Críticas"
+              >
+                <Users className="w-3.5 h-3.5 text-[#33C1FF]" />
+                <span>Aforo ahora:</span>
+                <span className="font-mono font-black text-[#33C1FF]">
+                  {liveOccupancyNow.currentCount}
+                </span>
+              </button>
+
+              {/* Entry / Exit Door Mode Selector */}
+              <div
+                className="inline-flex rounded-xl bg-[#060910] border border-white/12 p-0.5"
+                role="group"
+                aria-label="Modo de puerta Entrada o Salida"
+              >
+                {(
+                  [
+                    { id: 'auto', label: 'Auto (E/S)' },
+                    { id: 'entrada', label: 'Solo Entrada' },
+                    { id: 'salida', label: 'Solo Salida' },
+                  ] as const
+                ).map((modeOpt) => (
+                  <button
+                    key={modeOpt.id}
+                    type="button"
+                    onClick={() => setGlobalGateMode(modeOpt.id)}
+                    className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                      globalGateMode === modeOpt.id
+                        ? modeOpt.id === 'salida'
+                          ? 'bg-sky-400 text-[#04070D]'
+                          : 'bg-emerald-400 text-[#04070D]'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {modeOpt.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Quick Manual Test Input (e.g. 3986 or FD-3986) */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!manualScanCode.trim()) return;
+                  void triggerGlobalHardwareAccessScan(manualScanCode);
+                  setManualScanCode('');
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={manualScanCode}
+                  onChange={(e) => setManualScanCode(e.target.value)}
+                  placeholder="Probar Nº o QR (ej. 3986)"
+                  className="w-40 min-h-[36px] rounded-xl bg-[#060910] border border-white/15 px-2.5 text-xs font-mono text-white placeholder:text-slate-500"
+                />
+                <button
+                  type="submit"
+                  disabled={isScanningManual || !manualScanCode.trim()}
+                  className="min-h-[36px] px-3 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-40 text-[#04070D] text-[11px] font-black cursor-pointer whitespace-nowrap"
+                >
+                  Probar
+                </button>
+              </form>
+
+              <button
+                type="button"
+                onClick={() => setGlobalTeraEnabled((v) => !v)}
+                className={`min-h-[36px] px-3 rounded-xl border text-[11px] font-black cursor-pointer whitespace-nowrap ${
+                  globalTeraEnabled
+                    ? 'bg-emerald-500/18 border-emerald-400/55 text-emerald-200'
+                    : 'bg-white/5 border-white/15 text-slate-400'
+                }`}
+              >
+                {globalTeraEnabled ? 'Pistola ON' : 'Pistola OFF'}
+              </button>
+            </div>
+          </div>
+
+          {globalTeraFeedback && (
+            <div
+              role="status"
+              aria-live="assertive"
+              className={`rounded-xl px-3.5 py-2.5 border flex items-start justify-between gap-2 text-xs ${
+                globalTeraFeedback.tone === 'ok'
+                  ? 'bg-emerald-950/65 border-emerald-400/60 text-emerald-100'
+                  : globalTeraFeedback.tone === 'exit'
+                    ? 'bg-sky-950/65 border-sky-400/60 text-sky-100'
+                    : globalTeraFeedback.tone === 'err'
+                      ? 'bg-rose-950/70 border-rose-500/65 text-rose-100'
+                      : 'bg-amber-950/65 border-amber-400/55 text-amber-100'
+              }`}
+            >
+              <div className="min-w-0">
+                <p className="font-black">
+                  {globalTeraFeedback.title}{' '}
+                  <span className="font-mono font-normal opacity-80">
+                    · {globalTeraFeedback.atLabel}
+                  </span>
+                </p>
+                <p className="text-[11px] opacity-90 mt-0.5">{globalTeraFeedback.detail}</p>
+                {globalTeraFeedback.savedNote && (
+                  <p className="text-[11px] font-semibold mt-0.5 opacity-95">
+                    {globalTeraFeedback.savedNote}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setGlobalTeraFeedback(null)}
+                aria-label="Cerrar aviso del lector Tera"
+                className="opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* CLEAN 6-TAB NAVIGATION (NO Rutinas, NO Chat Coach, NO Cartel/PDF/Vídeo) */}
       <div
@@ -952,6 +1263,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           onOpenGestionVideoTutorial={onOpenGestionVideoTutorial}
           onOpenScannerVideoTutorial={onOpenScannerVideoTutorial}
           onHardwareAccessScan={onHardwareAccessScan}
+          externalHardwareScannerActive={globalTeraEnabled}
+          externalGateMode={globalGateMode}
+          onChangeExternalGateMode={setGlobalGateMode}
           onRefreshCloudSync={onRefreshLiveMembers}
           isRefreshingCloud={isRefreshingMembers}
           onSignInGoogle={onSignInGoogle}
@@ -2343,69 +2657,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         />
       )}
 
-      {/* TAB 5: ESTADÍSTICAS, ASISTENCIA DÍA/SEMANA/MES, CLASES <20%, MÁS DEMANDADAS Y HORAS PICO */}
+      {/* TAB 5: ESTADÍSTICAS, AFORO EN DIRECTO, HORAS CRÍTICAS, REGISTRO DEL TORNO Y CLASES */}
       {subtab === 'estadisticas' && (
         <div className="space-y-6">
-          {/* REGISTRO DEL TORNO EN DIRECTO (movido desde Altas) */}
-          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                  <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                  Registro del Torno en Directo
-                </h3>
-                <p className="text-xs text-slate-400">
-                  Últimos accesos QR validados desde el lector Tera, torno o móvil lector
-                </p>
-              </div>
-              <span className="px-3 py-1 rounded-xl bg-white/5 border border-white/10 text-xs font-mono text-slate-300">
-                {liveAccessLogs.length} registros
-              </span>
-            </div>
-
-            {liveAccessLogs.length === 0 ? (
-              <p className="text-xs text-slate-400 py-4 border-t border-white/8">
-                Aún no hay pasos registrados hoy. Cuando escanees un socio desde el Lector QR
-                aparecerá aquí en tiempo real.
-              </p>
-            ) : (
-              <div className="divide-y divide-white/8 border-t border-white/8 max-h-96 overflow-y-auto">
-                {liveAccessLogs.slice(0, 30).map((log) => (
-                  <div
-                    key={log.id}
-                    className="py-3 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {log.allowed ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      ) : (
-                        <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
-                      )}
-                      <div className="min-w-0">
-                        <p className="font-semibold text-white truncate">
-                          {log.memberName}{' '}
-                          <span className="font-mono text-slate-400">· {log.memberCode}</span>
-                        </p>
-                        <p className="text-[11px] text-slate-400 truncate">
-                          {log.reason} · {log.scannerLabel}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span
-                        className={`font-bold ${
-                          log.allowed ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
-                      >
-                        {log.allowed ? 'ENTRA' : 'BLOQUEADO'}
-                      </span>
-                      <p className="text-[11px] font-mono text-slate-500">{log.createdAtLabel}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          {/* AFORO ACTUAL EN SALA, HORAS CRÍTICAS DE PERSONAL Y REGISTRO DEL TORNO EN DIRECTO */}
+          <GymOccupancyAnalyticsPanel
+            liveAccessLogs={liveAccessLogs}
+            onManualMemberExit={onManualMemberExit}
+          />
 
           {/* SHARED LIVE CLASS ATTENDANCE ANALYTICS (Same real-time data as Jiu-Jitsu & Boxeo coach apps) */}
           <ClassAttendanceAnalyticsPanel

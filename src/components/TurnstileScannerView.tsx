@@ -48,6 +48,7 @@ import {
   parseStaffQrPayload,
 } from '../utils/direccionLogic';
 import { resolveEffectiveFeeStatus } from '../utils/gymLogic';
+import type { AccessGateMode } from '../utils/gymOccupancyAnalytics';
 import { BOOTSTRAPPED_OWNER_EMAIL, OFFICIAL_GYM_EMAIL } from '../firebase';
 
 export interface StaffQrClockResult {
@@ -199,6 +200,12 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
   onExitScanner,
 }) => {
   const [scannerMode, setScannerMode] = useState<ScannerMode>('acceso');
+  const [gateMode, setGateMode] = useState<AccessGateMode>(() => {
+    if (typeof window === 'undefined') return 'auto';
+    const door = new URLSearchParams(window.location.search).get('door')?.toLowerCase();
+    if (door === 'entrada' || door === 'salida') return door;
+    return 'auto';
+  });
   const [purchaseCategory, setPurchaseCategory] = useState<PurchasePointCategory>('Fit Café');
   const [purchaseEuros, setPurchaseEuros] = useState<string>('5');
   const [manualPointsOverride, setManualPointsOverride] = useState<number | null>(50);
@@ -302,17 +309,28 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
         }
 
         // MODE 1B: MEMBER OR SINGLE-USE COURTESY PASS TURNSTILE ACCESS
+        const gateTag =
+          gateMode === 'entrada'
+            ? 'Puerta Entrada'
+            : gateMode === 'salida'
+              ? 'Puerta Salida'
+              : 'Auto E/S';
         const outcome = await verifyAndLogTurnstileScan({
           rawQr: trimmed,
           scannerLabel:
-            sourceLabel ||
-            (facingMode === 'user' ? 'Móvil Torno (Frontal)' : 'Móvil Torno (Trasera)'),
+            sourceLabel
+              ? `${sourceLabel} · ${gateTag}`
+              : facingMode === 'user'
+                ? `Móvil Torno Frontal · ${gateTag}`
+                : `Móvil Torno Trasera · ${gateTag}`,
           scannerUser: authUser,
           isLiveAdmin,
           localFallbackMembers: liveMembers.length > 0 ? liveMembers : localFallbackMembers,
           accountingTransactions,
           localGuestPasses,
           onLocalGuestPassConsumed,
+          gateMode,
+          recentAccessLogs: liveAccessLogs,
         });
 
         setLastPointsOutcome(null);
@@ -360,8 +378,10 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
       authUser,
       computedPointsToAward,
       facingMode,
+      gateMode,
       isLiveAdmin,
       isValidating,
+      liveAccessLogs,
       liveMembers,
       localFallbackMembers,
       onLocalScanRecorded,
@@ -861,6 +881,34 @@ export const TurnstileScannerView: React.FC<TurnstileScannerViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div
+              className="inline-flex rounded-xl bg-[#060910] border border-white/12 p-0.5"
+              role="group"
+              aria-label="Modo de puerta Entrada o Salida"
+            >
+              {(
+                [
+                  { id: 'auto', label: 'Auto (E/S)' },
+                  { id: 'entrada', label: 'Entrada' },
+                  { id: 'salida', label: 'Salida' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setGateMode(opt.id)}
+                  className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    gateMode === opt.id
+                      ? opt.id === 'salida'
+                        ? 'bg-sky-400 text-[#04070D]'
+                        : 'bg-emerald-400 text-[#04070D]'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             {onOpenScannerVideoTutorial && (
               <button
                 type="button"

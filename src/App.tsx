@@ -82,6 +82,7 @@ import {
   reconcileClaimedReceptionMember,
   recordLiveAccountingTransaction,
   recordLiveStaffClockEvent,
+  recordManualMemberExit,
   releaseGymLockerInCloud,
   removeAuthorizedStaffEmail,
   rentGymLockerInCloud,
@@ -148,6 +149,7 @@ import {
 } from './services/webPushService';
 import { isIosBrowserNotInstalled } from './utils/webPushValidation';
 import { generateMemberCodeFromUid, sanitizeMemberCode } from './utils/qrPass';
+import type { AccessGateMode, InsideMemberPresence } from './utils/gymOccupancyAnalytics';
 import {
   REFERRAL_CONVERSION_POINTS,
   buildGuestPassQrPayload,
@@ -267,6 +269,7 @@ import {
   DEFAULT_LOCKER_PRICE_EUR,
   findMemberRentedLockers,
   formatLockerId,
+  normalizeMemberEmailKey,
 } from './utils/lockerLogic';
 import {
   computeDefaultPaidUntilDateIso,
@@ -954,13 +957,26 @@ export default function App() {
       emailLinkEffectActive = false;
     });
 
-    // Real-time Reception Gmail link listener for non-admin members:
-    // Whenever Dirección creates, re-creates, charges, or blocks this member's Gmail in Reception/TPV,
-    // their phone immediately syncs /members/{uid}, turns QR green, and fetches all tickets!
-    if (!isLiveAdmin && authUser.email) {
+    // Real-time Reception Gmail link listener:
+    // - For regular members: auto-claims / syncs /members/{uid}, turns QR green/red, and fetches tickets.
+    // - For admins (e.g. Jose testing App Socio with his own Gmail): mirrors live qrBlocked status immediately!
+    if (authUser.email) {
       unsubs.push(
         subscribeOwnMemberEmailLink(authUser.email, (link) => {
           if (!emailLinkEffectActive || !link) return;
+          if (isLiveAdmin) {
+            setState((prev) => ({
+              ...prev,
+              profile: {
+                ...prev.profile,
+                qrBlocked: Boolean(link.qrBlocked),
+                qrBlockedReason: link.qrBlocked ? link.qrBlockedReason : undefined,
+                qrBlockedAtIso: link.qrBlocked ? link.qrBlockedAtIso : undefined,
+                qrBlockedBy: link.qrBlocked ? link.qrBlockedBy : undefined,
+              },
+            }));
+            return;
+          }
           const sig = `${link.memberId}|${link.claimedByUid ?? ''}|${link.memberCode}|${link.feeStatus}|${link.paidUntilDateIso ?? ''}|${link.tier}|${link.monthlyFee}|${link.qrBlocked ? '1' : '0'}|${link.lockerNumber ?? ''}`;
           if (sig === lastSyncedLinkSignature) return;
 
@@ -973,7 +989,7 @@ export default function App() {
             currentDoc.feeStatus !== link.feeStatus ||
             (Boolean(link.paidUntilDateIso) &&
               currentDoc.paidUntilDateIso !== link.paidUntilDateIso) ||
-            (Boolean(link.qrBlocked) && !Boolean(currentDoc.qrBlocked)) ||
+            Boolean(link.qrBlocked) !== Boolean(currentDoc.qrBlocked) ||
             link.claimedByUid !== authUser.uid ||
             (link.memberId.startsWith('pilot_') &&
               currentDoc.receptionSourceId !== link.memberId);
@@ -2026,9 +2042,47 @@ export default function App() {
       },
       memberPaymentHistory
     );
+
+    // Cross-check liveMembers so if ANY sibling/reception doc for this member's UID, memberCode,
+    // or Gmail is blocked in Dirección (including when an owner/admin tests App Socio with their own Gmail),
+    // the App de Socio immediately switches to SOLID RED (qrBlocked: true).
+    const profileEmail = (authUser?.email || state.profile.email || '').trim().toLowerCase();
+    const profileEmailKey =
+      state.profile.linkedEmailKey ||
+      (profileEmail && isValidStaffEmail(profileEmail) ? normalizeMemberEmailKey(profileEmail) : '');
+    const profileCode = state.profile.founderNumber
+      ? sanitizeMemberCode(state.profile.founderNumber)
+      : '';
+    const matchedBlockedLiveDoc =
+      !state.profile.qrBlocked && liveMembers.length > 0
+        ? liveMembers.find((m) => {
+            if (!m.qrBlocked) return false;
+            if (authUser?.uid && (m.id === authUser.uid || m.uid === authUser.uid)) return true;
+            if (state.profile.memberId && m.id === state.profile.memberId) return true;
+            if (state.profile.receptionSourceId && m.id === state.profile.receptionSourceId) return true;
+            if (profileCode && m.memberCode && sanitizeMemberCode(m.memberCode) === profileCode) return true;
+            const mEmail = (m.email || '').trim().toLowerCase();
+            const mEmailKey =
+              m.linkedEmailKey ||
+              (mEmail && isValidStaffEmail(mEmail) ? normalizeMemberEmailKey(mEmail) : '');
+            if (profileEmailKey && mEmailKey && mEmailKey === profileEmailKey) return true;
+            if (profileEmail && mEmail && mEmail === profileEmail) return true;
+            return false;
+          })
+        : undefined;
+
+    const effectiveQrBlocked = Boolean(state.profile.qrBlocked || matchedBlockedLiveDoc?.qrBlocked);
+    const effectiveQrBlockedReason =
+      state.profile.qrBlockedReason ?? matchedBlockedLiveDoc?.qrBlockedReason;
+    const effectiveQrBlockedAtIso =
+      state.profile.qrBlockedAtIso ?? matchedBlockedLiveDoc?.qrBlockedAtIso;
+    const effectiveQrBlockedBy =
+      state.profile.qrBlockedBy ?? matchedBlockedLiveDoc?.qrBlockedBy;
+
     if (
       reconciled.feeStatus === state.profile.feeStatus &&
-      reconciled.paidUntilDateIso === state.profile.paidUntilDateIso
+      reconciled.paidUntilDateIso === state.profile.paidUntilDateIso &&
+      effectiveQrBlocked === Boolean(state.profile.qrBlocked)
     ) {
       return state.profile;
     }
@@ -2036,8 +2090,12 @@ export default function App() {
       ...state.profile,
       feeStatus: reconciled.feeStatus,
       paidUntilDateIso: reconciled.paidUntilDateIso,
+      qrBlocked: effectiveQrBlocked,
+      qrBlockedReason: effectiveQrBlockedReason,
+      qrBlockedAtIso: effectiveQrBlockedAtIso,
+      qrBlockedBy: effectiveQrBlockedBy,
     };
-  }, [authUser?.uid, memberPaymentHistory, state.profile]);
+  }, [authUser?.email, authUser?.uid, liveMembers, memberPaymentHistory, state.profile]);
 
   // Proactive 3-day membership expiration warning for ALL memberships on App Socio (once per day)
   const expiryAlertShownKeyRef = useRef<string | null>(null);
@@ -2693,17 +2751,23 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const cleanReason = params.blocked ? (params.reason?.trim() || undefined) : undefined;
 
+    const targetSnapshot =
+      liveMembers.find((m) => m.id === memberId) ??
+      localDemoMembers.find((m) => m.id === memberId);
+    const targetEmail = (targetSnapshot?.email || '').trim().toLowerCase();
+    const targetEmailKey =
+      targetSnapshot?.linkedEmailKey ||
+      (targetEmail && isValidStaffEmail(targetEmail) ? normalizeMemberEmailKey(targetEmail) : '');
+
     if (effectiveAdmin) {
-      const targetSnapshot =
-        liveMembers.find((m) => m.id === memberId) ??
-        localDemoMembers.find((m) => m.id === memberId);
       const result = await setLiveMemberQrBlock(memberId, {
         blocked: params.blocked,
         reason: cleanReason,
         blockedByName,
         memberCode: targetSnapshot?.memberCode,
         memberName: targetSnapshot?.name,
-        linkedEmailKey: targetSnapshot?.linkedEmailKey,
+        linkedEmailKey: targetEmailKey || undefined,
+        memberEmail: targetEmail || undefined,
       });
       const normTargetName = targetSnapshot?.name?.trim().toLowerCase() || '';
       setLiveMembers((prev) =>
@@ -2712,7 +2776,8 @@ export default function App() {
           m.id === result.resolvedMemberId ||
           m.receptionSourceId === memberId ||
           (targetSnapshot?.memberCode && m.memberCode === targetSnapshot.memberCode) ||
-          (targetSnapshot?.linkedEmailKey && m.linkedEmailKey === targetSnapshot.linkedEmailKey) ||
+          (targetEmailKey && m.linkedEmailKey === targetEmailKey) ||
+          (targetEmail && (m.email || '').trim().toLowerCase() === targetEmail) ||
           (normTargetName.includes(' ') && m.name.trim().toLowerCase() === normTargetName)
             ? {
                 ...m,
@@ -2726,21 +2791,35 @@ export default function App() {
       );
     }
 
-    setState((prev) => ({
-      ...prev,
-      walkInMembers: prev.walkInMembers.map((m) =>
-        m.id === memberId
-          ? {
-              ...m,
-              qrBlocked: params.blocked,
-              qrBlockedReason: cleanReason,
-              qrBlockedAtIso: params.blocked ? nowIso : undefined,
-              qrBlockedBy: params.blocked ? blockedByName : undefined,
-            }
-          : m
-      ),
-      profile:
-        prev.profile.memberId === memberId || prev.profile.receptionSourceId === memberId
+    setState((prev) => {
+      const prevEmail = (authUser?.email || prev.profile.email || '').trim().toLowerCase();
+      const prevEmailKey =
+        prev.profile.linkedEmailKey ||
+        (prevEmail && isValidStaffEmail(prevEmail) ? normalizeMemberEmailKey(prevEmail) : '');
+      const matchesOwnProfile =
+        prev.profile.memberId === memberId ||
+        prev.profile.receptionSourceId === memberId ||
+        (Boolean(targetSnapshot?.memberCode) &&
+          Boolean(prev.profile.founderNumber) &&
+          sanitizeMemberCode(prev.profile.founderNumber) ===
+            sanitizeMemberCode(targetSnapshot!.memberCode)) ||
+        (Boolean(targetEmailKey) && Boolean(prevEmailKey) && targetEmailKey === prevEmailKey) ||
+        (Boolean(targetEmail) && Boolean(prevEmail) && targetEmail === prevEmail);
+
+      return {
+        ...prev,
+        walkInMembers: prev.walkInMembers.map((m) =>
+          m.id === memberId
+            ? {
+                ...m,
+                qrBlocked: params.blocked,
+                qrBlockedReason: cleanReason,
+                qrBlockedAtIso: params.blocked ? nowIso : undefined,
+                qrBlockedBy: params.blocked ? blockedByName : undefined,
+              }
+            : m
+        ),
+        profile: matchesOwnProfile
           ? {
               ...prev.profile,
               qrBlocked: params.blocked,
@@ -2749,7 +2828,8 @@ export default function App() {
               qrBlockedBy: params.blocked ? blockedByName : undefined,
             }
           : prev.profile,
-    }));
+      };
+    });
   };
 
   const handleToggleLiveMemberFee = async (memberId: string, nextStatus: FeeStatus) => {
@@ -6605,14 +6685,29 @@ export default function App() {
     );
   }
 
+  const prependRecordedAccessLog = (log: LiveAccessLog | undefined) => {
+    if (!log) return;
+    setLiveAccessLogs((prev) => {
+      if (prev.some((existing) => existing.id === log.id)) return prev;
+      return [log, ...prev];
+    });
+  };
+
   const handleHardwareAccessScan = async (
-    rawQr: string
+    rawQr: string,
+    gateMode: AccessGateMode = 'auto'
   ): Promise<TurnstileScanOutcome | null> => {
     const trimmed = rawQr.trim();
     if (!trimmed) return null;
-    return verifyAndLogTurnstileScan({
+    const gateTag =
+      gateMode === 'entrada'
+        ? 'Puerta Entrada'
+        : gateMode === 'salida'
+          ? 'Puerta Salida'
+          : 'Auto E/S';
+    const outcome = await verifyAndLogTurnstileScan({
       rawQr: trimmed,
-      scannerLabel: 'Lector Tera HW0001 (Recepción TPV)',
+      scannerLabel: `Lector Tera HW0001 (${gateTag})`,
       scannerUser: authUser,
       isLiveAdmin,
       localFallbackMembers:
@@ -6620,7 +6715,27 @@ export default function App() {
       accountingTransactions: mergedAccountingTransactions,
       localGuestPasses: mergedGuestPasses,
       onLocalGuestPassConsumed: handleLocalGuestPassConsumed,
+      gateMode,
+      recentAccessLogs: liveAccessLogs,
     });
+    prependRecordedAccessLog(outcome.recordedLog);
+    return outcome;
+  };
+
+  const handleManualMemberExit = async (member: InsideMemberPresence): Promise<void> => {
+    try {
+      const log = await recordManualMemberExit({
+        memberId: member.memberId,
+        memberUid: member.memberUid,
+        memberName: member.memberName,
+        memberCode: member.memberCode,
+        scannerUser: authUser,
+        isLiveAdmin,
+      });
+      prependRecordedAccessLog(log);
+    } catch (error) {
+      console.error('[FitnessDreams] Error registrando salida manual:', error);
+    }
   };
 
   // Full-screen Spare Phone / USB Hardware Turnstile QR Scanner Mode (?mode=lector)
@@ -6645,6 +6760,7 @@ export default function App() {
           accountingTransactions={mergedAccountingTransactions}
           localGuestPasses={mergedGuestPasses}
           onLocalGuestPassConsumed={handleLocalGuestPassConsumed}
+          onLocalScanRecorded={(outcome) => prependRecordedAccessLog(outcome.recordedLog)}
           staffEmployees={state.staffEmployees}
           onStaffQrClock={handleStaffQrClock}
           onPurchasePointsAwarded={handlePurchasePointsAwarded}
@@ -7454,6 +7570,7 @@ export default function App() {
               setAppTutorialModal({ appKey: 'lector-qr', tab: 'video' })
             }
             onHardwareAccessScan={handleHardwareAccessScan}
+            onManualMemberExit={handleManualMemberExit}
             privacyRequests={[...livePrivacyRequests, ...localPrivacyRequests]}
             onUpdatePrivacyRequestStatus={handleUpdatePrivacyRequestStatus}
             guestPasses={mergedGuestPasses}

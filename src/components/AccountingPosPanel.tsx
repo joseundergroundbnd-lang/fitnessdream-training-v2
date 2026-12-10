@@ -211,7 +211,13 @@ interface AccountingPosPanelProps {
   ) => Promise<{ savedToCloud: boolean; locker: GymLocker }>;
   onOpenGestionVideoTutorial?: () => void;
   onOpenScannerVideoTutorial?: () => void;
-  onHardwareAccessScan?: (rawQr: string) => Promise<TurnstileScanOutcome | null>;
+  onHardwareAccessScan?: (
+    rawQr: string,
+    gateMode?: 'auto' | 'entrada' | 'salida'
+  ) => Promise<TurnstileScanOutcome | null>;
+  externalHardwareScannerActive?: boolean;
+  externalGateMode?: 'auto' | 'entrada' | 'salida';
+  onChangeExternalGateMode?: (mode: 'auto' | 'entrada' | 'salida') => void;
   onRefreshCloudSync?: () => Promise<{ count: number; error?: string }>;
   isRefreshingCloud?: boolean;
   onSignInGoogle?: (loginHintEmail?: string) => Promise<void>;
@@ -268,6 +274,9 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   onOpenGestionVideoTutorial,
   onOpenScannerVideoTutorial,
   onHardwareAccessScan,
+  externalHardwareScannerActive = false,
+  externalGateMode = 'auto',
+  onChangeExternalGateMode,
   onRefreshCloudSync,
   isRefreshingCloud = false,
   onSignInGoogle,
@@ -643,7 +652,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
 
     if (onHardwareAccessScan) {
       try {
-        const outcome = await onHardwareAccessScan(normalizedQr);
+        const outcome = await onHardwareAccessScan(normalizedQr, externalGateMode);
         if (outcome) {
           playPosScannerBeep(outcome.allowed ? 'ok' : 'err');
           setHwScannerFeedback({
@@ -702,7 +711,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
   };
 
   const { lastHardwareScan, hardwareScanCount } = useHardwareQrScanner({
-    enabled: hwScannerEnabled,
+    enabled: hwScannerEnabled && !externalHardwareScannerActive,
     onScan: (normalized) => {
       void handleHardwareQrScanned(normalized);
     },
@@ -3786,13 +3795,41 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       : 'Pasa el móvil del socio por delante del lector Tera en su soporte sin hacer clic en ningún recuadro: valida su acceso y registra su entrada al instante.'}
                   </p>
 
-                  <div className="rounded-lg bg-[#00A8FF]/12 border border-[#00A8FF]/40 px-3 py-2 flex items-center justify-between gap-2">
+                  <div className="rounded-lg bg-[#00A8FF]/12 border border-[#00A8FF]/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-[#6DD2FF]">
-                      Control de Acceso activo por defecto
+                      Control de Acceso ·{' '}
+                      {externalGateMode === 'entrada'
+                        ? 'Solo Entrada'
+                        : externalGateMode === 'salida'
+                          ? 'Solo Salida'
+                          : 'Auto (Entrada / Salida)'}
                     </span>
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-300">
-                      Tera HW0001
-                    </span>
+                    {onChangeExternalGateMode && (
+                      <div className="inline-flex rounded-lg bg-[#060910] border border-white/12 p-0.5">
+                        {(
+                          [
+                            { id: 'auto', label: 'Auto' },
+                            { id: 'entrada', label: 'Entrada' },
+                            { id: 'salida', label: 'Salida' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onChangeExternalGateMode(opt.id)}
+                            className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer ${
+                              externalGateMode === opt.id
+                                ? opt.id === 'salida'
+                                  ? 'bg-sky-400 text-[#04070D]'
+                                  : 'bg-emerald-400 text-[#04070D]'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 

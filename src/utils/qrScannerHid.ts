@@ -13,7 +13,7 @@
  * and Caps Lock inversions so FitnessDreams works Plug & Play out of the box.
  */
 
-const PIPE_CORRUPTION_CLASS = '[|Ççªº\\}\\]>~\\\\]';
+const PIPE_CORRUPTION_CLASS = '[|Ççªº\\}\\]>~\\\\*+`´^¡¿<]';
 
 function invertAsciiCase(value: string): string {
   let out = '';
@@ -59,7 +59,7 @@ export function normalizeHardwareQrScan(rawInput: string): string {
     const body = memberMatch[1].trim();
     // Split `<id>` and `<codePart>` across canonical `|` OR Spanish-keyboard mangled pipe chars
     const pipeSplitRe = new RegExp(
-      `^(.+?)${PIPE_CORRUPTION_CLASS}(FD[\\-'\\u2019´/][A-Z0-9\\-'\\u2019´]+)$`,
+      `^(.+?)${PIPE_CORRUPTION_CLASS}(FD[\\-'\\u2019´/¡][A-Z0-9\\-'\\u2019´]+)$`,
       'i'
     );
     const splitMatch = body.match(pipeSplitRe);
@@ -71,7 +71,21 @@ export function normalizeHardwareQrScan(rawInput: string): string {
       const fixedCode = splitMatch[2]
         .trim()
         .toUpperCase()
-        .replace(/['\u2019´/]/g, '-');
+        .replace(/['\u2019´/¡]/g, '-');
+      return `FD:MEMBER:${fixedId}|${fixedCode}`;
+    }
+
+    // Fallback when macOS Spanish keyboard swallowed `|` as a Dead key right before `FD-XXXX`
+    const droppedPipeMatch = body.match(/^(.+?)(FD[\-'\u2019´/¡][A-Z0-9]{2,12})$/i);
+    if (droppedPipeMatch && droppedPipeMatch[1].trim().length >= 3) {
+      const fixedId = droppedPipeMatch[1]
+        .trim()
+        .replace(/\?/g, '_')
+        .replace(/['\u2019´]/g, '-');
+      const fixedCode = droppedPipeMatch[2]
+        .trim()
+        .toUpperCase()
+        .replace(/['\u2019´/¡]/g, '-');
       return `FD:MEMBER:${fixedId}|${fixedCode}`;
     }
 
@@ -86,7 +100,7 @@ export function normalizeHardwareQrScan(rawInput: string): string {
       const fixedCode = genericMatch[2]
         .trim()
         .toUpperCase()
-        .replace(/['\u2019´/]/g, '-');
+        .replace(/['\u2019´/¡]/g, '-');
       return `FD:MEMBER:${fixedId}|${fixedCode}`;
     }
 
