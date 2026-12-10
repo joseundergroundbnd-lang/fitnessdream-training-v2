@@ -545,8 +545,12 @@ export type PeerChallengeMode = 'fuerza' | 'tiempo';
 
 export interface PeerWorkoutChallenge {
   id: string;
+  challengerUid?: string;
+  challengerCode?: string;
   challengerName: string;
   challengerAlias?: string;
+  opponentUid?: string;
+  opponentCode?: string;
   opponentId: string;
   opponentName: string;
   opponentAlias?: string;
@@ -571,6 +575,8 @@ export interface GymBroMessage {
   id: string;
   friendId: string;
   challengeId?: string;
+  senderCode?: string;
+  recipientCode?: string;
   senderRole: 'self' | 'bro';
   senderAlias: string;
   kind: 'text' | 'audio';

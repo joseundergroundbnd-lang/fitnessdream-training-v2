@@ -14,6 +14,7 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type Query,
   type QueryDocumentSnapshot,
   type DocumentData,
   type Timestamp,
@@ -41,6 +42,9 @@ import type {
   MemberSuggestion,
   OnDutyCoachId,
   PaymentMethod,
+  PeerChallengeMode,
+  PeerChallengeStatus,
+  PeerWorkoutChallenge,
   PrivacyArcoRequest,
   PrivacyArcoRightType,
   PurchasePointCategory,
@@ -799,7 +803,7 @@ async function upsertSignedInMemberProfileInternal(
   let currentStep = 'get-existing';
 
   try {
-    const existingSnap = await getDoc(memberRef);
+    const existingSnap = await getDocFromServer(memberRef).catch(() => getDoc(memberRef));
     const cleanName = clampText(profileInput.name || user.displayName || 'Socio FitnessDreams', 100, 'Socio FitnessDreams');
     const cleanAlias = clampText(
       profileInput.alias || cleanName.split(' ')[0] || 'Socio',
@@ -1733,11 +1737,18 @@ export async function setLiveMemberQrBlock(
     reason?: string;
     blockedByName?: string;
     memberCode?: string;
+    memberName?: string;
+    linkedEmailKey?: string;
   }
 ): Promise<{ resolvedMemberId: string; qrBlocked: boolean; qrBlockedReason: string; qrBlockedAtIso: string; qrBlockedBy: string }> {
   const cleanId = sanitizeId(memberId);
   let targetMemberCode = params.memberCode?.trim() ? sanitizeMemberCode(params.memberCode.trim()) : '';
   let targetReceptionSourceId = '';
+  let targetLinkedEmailKey = params.linkedEmailKey?.trim()
+    ? sanitizeId(params.linkedEmailKey.trim().toLowerCase())
+    : '';
+  let targetName = params.memberName?.trim() || '';
+
   try {
     const initialSnap = await getDoc(doc(db, 'members', cleanId));
     if (initialSnap.exists()) {
@@ -1748,13 +1759,23 @@ export async function setLiveMemberQrBlock(
       if (typeof d.receptionSourceId === 'string' && d.receptionSourceId.trim()) {
         targetReceptionSourceId = sanitizeId(d.receptionSourceId.trim());
       }
+      if (!targetLinkedEmailKey && typeof d.linkedEmailKey === 'string' && d.linkedEmailKey.trim()) {
+        targetLinkedEmailKey = sanitizeId(d.linkedEmailKey.trim().toLowerCase());
+      }
+      if (!targetName && typeof d.name === 'string' && d.name.trim()) {
+        targetName = d.name.trim();
+      }
     }
   } catch {
     // proceed with cleanId
   }
 
   const resolvedId = cleanId.startsWith('pilot_')
-    ? await resolveClaimedUidForPilotMember(cleanId, targetMemberCode || undefined)
+    ? await resolveClaimedUidForPilotMember(cleanId, {
+        memberCode: targetMemberCode || undefined,
+        memberName: targetName || undefined,
+        linkedEmailKey: targetLinkedEmailKey || undefined,
+      })
     : cleanId;
   const nowIso = new Date().toISOString();
   const cleanReason = params.blocked
@@ -1782,36 +1803,135 @@ export async function setLiveMemberQrBlock(
       updateDoc(doc(db, 'members', resolvedId), payload),
       params.blocked ? 'bloquear el QR del socio' : 'desbloquear el QR del socio'
     );
+
+    // Collect EVERY related member doc (pilot + claimed Google UID + same emailKey + same memberCode + same full name)
+    // so the member's phone AND every scanner ALWAYS see the exact block/unblock state immediately!
     const mirrorIds = new Set<string>();
+    const emailKeysToUpdate = new Set<string>();
+    if (targetLinkedEmailKey) emailKeysToUpdate.add(targetLinkedEmailKey);
     if (resolvedId !== cleanId) mirrorIds.add(cleanId);
     if (targetReceptionSourceId && targetReceptionSourceId !== resolvedId) {
       mirrorIds.add(targetReceptionSourceId);
     }
-    if (targetMemberCode) {
-      try {
-        const sameCodeSnap = await getDocs(
-          query(collection(db, 'members'), where('memberCode', '==', targetMemberCode), limit(6))
-        );
-        for (const docSnap of sameCodeSnap.docs) {
-          if (docSnap.id !== resolvedId) mirrorIds.add(docSnap.id);
+
+    // Check resolvedId doc too for extra linkedEmailKey / receptionSourceId / name
+    if (resolvedId !== cleanId) {
+      const resolvedSnap = await getDoc(doc(db, 'members', resolvedId)).catch(() => null);
+      if (resolvedSnap && resolvedSnap.exists()) {
+        const rd = resolvedSnap.data();
+        if (typeof rd.linkedEmailKey === 'string' && rd.linkedEmailKey.trim()) {
+          emailKeysToUpdate.add(sanitizeId(rd.linkedEmailKey.trim().toLowerCase()));
         }
-      } catch {
-        // ignore secondary code lookup failure
+        if (typeof rd.receptionSourceId === 'string' && rd.receptionSourceId.trim()) {
+          const rs = sanitizeId(rd.receptionSourceId.trim());
+          if (rs !== resolvedId) mirrorIds.add(rs);
+        }
+        if (!targetName && typeof rd.name === 'string' && rd.name.trim()) {
+          targetName = rd.name.trim();
+        }
       }
     }
+
+    const secondaryQueries: Promise<void>[] = [];
+
+    if (targetMemberCode) {
+      secondaryQueries.push(
+        getDocs(query(collection(db, 'members'), where('memberCode', '==', targetMemberCode), limit(10)))
+          .then((snap) => {
+            for (const docSnap of snap.docs) {
+              if (docSnap.id !== resolvedId) mirrorIds.add(docSnap.id);
+              const lk = docSnap.data().linkedEmailKey;
+              if (typeof lk === 'string' && lk.trim()) {
+                emailKeysToUpdate.add(sanitizeId(lk.trim().toLowerCase()));
+              }
+            }
+          })
+          .catch(() => {})
+      );
+    }
+
+    for (const ek of Array.from(emailKeysToUpdate)) {
+      secondaryQueries.push(
+        getDocs(query(collection(db, 'members'), where('linkedEmailKey', '==', ek), limit(10)))
+          .then((snap) => {
+            for (const docSnap of snap.docs) {
+              if (docSnap.id !== resolvedId) mirrorIds.add(docSnap.id);
+            }
+          })
+          .catch(() => {})
+      );
+      secondaryQueries.push(
+        getDoc(doc(db, 'memberEmailLinks', ek))
+          .then((linkSnap) => {
+            if (!linkSnap.exists()) return;
+            const ld = linkSnap.data();
+            if (typeof ld.claimedByUid === 'string' && ld.claimedByUid.trim()) {
+              const cid = sanitizeId(ld.claimedByUid.trim());
+              if (cid !== resolvedId) mirrorIds.add(cid);
+            }
+            if (typeof ld.memberId === 'string' && ld.memberId.trim()) {
+              const mid = sanitizeId(ld.memberId.trim());
+              if (mid !== resolvedId) mirrorIds.add(mid);
+            }
+          })
+          .catch(() => {})
+      );
+    }
+
+    secondaryQueries.push(
+      getDocs(query(collection(db, 'members'), where('receptionSourceId', '==', cleanId), limit(6)))
+        .then((snap) => {
+          for (const docSnap of snap.docs) {
+            if (docSnap.id !== resolvedId) mirrorIds.add(docSnap.id);
+          }
+        })
+        .catch(() => {})
+    );
+
+    // Accent-insensitive full-name match catches legacy duplicate Google UID docs without linkedEmailKey or matching memberCode
+    const normalizedFullName = normalizeIdentityText(targetName);
+    if (isMultiWordFullName(normalizedFullName)) {
+      secondaryQueries.push(
+        getDocs(query(collection(db, 'members'), limit(200)))
+          .then((allSnap) => {
+            for (const docSnap of allSnap.docs) {
+              const d = docSnap.data();
+              if (normalizeIdentityText(typeof d.name === 'string' ? d.name : '') === normalizedFullName) {
+                if (docSnap.id !== resolvedId) mirrorIds.add(docSnap.id);
+                if (typeof d.linkedEmailKey === 'string' && d.linkedEmailKey.trim()) {
+                  emailKeysToUpdate.add(sanitizeId(d.linkedEmailKey.trim().toLowerCase()));
+                }
+              }
+            }
+          })
+          .catch(() => {})
+      );
+    }
+
+    await Promise.allSettled(secondaryQueries);
+
     await Promise.allSettled(
       Array.from(mirrorIds).map((extraId) => updateDoc(doc(db, 'members', extraId), payload))
     );
+
     const linkPatch: Record<string, unknown> = {
       qrBlocked: Boolean(params.blocked),
       qrBlockedReason: cleanReason,
       qrBlockedAtIso: cleanAt,
       qrBlockedBy: cleanBy,
     };
-    await syncExistingMemberEmailLinkFromMemberId(resolvedId, linkPatch).catch(() => {});
-    if (resolvedId !== cleanId) {
-      await syncExistingMemberEmailLinkFromMemberId(cleanId, linkPatch).catch(() => {});
-    }
+
+    await Promise.allSettled([
+      syncExistingMemberEmailLinkFromMemberId(resolvedId, linkPatch),
+      ...(resolvedId !== cleanId ? [syncExistingMemberEmailLinkFromMemberId(cleanId, linkPatch)] : []),
+      ...Array.from(emailKeysToUpdate).map((ek) =>
+        updateDoc(doc(db, 'memberEmailLinks', ek), {
+          ...linkPatch,
+          updatedAt: serverTimestamp(),
+        })
+      ),
+    ]);
+
     return {
       resolvedMemberId: resolvedId,
       qrBlocked: Boolean(params.blocked),
@@ -2112,6 +2232,28 @@ export async function verifyAndLogTurnstileScan(params: {
             outreachStatus: (d.outreachStatus as LiveGymMember['outreachStatus']) ?? 'pendiente',
             assignedCoach: String(d.assignedCoach ?? 'Javi Busta'),
             isRealMember: Boolean(d.isRealMember ?? true),
+            registeredByReception: d.registeredByReception === true ? true : undefined,
+            receptionSourceId:
+              typeof d.receptionSourceId === 'string' && d.receptionSourceId.trim()
+                ? d.receptionSourceId.trim()
+                : undefined,
+            linkedEmailKey:
+              typeof d.linkedEmailKey === 'string' && d.linkedEmailKey.trim()
+                ? d.linkedEmailKey.trim()
+                : undefined,
+            qrBlocked: d.qrBlocked === true ? true : false,
+            qrBlockedReason:
+              typeof d.qrBlockedReason === 'string' && d.qrBlockedReason.trim()
+                ? d.qrBlockedReason.trim()
+                : undefined,
+            qrBlockedAtIso:
+              typeof d.qrBlockedAtIso === 'string' && d.qrBlockedAtIso.trim()
+                ? d.qrBlockedAtIso.trim()
+                : undefined,
+            qrBlockedBy:
+              typeof d.qrBlockedBy === 'string' && d.qrBlockedBy.trim()
+                ? d.qrBlockedBy.trim()
+                : undefined,
           };
           cameFromFirestore = true;
         }
@@ -2169,6 +2311,68 @@ export async function verifyAndLogTurnstileScan(params: {
       memberCode: parsed.memberCode ?? parsed.memberId ?? '—',
       scannedAtLabel,
     };
+  }
+
+  // Safety cross-check: if a QR block exists on the linked email doc OR on any duplicate member doc
+  // sharing memberCode / linkedEmailKey / receptionSourceId / full name, enforce the block strictly!
+  if (!matchedMember.qrBlocked) {
+    const normMatchedName = normalizeIdentityText(matchedMember.name);
+    const blockedSibling = params.localFallbackMembers.find((m) => {
+      if (!m.qrBlocked) return false;
+      if (m.id === matchedMember!.id || m.uid === matchedMember!.uid) return true;
+      if (matchedMember!.receptionSourceId && m.id === matchedMember!.receptionSourceId) return true;
+      if (m.receptionSourceId && m.receptionSourceId === matchedMember!.id) return true;
+      if (
+        matchedMember!.linkedEmailKey &&
+        m.linkedEmailKey &&
+        m.linkedEmailKey === matchedMember!.linkedEmailKey
+      ) {
+        return true;
+      }
+      if (
+        matchedMember!.memberCode &&
+        m.memberCode &&
+        sanitizeMemberCode(m.memberCode) === sanitizeMemberCode(matchedMember!.memberCode)
+      ) {
+        return true;
+      }
+      if (isMultiWordFullName(normMatchedName) && normalizeIdentityText(m.name) === normMatchedName) {
+        return true;
+      }
+      return false;
+    });
+    if (blockedSibling) {
+      matchedMember = {
+        ...matchedMember,
+        qrBlocked: true,
+        qrBlockedReason: blockedSibling.qrBlockedReason,
+        qrBlockedAtIso: blockedSibling.qrBlockedAtIso,
+        qrBlockedBy: blockedSibling.qrBlockedBy,
+      };
+    } else if (cameFromFirestore && params.isLiveAdmin && matchedMember.linkedEmailKey) {
+      const linkSnap = await getDocFromServer(
+        doc(db, 'memberEmailLinks', sanitizeId(matchedMember.linkedEmailKey))
+      ).catch(() => null);
+      if (linkSnap && linkSnap.exists() && linkSnap.data().qrBlocked === true) {
+        const ld = linkSnap.data();
+        matchedMember = {
+          ...matchedMember,
+          qrBlocked: true,
+          qrBlockedReason:
+            typeof ld.qrBlockedReason === 'string' && ld.qrBlockedReason.trim()
+              ? ld.qrBlockedReason.trim()
+              : undefined,
+          qrBlockedAtIso:
+            typeof ld.qrBlockedAtIso === 'string' && ld.qrBlockedAtIso.trim()
+              ? ld.qrBlockedAtIso.trim()
+              : undefined,
+          qrBlockedBy:
+            typeof ld.qrBlockedBy === 'string' && ld.qrBlockedBy.trim()
+              ? ld.qrBlockedBy.trim()
+              : undefined,
+        };
+      }
+    }
   }
 
   if (params.accountingTransactions && params.accountingTransactions.length > 0) {
@@ -5320,8 +5524,14 @@ async function syncExistingMemberDocFromReceptionLinkInternal(
   const linkRef = doc(db, 'memberEmailLinks', sanitizeId(link.emailKey));
 
   const [freshLinkSnap, existingSnap] = await Promise.all([
-    getDoc(linkRef).catch(() => null),
-    existingDataOverride ? Promise.resolve(null) : getDoc(memberRef).catch(() => null),
+    getDocFromServer(linkRef)
+      .catch(() => getDoc(linkRef))
+      .catch(() => null),
+    existingDataOverride
+      ? Promise.resolve(null)
+      : getDocFromServer(memberRef)
+          .catch(() => getDoc(memberRef))
+          .catch(() => null),
   ]);
 
   const rawLinkData = freshLinkSnap && freshLinkSnap.exists() ? freshLinkSnap.data() : null;
@@ -5374,6 +5584,7 @@ async function syncExistingMemberDocFromReceptionLinkInternal(
     feeStatus: exactFeeStatus,
     monthlyFee: exactMonthlyFee,
     assignedCoach: exactAssignedCoach,
+    isRealMember: true,
     registeredByReception: true,
     linkedEmailKey: sanitizeId(effectiveLink.emailKey),
     updatedAt: serverTimestamp(),
@@ -5384,6 +5595,8 @@ async function syncExistingMemberDocFromReceptionLinkInternal(
   }
   if (rawLinkData && typeof rawLinkData.goal === 'string' && rawLinkData.goal.trim()) {
     syncPatch.goal = clampText(rawLinkData.goal, 120);
+  } else if (typeof existingData.goal !== 'string' || !existingData.goal.trim()) {
+    syncPatch.goal = 'Alta en recepción';
   }
   if (rawLinkData && typeof rawLinkData.memberNumber === 'number' && rawLinkData.memberNumber >= 1) {
     syncPatch.memberNumber = rawLinkData.memberNumber;
@@ -5518,9 +5731,11 @@ async function claimReceptionMemberWithGoogleInternal(
   const privateRef = doc(db, 'members', uid, 'private', 'contact');
   const linkRef = doc(db, 'memberEmailLinks', sanitizeId(link.emailKey));
 
-  // Always re-fetch the live link document from Firestore so any TPV payment charged
-  // while the member was on the registration screen is immediately honored (QR green + paidUntilDateIso).
-  const freshLinkSnap = await getDoc(linkRef).catch(() => null);
+  // Always re-fetch the live link document FROM SERVER FIRST so any TPV payment charged seconds ago
+  // matches Firestore server security rules verbatim (eliminates cache-vs-server permission-denied!).
+  const freshLinkSnap = await getDocFromServer(linkRef)
+    .catch(() => getDoc(linkRef))
+    .catch(() => null);
   const rawLinkData = freshLinkSnap && freshLinkSnap.exists() ? freshLinkSnap.data() : null;
   const effectiveLink: MemberEmailLink =
     freshLinkSnap && freshLinkSnap.exists()
@@ -5538,7 +5753,9 @@ async function claimReceptionMemberWithGoogleInternal(
   const resolvedConsents =
     parsePrivacyConsents(chosenPrivacyConsents) ?? parsePrivacyConsents(effectiveLink.privacyConsents);
 
-  const existingSnap = await getDoc(memberRef).catch(() => null);
+  const existingSnap = await getDocFromServer(memberRef)
+    .catch(() => getDoc(memberRef))
+    .catch(() => null);
   // Preserve exact stored values from /memberEmailLinks/{emailKey} so Firestore exact-equality rules always match!
   const exactLinkMemberCode =
     rawLinkData && typeof rawLinkData.memberCode === 'string' && rawLinkData.memberCode.trim()
@@ -5563,69 +5780,99 @@ async function claimReceptionMemberWithGoogleInternal(
   let resolvedActivityPacks = effectiveLink.activityPacks;
   let resolvedLockerNumber = effectiveLink.lockerNumber;
 
-  if (!existingSnap || !existingSnap.exists()) {
-    const createPayload: Record<string, unknown> = {
+  const buildClaimCreatePayload = (
+    srcLink: MemberEmailLink,
+    srcRaw: Record<string, unknown> | null,
+    minimal = false
+  ): Record<string, unknown> => {
+    const exactCode =
+      srcRaw && typeof srcRaw.memberCode === 'string' && srcRaw.memberCode.trim()
+        ? srcRaw.memberCode
+        : sanitizeMemberCode(srcLink.memberCode);
+    const exactFee: FeeStatus =
+      srcRaw && (srcRaw.feeStatus === 'al-dia' || srcRaw.feeStatus === 'pendiente')
+        ? srcRaw.feeStatus
+        : normalizeFeeStatus(srcLink.feeStatus);
+    const exactTierVal =
+      srcRaw && typeof srcRaw.tier === 'string'
+        ? srcRaw.tier
+        : normalizeMembershipTier(srcLink.tier);
+    const exactMonthly =
+      srcRaw && typeof srcRaw.monthlyFee === 'number'
+        ? srcRaw.monthlyFee
+        : Math.max(0, Math.min(2000, roundEur(srcLink.monthlyFee)));
+    const exactPaidUntil = isValidIsoDate(srcLink.paidUntilDateIso)
+      ? srcLink.paidUntilDateIso.trim()
+      : undefined;
+    const payload: Record<string, unknown> = {
       uid,
-      memberCode: exactLinkMemberCode,
-      name: clampText(effectiveLink.name, 100, 'Socio'),
-      tier: rawLinkData && typeof rawLinkData.tier === 'string' ? rawLinkData.tier : resolvedTier,
-      goal: clampText(effectiveLink.goal || 'Alta en recepción', 120, 'Alta en recepción'),
-      feeStatus: resolvedFeeStatus,
-      monthlyFee: resolvedMonthlyFee,
-      billingDay: resolvedBillingDay,
-      loyaltyPoints: Math.max(0, Math.min(1000000, Math.round(effectiveLink.loyaltyPoints ?? 0))),
+      memberCode: exactCode,
+      name: clampText(srcLink.name, 100, 'Socio'),
+      tier: exactTierVal,
+      goal: clampText(srcLink.goal || 'Alta en recepción', 120, 'Alta en recepción'),
+      feeStatus: exactFee,
+      monthlyFee: exactMonthly,
+      billingDay: Math.min(28, Math.max(1, Math.round(srcLink.billingDay ?? 5))),
+      loyaltyPoints: Math.max(0, Math.min(1000000, Math.round(srcLink.loyaltyPoints ?? 0))),
       streakDays: 1,
       totalCheckIns: 0,
       lastCheckInLabel: 'App vinculada por Gmail',
       daysSinceLastVisit: 0,
       outreachStatus: 'pendiente',
-      assignedCoach: clampText(effectiveLink.assignedCoach || 'Javi Busta', 60, 'Javi Busta'),
+      assignedCoach: clampText(srcLink.assignedCoach || 'Javi Busta', 60, 'Javi Busta'),
       isRealMember: true,
       registeredByReception: true,
-      receptionSourceId: sanitizeId(effectiveLink.memberId),
-      linkedEmailKey: sanitizeId(effectiveLink.emailKey),
-      ...(effectiveLink.qrBlocked
+      receptionSourceId: sanitizeId(srcLink.memberId),
+      linkedEmailKey: sanitizeId(srcLink.emailKey),
+      ...(srcLink.qrBlocked
         ? {
             qrBlocked: true,
-            ...(effectiveLink.qrBlockedReason
-              ? { qrBlockedReason: clampText(effectiveLink.qrBlockedReason, 240) }
+            ...(srcLink.qrBlockedReason
+              ? { qrBlockedReason: clampText(srcLink.qrBlockedReason, 240) }
               : {}),
-            ...(effectiveLink.qrBlockedAtIso
-              ? { qrBlockedAtIso: clampText(effectiveLink.qrBlockedAtIso, 40) }
+            ...(srcLink.qrBlockedAtIso
+              ? { qrBlockedAtIso: clampText(srcLink.qrBlockedAtIso, 40) }
               : {}),
-            ...(effectiveLink.qrBlockedBy
-              ? { qrBlockedBy: clampText(effectiveLink.qrBlockedBy, 120) }
+            ...(srcLink.qrBlockedBy
+              ? { qrBlockedBy: clampText(srcLink.qrBlockedBy, 120) }
               : {}),
           }
         : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (typeof effectiveLink.memberNumber === 'number' && effectiveLink.memberNumber >= 1) {
-      createPayload.memberNumber = Math.min(999999, Math.floor(effectiveLink.memberNumber));
+    if (typeof srcLink.memberNumber === 'number' && srcLink.memberNumber >= 1) {
+      payload.memberNumber = Math.min(999999, Math.floor(srcLink.memberNumber));
     }
-    if (resolvedPaidUntil) {
-      createPayload.paidUntilDateIso = resolvedPaidUntil;
+    if (exactPaidUntil) {
+      payload.paidUntilDateIso = exactPaidUntil;
     }
     if (
-      typeof resolvedLockerNumber === 'number' &&
-      resolvedLockerNumber >= 1 &&
-      resolvedLockerNumber <= TOTAL_GYM_LOCKERS
+      typeof srcLink.lockerNumber === 'number' &&
+      srcLink.lockerNumber >= 1 &&
+      srcLink.lockerNumber <= TOTAL_GYM_LOCKERS
     ) {
-      createPayload.lockerNumber = Math.floor(resolvedLockerNumber);
+      payload.lockerNumber = Math.floor(srcLink.lockerNumber);
     }
-    if (effectiveLink.alias?.trim()) createPayload.alias = clampText(effectiveLink.alias, 40);
-    if (cleanAvatar) createPayload.avatarUrl = cleanAvatar;
-    if (resolvedConsents) createPayload.privacyConsents = resolvedConsents;
-    if (Array.isArray(resolvedActivityPacks) && resolvedActivityPacks.length > 0) {
-      createPayload.activityPacks = resolvedActivityPacks.slice(0, 6).map((p) => ({
-        discipline: p.discipline,
-        packName: clampText(p.packName, 80, 'Bono Toro'),
-        totalClasses: Math.max(1, Math.min(50, Math.round(p.totalClasses))),
-        usedClasses: Math.max(0, Math.min(50, Math.round(p.usedClasses))),
-        avatarUrl: clampText(p.avatarUrl, 160, TORO_MANCUERNAS_AVATAR_URL),
-      }));
+    if (!minimal) {
+      if (srcLink.alias?.trim()) payload.alias = clampText(srcLink.alias, 40);
+      if (cleanAvatar) payload.avatarUrl = cleanAvatar;
+      if (resolvedConsents) payload.privacyConsents = resolvedConsents;
+      if (Array.isArray(srcLink.activityPacks) && srcLink.activityPacks.length > 0) {
+        payload.activityPacks = srcLink.activityPacks.slice(0, 6).map((p) => ({
+          discipline: p.discipline,
+          packName: clampText(p.packName, 80, 'Bono Toro'),
+          totalClasses: Math.max(1, Math.min(50, Math.round(p.totalClasses))),
+          usedClasses: Math.max(0, Math.min(50, Math.round(p.usedClasses))),
+          avatarUrl: clampText(p.avatarUrl, 160, TORO_MANCUERNAS_AVATAR_URL),
+        }));
+      }
     }
+    return payload;
+  };
+
+  if (!existingSnap || !existingSnap.exists()) {
+    const createPayload = buildClaimCreatePayload(effectiveLink, rawLinkData, false);
 
     try {
       await withCloudWriteTimeout(
@@ -5633,18 +5880,142 @@ async function claimReceptionMemberWithGoogleInternal(
         'vincular tu ficha registrada en recepción'
       );
     } catch (claimCreateErr) {
-      // If a concurrent sign-in call already created members/{uid} milliseconds ago, recover cleanly!
+      // Recovery 1: If a concurrent sign-in call already created members/{uid}, sync it via Tier 2C!
       const raceSnap = await getDocFromServer(memberRef).catch(() => null);
       if (raceSnap && raceSnap.exists()) {
-        return hydrateLiveMemberFromSnapshot(
-          uid,
-          raceSnap.data(),
-          effectiveLink.email,
-          effectiveLink.phone
+        return await syncExistingMemberDocFromReceptionLinkInternal(
+          user,
+          effectiveLink,
+          raceSnap.data()
+        ).catch(() =>
+          hydrateLiveMemberFromSnapshot(uid, raceSnap.data(), effectiveLink.email, effectiveLink.phone)
         );
       }
-      console.error(`[FitnessDreams] Error vinculando ficha de recepción en members/${uid}:`, claimCreateErr);
-      throw new Error(formatFirestoreErrorMessage(claimCreateErr, 'vincular tu ficha registrada en recepción'));
+
+      // Recovery 2: Re-fetch /memberEmailLinks/{emailKey} directly from server (in case TPV updated it
+      // milliseconds ago or an optional field like avatar/consents failed validation) and retry minimal payload!
+      const serverLinkSnap = await getDocFromServer(linkRef).catch(() => null);
+      let recovery2Succeeded = false;
+      let retryLinkForSync = effectiveLink;
+      if (serverLinkSnap && serverLinkSnap.exists()) {
+        const retryRaw = serverLinkSnap.data();
+        retryLinkForSync = mapMemberEmailLinkDoc(serverLinkSnap.id, retryRaw);
+        const minimalPayload = buildClaimCreatePayload(retryLinkForSync, retryRaw, true);
+        try {
+          await withCloudWriteTimeout(
+            setDoc(memberRef, minimalPayload),
+            'vincular tu ficha registrada en recepción'
+          );
+          resolvedFeeStatus = retryLinkForSync.feeStatus;
+          resolvedPaidUntil = retryLinkForSync.paidUntilDateIso;
+          resolvedTier = retryLinkForSync.tier;
+          resolvedMonthlyFee = retryLinkForSync.monthlyFee;
+          resolvedBillingDay = retryLinkForSync.billingDay ?? resolvedBillingDay;
+          resolvedLockerNumber = retryLinkForSync.lockerNumber;
+          recovery2Succeeded = true;
+        } catch (retryErr) {
+          console.warn(
+            `[FitnessDreams] Reintento minimal en members/${uid} rechazado; activando recuperación base:`,
+            retryErr
+          );
+        }
+      }
+
+      if (!recovery2Succeeded) {
+        // Recovery 3: Never block a real member from syncing — create a clean self-profile with linkedEmailKey
+        // even if serverLinkSnap was transiently unavailable, then claim the email link and run Tier 2C sync.
+        const selfNormalizedEmail = (user.email || effectiveLink.email || '').trim().toLowerCase();
+        const fallbackPayload: Record<string, unknown> = {
+          uid,
+          memberCode: exactLinkMemberCode || generateMemberCodeFromUid(uid),
+          name: clampText(effectiveLink.name || user.displayName || 'Socio', 100, 'Socio'),
+          alias: clampText(
+            effectiveLink.alias ||
+              (effectiveLink.name || user.displayName || 'Socio').split(' ')[0] ||
+              'Socio',
+            40,
+            'Socio'
+          ),
+          tier: 'Normal',
+          goal: 'Alta en recepción',
+          feeStatus: 'pendiente',
+          monthlyFee: 0,
+          billingDay: 5,
+          loyaltyPoints: 0,
+          streakDays: 1,
+          totalCheckIns: 0,
+          lastCheckInLabel: 'App vinculada por Gmail',
+          daysSinceLastVisit: 0,
+          outreachStatus: 'pendiente',
+          assignedCoach: 'Javi Busta',
+          isRealMember: true,
+          ...(isValidStaffEmail(selfNormalizedEmail)
+            ? { linkedEmailKey: sanitizeId(normalizeMemberEmailKey(selfNormalizedEmail)) }
+            : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        try {
+          await withCloudWriteTimeout(
+            setDoc(memberRef, fallbackPayload),
+            'registrar tu ficha de socio'
+          );
+        } catch (fallbackErr) {
+          // One last race check: if the doc appeared concurrently while we retried, return it cleanly!
+          const lateSnap = await getDocFromServer(memberRef)
+            .catch(() => getDoc(memberRef))
+            .catch(() => null);
+          if (lateSnap && lateSnap.exists()) {
+            return await syncExistingMemberDocFromReceptionLinkInternal(
+              user,
+              retryLinkForSync,
+              lateSnap.data()
+            ).catch(() =>
+              hydrateLiveMemberFromSnapshot(
+                uid,
+                lateSnap.data(),
+                effectiveLink.email,
+                effectiveLink.phone
+              )
+            );
+          }
+          console.error(
+            `[FitnessDreams] Error vinculando ficha de recepción en members/${uid}:`,
+            fallbackErr
+          );
+          throw new Error(
+            formatFirestoreErrorMessage(fallbackErr, 'vincular tu ficha registrada en recepción')
+          );
+        }
+        // Immediately claim the link doc so Dirección sees this UID and Tier 2C can sync cleanly
+        await updateDoc(linkRef, {
+          claimedByUid: uid,
+          memberId: uid,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        await setDoc(
+          privateRef,
+          {
+            uid,
+            email: effectiveLink.email || user.email || '',
+            phone: clampText(effectiveLink.phone || '', 32),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ).catch(() => {});
+        return await syncExistingMemberDocFromReceptionLinkInternal(
+          user,
+          retryLinkForSync,
+          fallbackPayload
+        ).catch(() =>
+          hydrateLiveMemberFromSnapshot(
+            uid,
+            fallbackPayload,
+            effectiveLink.email,
+            effectiveLink.phone
+          )
+        );
+      }
     }
 
     await withCloudWriteTimeout(
@@ -6673,6 +7044,425 @@ export async function convertLiveGuestPassAndAwardPointsInCloud(params: {
   }
 
   return { awardedPoints: points, newInviterBalance, convertedAtIso };
+}
+
+// ============================================================================
+// REAL-TIME GYM BRO CHALLENGES & CHAT (/gymBroChallenges, /gymBroMessages)
+// ============================================================================
+
+export interface LiveGymBroMessageDoc {
+  id: string;
+  senderUid: string;
+  senderCode: string;
+  senderAlias: string;
+  recipientCode: string;
+  recipientAlias: string;
+  kind: 'text' | 'audio';
+  text?: string;
+  audioDataUrl?: string;
+  audioDurationSec?: number;
+  createdAtMs: number;
+  timestampLabel: string;
+}
+
+function sanitizeGymBroCode(raw: string): string {
+  const cleaned = sanitizeMemberCode(raw)
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '');
+  return cleaned.length >= 3 ? cleaned.slice(0, 32) : '';
+}
+
+function formatGymBroTimestamp(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return 'Ahora mismo';
+  const d = new Date(ms);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  if (d.toDateString() === now.toDateString()) {
+    return `Hoy, ${hh}:${mm}`;
+  }
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mo}, ${hh}:${mm}`;
+}
+
+function extractTimestampMs(val: unknown): number {
+  if (
+    val &&
+    typeof val === 'object' &&
+    'toMillis' in val &&
+    typeof (val as Timestamp).toMillis === 'function'
+  ) {
+    return (val as Timestamp).toMillis();
+  }
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  return Date.now();
+}
+
+export async function createLiveGymBroChallenge(params: {
+  challengeId?: string;
+  challengerUid: string;
+  challengerCode: string;
+  challengerName: string;
+  challengerAlias: string;
+  opponentUid?: string;
+  opponentCode: string;
+  opponentName: string;
+  opponentAlias: string;
+  exerciseName: string;
+  challengeMode: PeerChallengeMode;
+  weightKg?: number;
+  sets?: number;
+  reps?: number;
+  durationSec?: number;
+  scheduledForToday: boolean;
+  workoutTitle: string;
+  targetGoal: string;
+  stakeNote: string;
+}): Promise<string> {
+  const challengeId = sanitizeId(
+    params.challengeId || `gbc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+  );
+  const challengerUid = sanitizeId(params.challengerUid);
+  const challengerCode = sanitizeGymBroCode(params.challengerCode);
+  const opponentCode = sanitizeGymBroCode(params.opponentCode);
+
+  if (!challengerCode || !opponentCode) {
+    throw new Error('Falta el código de socio (FD-...) del retador o del Gym Bro.');
+  }
+
+  const payload: Record<string, unknown> = {
+    challengeId,
+    challengerUid,
+    challengerCode,
+    challengerName: clampText(params.challengerName, 100, 'Socio'),
+    challengerAlias: clampText(params.challengerAlias, 40, 'Socio'),
+    opponentCode,
+    opponentName: clampText(params.opponentName, 100, 'Gym Bro'),
+    opponentAlias: clampText(params.opponentAlias, 40, 'GymBro'),
+    exerciseName: clampText(params.exerciseName, 100, 'Reto Gym Bro'),
+    challengeMode: params.challengeMode === 'tiempo' ? 'tiempo' : 'fuerza',
+    scheduledForToday: Boolean(params.scheduledForToday),
+    workoutTitle: clampText(params.workoutTitle, 120, `Duelo ${params.exerciseName}`),
+    targetGoal: clampText(params.targetGoal, 160, 'Superar el reto'),
+    stakeNote: clampText(params.stakeNote, 200, 'Reto Gym Bro (+100 pts)'),
+    status: 'pendiente',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.opponentUid && params.opponentUid.trim()) {
+    payload.opponentUid = sanitizeId(params.opponentUid);
+  }
+  if (params.challengeMode === 'fuerza') {
+    if (
+      typeof params.weightKg === 'number' &&
+      Number.isFinite(params.weightKg) &&
+      params.weightKg >= 0
+    ) {
+      payload.weightKg = Math.min(1000, Math.round(params.weightKg * 100) / 100);
+    }
+    if (typeof params.sets === 'number' && Number.isFinite(params.sets) && params.sets >= 1) {
+      payload.sets = Math.min(50, Math.round(params.sets));
+    }
+    if (typeof params.reps === 'number' && Number.isFinite(params.reps) && params.reps >= 1) {
+      payload.reps = Math.min(500, Math.round(params.reps));
+    }
+  } else if (
+    typeof params.durationSec === 'number' &&
+    Number.isFinite(params.durationSec) &&
+    params.durationSec >= 1
+  ) {
+    payload.durationSec = Math.min(7200, Math.round(params.durationSec));
+  }
+
+  await withCloudWriteTimeout(
+    setDoc(doc(db, 'gymBroChallenges', challengeId), payload),
+    'enviar reto Gym Bro'
+  );
+  return challengeId;
+}
+
+export async function updateLiveGymBroChallengeStatus(params: {
+  challengeId: string;
+  nextStatus: PeerChallengeStatus;
+  actorUid: string;
+  isOpponent: boolean;
+  winnerAlias?: string;
+  pointsAwarded?: number;
+}): Promise<void> {
+  const challengeId = sanitizeId(params.challengeId);
+  const actorUid = sanitizeId(params.actorUid);
+  const patch: Record<string, unknown> = {
+    status: params.nextStatus,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.isOpponent) {
+    patch.opponentUid = actorUid;
+  }
+  if (params.nextStatus === 'completado') {
+    patch.winnerUid = actorUid;
+    if (params.winnerAlias?.trim()) {
+      patch.winnerAlias = clampText(params.winnerAlias, 40, 'Socio');
+    }
+    if (typeof params.pointsAwarded === 'number' && Number.isFinite(params.pointsAwarded)) {
+      patch.pointsAwarded = Math.max(0, Math.min(1000, Math.round(params.pointsAwarded)));
+    }
+  }
+
+  await withCloudWriteTimeout(
+    updateDoc(doc(db, 'gymBroChallenges', challengeId), patch),
+    'actualizar reto Gym Bro'
+  );
+}
+
+export function subscribeLiveGymBroChallenges(params: {
+  memberUid: string;
+  memberCode?: string;
+  onData: (challenges: PeerWorkoutChallenge[]) => void;
+}): Unsubscribe {
+  const cleanUid = sanitizeId(params.memberUid);
+  const cleanCode = params.memberCode ? sanitizeGymBroCode(params.memberCode) : '';
+  const buckets = new Map<
+    string,
+    Map<string, { item: PeerWorkoutChallenge; createdAtMs: number }>
+  >();
+
+  const emitMerged = () => {
+    const merged = new Map<string, { item: PeerWorkoutChallenge; createdAtMs: number }>();
+    for (const bucket of buckets.values()) {
+      for (const [id, entry] of bucket.entries()) {
+        merged.set(id, entry);
+      }
+    }
+    const sorted = Array.from(merged.values())
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .map((entry) => entry.item);
+    params.onData(sorted);
+  };
+
+  const mapDoc = (
+    d: QueryDocumentSnapshot<DocumentData>
+  ): { item: PeerWorkoutChallenge; createdAtMs: number } => {
+    const data = d.data();
+    const createdAtMs = extractTimestampMs(data.createdAt);
+    const challengerUid = typeof data.challengerUid === 'string' ? data.challengerUid : undefined;
+    const challengerCode =
+      typeof data.challengerCode === 'string' ? data.challengerCode : undefined;
+    const opponentUid = typeof data.opponentUid === 'string' ? data.opponentUid : undefined;
+    const opponentCode = typeof data.opponentCode === 'string' ? data.opponentCode : undefined;
+
+    const isSentByMe =
+      challengerUid === cleanUid ||
+      (Boolean(cleanCode) && Boolean(challengerCode) && challengerCode === cleanCode);
+
+    const statusRaw = data.status;
+    const status: PeerChallengeStatus =
+      statusRaw === 'aceptado' || statusRaw === 'completado' || statusRaw === 'rechazado'
+        ? statusRaw
+        : 'pendiente';
+    const mode: PeerChallengeMode = data.challengeMode === 'tiempo' ? 'tiempo' : 'fuerza';
+
+    return {
+      createdAtMs,
+      item: {
+        id: d.id,
+        challengerUid,
+        challengerCode,
+        challengerName: typeof data.challengerName === 'string' ? data.challengerName : 'Socio',
+        challengerAlias:
+          typeof data.challengerAlias === 'string' ? data.challengerAlias : undefined,
+        opponentUid,
+        opponentCode,
+        opponentId: opponentCode || opponentUid || d.id,
+        opponentName: typeof data.opponentName === 'string' ? data.opponentName : 'Gym Bro',
+        opponentAlias: typeof data.opponentAlias === 'string' ? data.opponentAlias : undefined,
+        direction: isSentByMe ? 'enviado' : 'recibido',
+        exerciseName: typeof data.exerciseName === 'string' ? data.exerciseName : 'Reto Gym Bro',
+        challengeMode: mode,
+        weightKg: typeof data.weightKg === 'number' ? data.weightKg : undefined,
+        sets: typeof data.sets === 'number' ? data.sets : undefined,
+        reps: typeof data.reps === 'number' ? data.reps : undefined,
+        durationSec: typeof data.durationSec === 'number' ? data.durationSec : undefined,
+        scheduledForToday: Boolean(data.scheduledForToday),
+        workoutTitle: typeof data.workoutTitle === 'string' ? data.workoutTitle : 'Duelo Gym Bro',
+        targetGoal: typeof data.targetGoal === 'string' ? data.targetGoal : '',
+        stakeNote: typeof data.stakeNote === 'string' ? data.stakeNote : '',
+        status,
+        winnerAlias: typeof data.winnerAlias === 'string' ? data.winnerAlias : undefined,
+        pointsAwarded: typeof data.pointsAwarded === 'number' ? data.pointsAwarded : undefined,
+        createdAt: formatGymBroTimestamp(createdAtMs),
+      },
+    };
+  };
+
+  const unsubs: Unsubscribe[] = [];
+  const attachQuery = (bucketKey: string, q: Query<DocumentData>) => {
+    buckets.set(bucketKey, new Map());
+    unsubs.push(
+      onSnapshot(
+        q,
+        (snap) => {
+          const map = new Map<string, { item: PeerWorkoutChallenge; createdAtMs: number }>();
+          snap.forEach((docSnap) => {
+            map.set(docSnap.id, mapDoc(docSnap));
+          });
+          buckets.set(bucketKey, map);
+          emitMerged();
+        },
+        (err) => {
+          console.warn(`[FitnessDreams] Aviso suscripción gymBroChallenges (${bucketKey}):`, err);
+        }
+      )
+    );
+  };
+
+  const colRef = collection(db, 'gymBroChallenges');
+  attachQuery('byChallengerUid', query(colRef, where('challengerUid', '==', cleanUid), limit(50)));
+  attachQuery('byOpponentUid', query(colRef, where('opponentUid', '==', cleanUid), limit(50)));
+  if (cleanCode) {
+    attachQuery('byOpponentCode', query(colRef, where('opponentCode', '==', cleanCode), limit(50)));
+    attachQuery(
+      'byChallengerCode',
+      query(colRef, where('challengerCode', '==', cleanCode), limit(50))
+    );
+  }
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
+
+export async function sendLiveGymBroMessage(params: {
+  messageId?: string;
+  senderUid: string;
+  senderCode: string;
+  senderAlias: string;
+  recipientCode: string;
+  recipientAlias: string;
+  kind: 'text' | 'audio';
+  text?: string;
+  audioDataUrl?: string;
+  audioDurationSec?: number;
+}): Promise<string> {
+  const messageId = sanitizeId(
+    params.messageId || `gbm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+  );
+  const senderUid = sanitizeId(params.senderUid);
+  const senderCode = sanitizeGymBroCode(params.senderCode);
+  const recipientCode = sanitizeGymBroCode(params.recipientCode);
+
+  if (!senderCode || !recipientCode) {
+    throw new Error('Falta el código de socio para enviar el mensaje Gym Bro.');
+  }
+
+  const payload: Record<string, unknown> = {
+    messageId,
+    senderUid,
+    senderCode,
+    senderAlias: clampText(params.senderAlias, 40, 'Socio'),
+    recipientCode,
+    recipientAlias: clampText(params.recipientAlias, 40, 'GymBro'),
+    kind: params.kind === 'audio' ? 'audio' : 'text',
+    createdAt: serverTimestamp(),
+  };
+
+  if (params.text?.trim()) {
+    payload.text = clampText(params.text, 1000);
+  }
+  if (params.audioDataUrl && params.audioDataUrl.length <= 350000) {
+    payload.audioDataUrl = params.audioDataUrl;
+  }
+  if (
+    typeof params.audioDurationSec === 'number' &&
+    Number.isFinite(params.audioDurationSec) &&
+    params.audioDurationSec >= 0
+  ) {
+    payload.audioDurationSec = Math.min(120, Math.round(params.audioDurationSec));
+  }
+
+  await withCloudWriteTimeout(
+    setDoc(doc(db, 'gymBroMessages', messageId), payload),
+    'enviar mensaje Gym Bro'
+  );
+  return messageId;
+}
+
+export function subscribeLiveGymBroMessages(params: {
+  memberUid: string;
+  memberCode?: string;
+  onData: (messages: LiveGymBroMessageDoc[]) => void;
+}): Unsubscribe {
+  const cleanUid = sanitizeId(params.memberUid);
+  const cleanCode = params.memberCode ? sanitizeGymBroCode(params.memberCode) : '';
+  const buckets = new Map<string, Map<string, LiveGymBroMessageDoc>>();
+
+  const emitMerged = () => {
+    const merged = new Map<string, LiveGymBroMessageDoc>();
+    for (const bucket of buckets.values()) {
+      for (const [id, entry] of bucket.entries()) {
+        merged.set(id, entry);
+      }
+    }
+    const sorted = Array.from(merged.values()).sort((a, b) => a.createdAtMs - b.createdAtMs);
+    params.onData(sorted);
+  };
+
+  const mapDoc = (d: QueryDocumentSnapshot<DocumentData>): LiveGymBroMessageDoc => {
+    const data = d.data();
+    const createdAtMs = extractTimestampMs(data.createdAt);
+    return {
+      id: d.id,
+      senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
+      senderCode: typeof data.senderCode === 'string' ? data.senderCode : '',
+      senderAlias: typeof data.senderAlias === 'string' ? data.senderAlias : 'GymBro',
+      recipientCode: typeof data.recipientCode === 'string' ? data.recipientCode : '',
+      recipientAlias: typeof data.recipientAlias === 'string' ? data.recipientAlias : 'GymBro',
+      kind: data.kind === 'audio' ? 'audio' : 'text',
+      text: typeof data.text === 'string' ? data.text : undefined,
+      audioDataUrl: typeof data.audioDataUrl === 'string' ? data.audioDataUrl : undefined,
+      audioDurationSec:
+        typeof data.audioDurationSec === 'number' ? data.audioDurationSec : undefined,
+      createdAtMs,
+      timestampLabel: formatGymBroTimestamp(createdAtMs),
+    };
+  };
+
+  const unsubs: Unsubscribe[] = [];
+  const attachQuery = (bucketKey: string, q: Query<DocumentData>) => {
+    buckets.set(bucketKey, new Map());
+    unsubs.push(
+      onSnapshot(
+        q,
+        (snap) => {
+          const map = new Map<string, LiveGymBroMessageDoc>();
+          snap.forEach((docSnap) => {
+            map.set(docSnap.id, mapDoc(docSnap));
+          });
+          buckets.set(bucketKey, map);
+          emitMerged();
+        },
+        (err) => {
+          console.warn(`[FitnessDreams] Aviso suscripción gymBroMessages (${bucketKey}):`, err);
+        }
+      )
+    );
+  };
+
+  const colRef = collection(db, 'gymBroMessages');
+  attachQuery('bySenderUid', query(colRef, where('senderUid', '==', cleanUid), limit(80)));
+  if (cleanCode) {
+    attachQuery(
+      'byRecipientCode',
+      query(colRef, where('recipientCode', '==', cleanCode), limit(80))
+    );
+    attachQuery('bySenderCode', query(colRef, where('senderCode', '==', cleanCode), limit(80)));
+  }
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
 }
 
 

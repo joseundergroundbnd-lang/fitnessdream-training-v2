@@ -1269,6 +1269,121 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGymBroChallenge(data) {
+      return data.keys().hasAll([
+          'challengeId',
+          'challengerUid',
+          'challengerCode',
+          'challengerName',
+          'challengerAlias',
+          'opponentCode',
+          'opponentName',
+          'opponentAlias',
+          'exerciseName',
+          'challengeMode',
+          'scheduledForToday',
+          'workoutTitle',
+          'targetGoal',
+          'stakeNote',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'challengeId',
+          'challengerUid',
+          'challengerCode',
+          'challengerName',
+          'challengerAlias',
+          'opponentUid',
+          'opponentCode',
+          'opponentName',
+          'opponentAlias',
+          'exerciseName',
+          'challengeMode',
+          'weightKg',
+          'sets',
+          'reps',
+          'durationSec',
+          'scheduledForToday',
+          'workoutTitle',
+          'targetGoal',
+          'stakeNote',
+          'status',
+          'winnerAlias',
+          'winnerUid',
+          'pointsAwarded',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.challengeId)
+        && isValidId(data.challengerUid)
+        && data.challengerCode is string && data.challengerCode.size() >= 3 && data.challengerCode.size() <= 32
+        && data.challengerCode.matches('^[A-Z0-9\\-]+$')
+        && data.challengerName is string && data.challengerName.size() >= 1 && data.challengerName.size() <= 100
+        && data.challengerAlias is string && data.challengerAlias.size() >= 1 && data.challengerAlias.size() <= 40
+        && (!('opponentUid' in data) || isValidId(data.opponentUid))
+        && data.opponentCode is string && data.opponentCode.size() >= 3 && data.opponentCode.size() <= 32
+        && data.opponentCode.matches('^[A-Z0-9\\-]+$')
+        && data.opponentName is string && data.opponentName.size() >= 1 && data.opponentName.size() <= 100
+        && data.opponentAlias is string && data.opponentAlias.size() >= 1 && data.opponentAlias.size() <= 40
+        && data.exerciseName is string && data.exerciseName.size() >= 1 && data.exerciseName.size() <= 100
+        && data.challengeMode in ['fuerza', 'tiempo']
+        && (!('weightKg' in data) || (data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 1000))
+        && (!('sets' in data) || (data.sets is number && data.sets >= 1 && data.sets <= 50))
+        && (!('reps' in data) || (data.reps is number && data.reps >= 1 && data.reps <= 500))
+        && (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 1 && data.durationSec <= 7200))
+        && data.scheduledForToday is bool
+        && data.workoutTitle is string && data.workoutTitle.size() >= 1 && data.workoutTitle.size() <= 120
+        && data.targetGoal is string && data.targetGoal.size() >= 1 && data.targetGoal.size() <= 160
+        && data.stakeNote is string && data.stakeNote.size() >= 1 && data.stakeNote.size() <= 200
+        && data.status in ['pendiente', 'aceptado', 'completado', 'rechazado']
+        && (!('winnerAlias' in data) || (data.winnerAlias is string && data.winnerAlias.size() >= 1 && data.winnerAlias.size() <= 40))
+        && (!('winnerUid' in data) || isValidId(data.winnerUid))
+        && (!('pointsAwarded' in data) || (data.pointsAwarded is number && data.pointsAwarded >= 0 && data.pointsAwarded <= 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGymBroMessage(data) {
+      return data.keys().hasAll([
+          'messageId',
+          'senderUid',
+          'senderCode',
+          'senderAlias',
+          'recipientCode',
+          'recipientAlias',
+          'kind',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'messageId',
+          'senderUid',
+          'senderCode',
+          'senderAlias',
+          'recipientCode',
+          'recipientAlias',
+          'kind',
+          'text',
+          'audioDataUrl',
+          'audioDurationSec',
+          'createdAt'
+        ])
+        && isValidId(data.messageId)
+        && isValidId(data.senderUid)
+        && data.senderCode is string && data.senderCode.size() >= 3 && data.senderCode.size() <= 32
+        && data.senderCode.matches('^[A-Z0-9\\-]+$')
+        && data.senderAlias is string && data.senderAlias.size() >= 1 && data.senderAlias.size() <= 40
+        && data.recipientCode is string && data.recipientCode.size() >= 3 && data.recipientCode.size() <= 32
+        && data.recipientCode.matches('^[A-Z0-9\\-]+$')
+        && data.recipientAlias is string && data.recipientAlias.size() >= 1 && data.recipientAlias.size() <= 40
+        && data.kind in ['text', 'audio']
+        && (!('text' in data) || (data.text is string && data.text.size() <= 1000))
+        && (!('audioDataUrl' in data) || (data.audioDataUrl is string && data.audioDataUrl.size() <= 350000))
+        && (!('audioDurationSec' in data) || (data.audioDurationSec is number && data.audioDurationSec >= 0 && data.audioDurationSec <= 120))
+        && data.createdAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // 1. Authorized Staff & Scanner Operators (/admins/{adminUid})
     // ---------------------------------------------------------
@@ -1317,6 +1432,28 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'role', 'updatedAt'])
         && isAdmin();
       allow delete: if isValidId(staffId) && isAdmin();
+    }
+
+    function matchesMemberEmailLinkCreate(incomingData) {
+      let emailKey = callerEmailStaffId();
+      let linkPath = /databases/$(database)/documents/memberEmailLinks/$(emailKey);
+      let link = get(linkPath).data;
+      return request.auth.token.email is string
+        && incomingData.uid == request.auth.uid
+        && incomingData.isRealMember == true
+        && incomingData.registeredByReception == true
+        && 'linkedEmailKey' in incomingData
+        && incomingData.linkedEmailKey == emailKey
+        && exists(linkPath)
+        && link.memberCode == incomingData.memberCode
+        && link.feeStatus == incomingData.feeStatus
+        && link.tier == incomingData.tier
+        && link.monthlyFee == incomingData.monthlyFee
+        && (
+          !('qrBlocked' in link)
+          || link.qrBlocked == false
+          || ('qrBlocked' in incomingData && incomingData.qrBlocked == true)
+        );
     }
 
     function matchesMemberEmailLinkSync(incomingData, existingData) {
@@ -1369,6 +1506,7 @@ service cloud.firestore {
         && changed.hasOnly([
           'name',
           'alias',
+          'avatarUrl',
           'memberCode',
           'memberNumber',
           'tier',
@@ -1379,6 +1517,7 @@ service cloud.firestore {
           'paidUntilDateIso',
           'lockerNumber',
           'assignedCoach',
+          'isRealMember',
           'registeredByReception',
           'receptionSourceId',
           'linkedEmailKey',
@@ -1418,22 +1557,7 @@ service cloud.firestore {
           )
           || (
             memberId == request.auth.uid
-            && incoming().uid == request.auth.uid
-            && incoming().isRealMember == true
-            && incoming().registeredByReception == true
-            && request.auth.token.email is string
-            && 'linkedEmailKey' in incoming()
-            && incoming().linkedEmailKey == callerEmailStaffId()
-            && exists(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId()))
-            && get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.memberCode == incoming().memberCode
-            && get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.feeStatus == incoming().feeStatus
-            && get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.tier == incoming().tier
-            && get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.monthlyFee == incoming().monthlyFee
-            && (
-              !('qrBlocked' in get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data)
-              || get(/databases/$(database)/documents/memberEmailLinks/$(callerEmailStaffId())).data.qrBlocked == false
-              || ('qrBlocked' in incoming() && incoming().qrBlocked == true)
-            )
+            && matchesMemberEmailLinkCreate(incoming())
           )
         );
 
@@ -2295,6 +2419,134 @@ service cloud.firestore {
         ])
         && isAdmin();
       allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 20. Real-Time Gym Bro Peer Challenges (/gymBroChallenges/{challengeId})
+    // ---------------------------------------------------------
+    function isGymBroChallengeParticipant(data) {
+      return data.challengerUid == request.auth.uid
+        || ('opponentUid' in data && data.opponentUid == request.auth.uid)
+        || (
+          hasCallerMemberDoc()
+          && 'memberCode' in callerMemberDoc()
+          && (
+            data.opponentCode == callerMemberDoc().memberCode
+            || data.challengerCode == callerMemberDoc().memberCode
+          )
+        );
+    }
+
+    function isGymBroChallengeOpponent(data) {
+      return ('opponentUid' in data && data.opponentUid == request.auth.uid)
+        || (
+          hasCallerMemberDoc()
+          && 'memberCode' in callerMemberDoc()
+          && data.opponentCode == callerMemberDoc().memberCode
+        );
+    }
+
+    match /gymBroChallenges/{challengeId} {
+      allow get: if isValidId(challengeId) && (
+        isAdmin() || (isSignedIn() && isGymBroChallengeParticipant(existing()))
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && isGymBroChallengeParticipant(existing())
+      );
+      allow create: if isValidId(challengeId)
+        && isSignedIn()
+        && isValidGymBroChallenge(incoming())
+        && incoming().challengeId == challengeId
+        && incoming().challengerUid == request.auth.uid
+        && incoming().status == 'pendiente'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            hasCallerMemberDoc()
+            && 'memberCode' in callerMemberDoc()
+            && incoming().challengerCode == callerMemberDoc().memberCode
+          )
+        );
+      allow update: if isValidId(challengeId)
+        && isSignedIn()
+        && isValidGymBroChallenge(incoming())
+        && incoming().challengeId == existing().challengeId
+        && incoming().challengerUid == existing().challengerUid
+        && incoming().challengerCode == existing().challengerCode
+        && incoming().opponentCode == existing().opponentCode
+        && incoming().exerciseName == existing().exerciseName
+        && incoming().challengeMode == existing().challengeMode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().status == 'pendiente'
+            && isGymBroChallengeOpponent(existing())
+            && incoming().status in ['aceptado', 'rechazado']
+            && (!('opponentUid' in incoming()) || incoming().opponentUid == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'opponentUid', 'updatedAt'])
+          )
+          || (
+            existing().status in ['pendiente', 'aceptado']
+            && isGymBroChallengeParticipant(existing())
+            && incoming().status == 'completado'
+            && (!('winnerUid' in incoming()) || incoming().winnerUid == request.auth.uid)
+            && (!('opponentUid' in incoming())
+              || ('opponentUid' in existing() && incoming().opponentUid == existing().opponentUid)
+              || (isGymBroChallengeOpponent(existing()) && incoming().opponentUid == request.auth.uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'winnerAlias',
+              'winnerUid',
+              'pointsAwarded',
+              'opponentUid',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(challengeId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // 21. Real-Time Gym Bro Chat Messages (/gymBroMessages/{messageId})
+    // ---------------------------------------------------------
+    function isGymBroMessageParticipant(data) {
+      return data.senderUid == request.auth.uid
+        || (
+          hasCallerMemberDoc()
+          && 'memberCode' in callerMemberDoc()
+          && (
+            data.recipientCode == callerMemberDoc().memberCode
+            || data.senderCode == callerMemberDoc().memberCode
+          )
+        );
+    }
+
+    match /gymBroMessages/{messageId} {
+      allow get: if isValidId(messageId) && (
+        isAdmin() || (isSignedIn() && isGymBroMessageParticipant(existing()))
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && isGymBroMessageParticipant(existing())
+      );
+      allow create: if isValidId(messageId)
+        && isSignedIn()
+        && isValidGymBroMessage(incoming())
+        && incoming().messageId == messageId
+        && incoming().senderUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          isAdmin()
+          || (
+            hasCallerMemberDoc()
+            && 'memberCode' in callerMemberDoc()
+            && incoming().senderCode == callerMemberDoc().memberCode
+          )
+        );
+      allow update, delete: if false;
     }
   }
 }

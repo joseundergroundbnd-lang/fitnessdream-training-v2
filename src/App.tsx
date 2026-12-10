@@ -89,6 +89,8 @@ import {
   saveClubOperationsConfig,
   saveLiveDailyCashClosure,
   saveLiveMemberInvoice,
+  createLiveGymBroChallenge,
+  sendLiveGymBroMessage,
   sendLiveMessage,
   setLiveMemberFeeStatus,
   setLiveMemberQrBlock,
@@ -104,6 +106,8 @@ import {
   subscribeLiveAccessLogs,
   subscribeLiveClassBookings,
   subscribeLiveGuestPasses,
+  subscribeLiveGymBroChallenges,
+  subscribeLiveGymBroMessages,
   subscribeLiveMemberInvoices,
   subscribeLiveMemberSelf,
   subscribeLiveMessages,
@@ -118,6 +122,7 @@ import {
   syncLiveClassBooking,
   syncRealRosterMembersToCloud,
   updateLiveClubAnnouncement,
+  updateLiveGymBroChallengeStatus,
   updateLiveMemberFullProfile,
   updateLiveMemberReceptionSettings,
   updateMemberPrivacyConsentsInCloud,
@@ -130,6 +135,7 @@ import {
   type LiveClassBookingDoc,
   type LiveCoachRoutineDoc,
   type LiveDirectMessageDoc,
+  type LiveGymBroMessageDoc,
   type LiveGymMember,
   type LiveWorkoutLogDoc,
   type MemberFullProfileUpdateInput,
@@ -692,6 +698,8 @@ export default function App() {
   const [livePrivacyRequests, setLivePrivacyRequests] = useState<PrivacyArcoRequest[]>([]);
   const [localPrivacyRequests, setLocalPrivacyRequests] = useState<PrivacyArcoRequest[]>([]);
   const [liveGuestPasses, setLiveGuestPasses] = useState<GuestPass[]>([]);
+  const [liveGymBroChallenges, setLiveGymBroChallenges] = useState<PeerWorkoutChallenge[]>([]);
+  const [liveGymBroMessages, setLiveGymBroMessages] = useState<LiveGymBroMessageDoc[]>([]);
   const [localGymLockers, setLocalGymLockers] = useState<GymLocker[]>(() => {
     try {
       const raw = localStorage.getItem('fd_local_lockers_v1');
@@ -898,6 +906,7 @@ export default function App() {
     let lastSyncedLinkSignature = '';
 
     const applySyncedMemberToProfile = (synced: LiveGymMember) => {
+      setAuthError(null);
       setLiveMemberSelfReadyId(synced.id);
       setReceptionEmailLink(null);
       setState((prev) => ({
@@ -964,7 +973,7 @@ export default function App() {
             currentDoc.feeStatus !== link.feeStatus ||
             (Boolean(link.paidUntilDateIso) &&
               currentDoc.paidUntilDateIso !== link.paidUntilDateIso) ||
-            Boolean(link.qrBlocked) !== Boolean(currentDoc.qrBlocked) ||
+            (Boolean(link.qrBlocked) && !Boolean(currentDoc.qrBlocked)) ||
             link.claimedByUid !== authUser.uid ||
             (link.memberId.startsWith('pilot_') &&
               currentDoc.receptionSourceId !== link.memberId);
@@ -1073,16 +1082,19 @@ export default function App() {
             })
             .catch((err) => {
               autoCreatedSelfUidRef.current = null;
-              setAuthError(
-                err instanceof Error
-                  ? err.message
-                  : 'No se pudo registrar tu ficha de socio en la nube.'
-              );
+              if (emailLinkEffectActive && !latestSelfDoc) {
+                setAuthError(
+                  err instanceof Error
+                    ? err.message
+                    : 'No se pudo registrar tu ficha de socio en la nube.'
+                );
+              }
             });
           return;
         }
         latestSelfDoc = selfDoc;
         hadLiveSelfDoc = true;
+        setAuthError(null);
         setLiveMemberSelfReadyId(selfDoc.id);
         setReceptionEmailLink(null);
         setState((prev) => ({
@@ -1465,6 +1477,100 @@ export default function App() {
     state.profile.receptionSourceId,
     state.profile.founderNumber,
   ]);
+
+  // Real-time Gym Bro peer challenges & chat synced across phones via Firestore
+  useEffect(() => {
+    if (!authUser) {
+      setLiveGymBroChallenges([]);
+      setLiveGymBroMessages([]);
+      return;
+    }
+
+    const myCode =
+      liveMemberSelfReadyId && state.profile.founderNumber
+        ? sanitizeMemberCode(state.profile.founderNumber).toUpperCase()
+        : undefined;
+
+    const ensureGymBroInFriends = (peerCodeRaw: string | undefined, peerAlias: string, peerName?: string) => {
+      if (!peerCodeRaw) return;
+      const cleanPeerCode = sanitizeMemberCode(peerCodeRaw).toUpperCase();
+      if (!cleanPeerCode || (myCode && cleanPeerCode === myCode)) return;
+      const cleanAlias = (peerAlias || peerName || cleanPeerCode).replace(/^@/, '').trim() || cleanPeerCode;
+
+      setState((prev) => {
+        const existsIdx = prev.clubFriends.findIndex(
+          (f) => sanitizeMemberCode(f.memberTag).toUpperCase() === cleanPeerCode
+        );
+        if (existsIdx >= 0) {
+          if (prev.clubFriends[existsIdx].status === 'amigo') return prev;
+          return {
+            ...prev,
+            clubFriends: prev.clubFriends.map((f, i) =>
+              i === existsIdx ? { ...f, status: 'amigo' as const } : f
+            ),
+          };
+        }
+        const added: ClubFriendProfile = {
+          id: `bro-code-${cleanPeerCode}`,
+          name: (peerName || cleanAlias).trim() || cleanAlias,
+          alias: cleanAlias,
+          memberTag: cleanPeerCode,
+          qrCode: `FD-BRO:${cleanPeerCode}:${cleanAlias}`,
+          specialty: 'Gym Bro conectado en la nube',
+          streakDays: 1,
+          status: 'amigo',
+        };
+        return {
+          ...prev,
+          clubFriends: [added, ...prev.clubFriends],
+        };
+      });
+    };
+
+    const unsubChallenges = subscribeLiveGymBroChallenges({
+      memberUid: authUser.uid,
+      memberCode: myCode,
+      onData: (challenges) => {
+        setLiveGymBroChallenges(challenges);
+        challenges.forEach((c) => {
+          if (c.direction === 'recibido' && c.challengerCode) {
+            ensureGymBroInFriends(
+              c.challengerCode,
+              c.challengerAlias || c.challengerName,
+              c.challengerName
+            );
+          } else if (c.direction === 'enviado' && c.opponentCode) {
+            ensureGymBroInFriends(
+              c.opponentCode,
+              c.opponentAlias || c.opponentName,
+              c.opponentName
+            );
+          }
+        });
+      },
+    });
+
+    const unsubMessages = subscribeLiveGymBroMessages({
+      memberUid: authUser.uid,
+      memberCode: myCode,
+      onData: (messages) => {
+        setLiveGymBroMessages(messages);
+        messages.forEach((m) => {
+          const isSelf =
+            m.senderUid === authUser.uid ||
+            (Boolean(myCode) && sanitizeMemberCode(m.senderCode).toUpperCase() === myCode);
+          if (!isSelf && m.senderCode) {
+            ensureGymBroInFriends(m.senderCode, m.senderAlias);
+          }
+        });
+      },
+    });
+
+    return () => {
+      unsubChallenges();
+      unsubMessages();
+    };
+  }, [authUser, liveMemberSelfReadyId, state.profile.founderNumber]);
 
   // Refresh from Firestore server when returning to the app/tab (fixes idle WebChannel lag across PCs & closed-app mobile chat wakeups)
   useEffect(() => {
@@ -2323,6 +2429,8 @@ export default function App() {
   const finishGoogleSignedInUser = async (user: User) => {
     setAuthError(null);
     setAuthNeedsBrowserHelp(false);
+    // Prevent subscribeLiveMemberSelf from racing before checkIsLiveAdmin & claimReception finish!
+    autoCreatedSelfUidRef.current = user.uid;
     setAuthUser(user);
     const adminFlag = await checkIsLiveAdmin(user);
     setIsLiveAdmin(adminFlag);
@@ -2338,7 +2446,6 @@ export default function App() {
           currentProfile.email.trim().toLowerCase() !== user.email!.trim().toLowerCase()));
 
     const effectiveIsRegistered = staleForeignProfile ? false : currentProfile.isRegistered;
-    autoCreatedSelfUidRef.current = user.uid;
 
     let synced: LiveGymMember | null = null;
 
@@ -2595,13 +2702,18 @@ export default function App() {
         reason: cleanReason,
         blockedByName,
         memberCode: targetSnapshot?.memberCode,
+        memberName: targetSnapshot?.name,
+        linkedEmailKey: targetSnapshot?.linkedEmailKey,
       });
+      const normTargetName = targetSnapshot?.name?.trim().toLowerCase() || '';
       setLiveMembers((prev) =>
         prev.map((m) =>
           m.id === memberId ||
           m.id === result.resolvedMemberId ||
           m.receptionSourceId === memberId ||
-          (targetSnapshot?.memberCode && m.memberCode === targetSnapshot.memberCode)
+          (targetSnapshot?.memberCode && m.memberCode === targetSnapshot.memberCode) ||
+          (targetSnapshot?.linkedEmailKey && m.linkedEmailKey === targetSnapshot.linkedEmailKey) ||
+          (normTargetName.includes(' ') && m.name.trim().toLowerCase() === normTargetName)
             ? {
                 ...m,
                 qrBlocked: params.blocked,
@@ -6050,6 +6162,7 @@ export default function App() {
 
   const handleCreatePeerChallenge = (payload: {
     opponentId: string;
+    opponentCode?: string;
     opponentName: string;
     opponentAlias: string;
     exerciseName: string;
@@ -6064,10 +6177,23 @@ export default function App() {
     stakeNote: string;
   }) => {
     const myAlias = getDisplayAlias(state.profile.alias, state.profile.name);
+    const myCode = sanitizeMemberCode(
+      state.profile.founderNumber ||
+        (authUser ? generateMemberCodeFromUid(authUser.uid) : 'FD-0001')
+    ).toUpperCase();
+    const matchedFriend = state.clubFriends.find((f) => f.id === payload.opponentId);
+    const resolvedOpponentCode = sanitizeMemberCode(
+      payload.opponentCode || matchedFriend?.memberTag || ''
+    ).toUpperCase();
+    const challengeId = `gbc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
     const created: PeerWorkoutChallenge = {
-      id: `pc-${Date.now()}`,
+      id: challengeId,
+      challengerUid: authUser?.uid,
+      challengerCode: myCode,
       challengerName: state.profile.name,
       challengerAlias: myAlias,
+      opponentCode: resolvedOpponentCode || undefined,
       opponentId: payload.opponentId,
       opponentName: payload.opponentName,
       opponentAlias: payload.opponentAlias,
@@ -6089,6 +6215,31 @@ export default function App() {
       ...prev,
       peerChallenges: [created, ...prev.peerChallenges],
     }));
+
+    if (authUser && resolvedOpponentCode) {
+      void createLiveGymBroChallenge({
+        challengeId,
+        challengerUid: authUser.uid,
+        challengerCode: myCode,
+        challengerName: state.profile.name,
+        challengerAlias: myAlias,
+        opponentCode: resolvedOpponentCode,
+        opponentName: payload.opponentName,
+        opponentAlias: payload.opponentAlias,
+        exerciseName: payload.exerciseName,
+        challengeMode: payload.challengeMode,
+        weightKg: payload.weightKg,
+        sets: payload.sets,
+        reps: payload.reps,
+        durationSec: payload.durationSec,
+        scheduledForToday: payload.scheduledForToday,
+        workoutTitle: payload.workoutTitle,
+        targetGoal: payload.targetGoal,
+        stakeNote: payload.stakeNote,
+      }).catch((err) => {
+        console.warn('[FitnessDreams] Aviso enviando reto Gym Bro a la nube:', err);
+      });
+    }
   };
 
   const handlePeerChallengeAction = (
@@ -6096,11 +6247,21 @@ export default function App() {
     action: 'accept' | 'complete' | 'decline'
   ) => {
     const myAlias = getDisplayAlias(state.profile.alias, state.profile.name);
+    const liveMatch = liveGymBroChallenges.find((c) => c.id === challengeId);
+    const localMatch = state.peerChallenges.find((c) => c.id === challengeId);
+    const targetChallenge = liveMatch ?? localMatch;
+    const nextStatus = targetChallenge
+      ? transitionPeerChallengeStatus(targetChallenge.status, action)
+      : action === 'accept'
+        ? 'aceptado'
+        : action === 'decline'
+          ? 'rechazado'
+          : 'completado';
+
     setState((prev) => ({
       ...prev,
       peerChallenges: prev.peerChallenges.map((c) => {
         if (c.id !== challengeId) return c;
-        const nextStatus = transitionPeerChallengeStatus(c.status, action);
         if (action === 'complete') {
           return {
             ...c,
@@ -6112,13 +6273,39 @@ export default function App() {
         return { ...c, status: nextStatus };
       }),
     }));
+
+    if (authUser && (liveMatch || challengeId.startsWith('gbc_'))) {
+      const isOpponent = targetChallenge ? targetChallenge.direction === 'recibido' : false;
+      void updateLiveGymBroChallengeStatus({
+        challengeId,
+        nextStatus,
+        actorUid: authUser.uid,
+        isOpponent,
+        winnerAlias: action === 'complete' ? myAlias : undefined,
+        pointsAwarded: action === 'complete' ? 100 : undefined,
+      }).catch((err) => {
+        console.warn('[FitnessDreams] Aviso actualizando estado reto Gym Bro:', err);
+      });
+    }
   };
 
   const handleSendGymBroMessage = (msg: Omit<GymBroMessage, 'id' | 'timestampLabel'>) => {
     const now = new Date();
+    const messageId = `gbm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const matchedFriend = state.clubFriends.find((f) => f.id === msg.friendId);
+    const myCode = sanitizeMemberCode(
+      state.profile.founderNumber ||
+        (authUser ? generateMemberCodeFromUid(authUser.uid) : 'FD-0001')
+    ).toUpperCase();
+    const recipientCode = sanitizeMemberCode(
+      msg.recipientCode || matchedFriend?.memberTag || ''
+    ).toUpperCase();
+
     const created: GymBroMessage = {
       ...msg,
-      id: `gbm-${Date.now()}`,
+      id: messageId,
+      senderCode: myCode,
+      recipientCode: recipientCode || undefined,
       timestampLabel: `Hoy, ${String(now.getHours()).padStart(2, '0')}:${String(
         now.getMinutes()
       ).padStart(2, '0')}`,
@@ -6127,6 +6314,23 @@ export default function App() {
       ...prev,
       gymBroMessages: [...prev.gymBroMessages, created],
     }));
+
+    if (authUser && recipientCode) {
+      void sendLiveGymBroMessage({
+        messageId,
+        senderUid: authUser.uid,
+        senderCode: myCode,
+        senderAlias: msg.senderAlias || getDisplayAlias(state.profile.alias, state.profile.name),
+        recipientCode,
+        recipientAlias: matchedFriend?.alias || matchedFriend?.name || recipientCode,
+        kind: msg.kind,
+        text: msg.text,
+        audioDataUrl: msg.audioUrl,
+        audioDurationSec: msg.audioDurationSec,
+      }).catch((err) => {
+        console.warn('[FitnessDreams] Aviso enviando mensaje Gym Bro a la nube:', err);
+      });
+    }
   };
 
   const handlePublishAnnouncement = async (input: {
@@ -6563,7 +6767,60 @@ export default function App() {
   }
 
   const bookedClasses = reconciledClasses.filter((c) => c.isBookedByUser);
-  const todayPeerChallenges = state.peerChallenges.filter(
+  const mergedPeerChallenges: PeerWorkoutChallenge[] = (() => {
+    const seen = new Set<string>();
+    const combined: PeerWorkoutChallenge[] = [];
+    for (const c of liveGymBroChallenges) {
+      seen.add(c.id);
+      combined.push(c);
+    }
+    for (const c of state.peerChallenges) {
+      if (!seen.has(c.id)) {
+        seen.add(c.id);
+        combined.push(c);
+      }
+    }
+    return combined;
+  })();
+
+  const mergedGymBroMessages: GymBroMessage[] = (() => {
+    const myCode = sanitizeMemberCode(state.profile.founderNumber || '').toUpperCase();
+    const seen = new Set<string>();
+    const combined: GymBroMessage[] = [];
+    for (const m of liveGymBroMessages) {
+      const isSelf =
+        (Boolean(authUser) && m.senderUid === authUser!.uid) ||
+        (Boolean(myCode) && sanitizeMemberCode(m.senderCode).toUpperCase() === myCode);
+      const peerCode = sanitizeMemberCode(isSelf ? m.recipientCode : m.senderCode).toUpperCase();
+      const matchedFriend = state.clubFriends.find(
+        (f) => sanitizeMemberCode(f.memberTag).toUpperCase() === peerCode
+      );
+      const friendId = matchedFriend?.id || (peerCode ? `bro-code-${peerCode}` : 'unknown-bro');
+      seen.add(m.id);
+      combined.push({
+        id: m.id,
+        friendId,
+        senderCode: m.senderCode,
+        recipientCode: m.recipientCode,
+        senderRole: isSelf ? 'self' : 'bro',
+        senderAlias: m.senderAlias,
+        kind: m.kind,
+        text: m.text,
+        audioUrl: m.audioDataUrl,
+        audioDurationSec: m.audioDurationSec,
+        timestampLabel: m.timestampLabel,
+      });
+    }
+    for (const m of state.gymBroMessages) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        combined.push(m);
+      }
+    }
+    return combined;
+  })();
+
+  const todayPeerChallenges = mergedPeerChallenges.filter(
     (c) =>
       c.scheduledForToday &&
       (c.status === 'pendiente' || c.status === 'aceptado')
@@ -7309,8 +7566,8 @@ export default function App() {
                 guestPasses={memberVisibleGuestPasses}
                 onCreateGuestPass={handleCreateGuestPass}
                 friends={state.clubFriends}
-                peerChallenges={state.peerChallenges}
-                gymBroMessages={state.gymBroMessages}
+                peerChallenges={mergedPeerChallenges}
+                gymBroMessages={mergedGymBroMessages}
                 sharedWorkouts={state.sharedWorkouts}
                 activeWorkoutTitle={state.activeWorkoutTitle}
                 activeExercises={state.activeExercises}

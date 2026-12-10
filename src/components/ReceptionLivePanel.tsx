@@ -18,7 +18,6 @@ import {
   RefreshCw,
   Scale,
   Search,
-  ShieldAlert,
   ShieldCheck,
   Trash2,
   UserCheck,
@@ -101,7 +100,7 @@ interface ReceptionLivePanelProps {
   onSignOutGoogle: () => Promise<void>;
   liveMembers: LiveGymMember[];
   localDemoMembers: LiveGymMember[];
-  liveAccessLogs: LiveAccessLog[];
+  liveAccessLogs?: LiveAccessLog[];
   classes: GymClassSession[];
   atRiskMembersCount: number;
   clubOperationsConfig: ClubOperationsConfig;
@@ -150,7 +149,6 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
   onSignOutGoogle,
   liveMembers,
   localDemoMembers,
-  liveAccessLogs,
   classes,
   atRiskMembersCount,
   clubOperationsConfig,
@@ -1224,71 +1222,8 @@ export const ReceptionLivePanel: React.FC<ReceptionLivePanelProps> = ({
           )}
         </div>
 
-        {/* Right 5 cols: Registro del Torno en Directo + Cuentas Google Autorizadas */}
+        {/* Right 5 cols: Cuentas Google Autorizadas + Gestión operativa */}
         <div className="lg:col-span-5 space-y-5">
-          {/* Live Turnstile Access Log Feed */}
-          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                  <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                  Registro del Torno en Directo
-                </h3>
-                <p className="text-xs text-slate-400">
-                  Últimos accesos QR validados desde el torno o el móvil lector
-                </p>
-              </div>
-              <span className="text-xs font-mono text-slate-400">
-                {liveAccessLogs.length} registros
-              </span>
-            </div>
-
-            {liveAccessLogs.length === 0 ? (
-              <p className="text-xs text-slate-400 py-4 border-t border-white/8">
-                Aún no hay pasos registrados hoy. Cuando escanees un socio desde el Lector QR
-                aparecerá aquí en tiempo real.
-              </p>
-            ) : (
-              <div className="divide-y divide-white/8 border-t border-white/8 max-h-80 overflow-y-auto">
-                {liveAccessLogs.slice(0, 10).map((log) => (
-                  <div
-                    key={log.id}
-                    className="py-3 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {log.allowed ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      ) : (
-                        <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
-                      )}
-                      <div className="min-w-0">
-                        <p className="font-semibold text-white truncate">
-                          {log.memberName}{' '}
-                          <span className="font-mono text-slate-400">· {log.memberCode}</span>
-                        </p>
-                        <p className="text-[11px] text-slate-400 truncate">
-                          {log.reason} · {log.scannerLabel}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span
-                        className={`font-bold ${
-                          log.allowed ? 'text-emerald-400' : 'text-red-400'
-                        }`}
-                      >
-                        {log.allowed ? 'ENTRA' : 'BLOQUEADO'}
-                      </span>
-                      <p className="text-[11px] font-mono text-slate-500">{log.createdAtLabel}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-
-
           {/* Collapsible Authorized Google Accounts Card */}
           <div
             id="correos-autorizados"

@@ -1913,6 +1913,214 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "GymBroChallenge": {
+      "title": "GymBroChallenge",
+      "description": "Real-time peer-to-peer Gym Bro exercise challenge synced between two gym members by Firebase UID and memberCode.",
+      "type": "object",
+      "properties": {
+        "challengeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challengerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challengerCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "challengerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "challengerAlias": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "opponentUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "opponentCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "opponentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "opponentAlias": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "exerciseName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "challengeMode": {
+          "type": "string",
+          "enum": ["fuerza", "tiempo"]
+        },
+        "weightKg": {
+          "type": "number"
+        },
+        "sets": {
+          "type": "number"
+        },
+        "reps": {
+          "type": "number"
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "scheduledForToday": {
+          "type": "boolean"
+        },
+        "workoutTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "targetGoal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "stakeNote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pendiente", "aceptado", "completado", "rechazado"]
+        },
+        "winnerAlias": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "winnerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "pointsAwarded": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "challengeId",
+        "challengerUid",
+        "challengerCode",
+        "challengerName",
+        "challengerAlias",
+        "opponentCode",
+        "opponentName",
+        "opponentAlias",
+        "exerciseName",
+        "challengeMode",
+        "scheduledForToday",
+        "workoutTitle",
+        "targetGoal",
+        "stakeNote",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GymBroMessage": {
+      "title": "GymBroMessage",
+      "description": "Real-time text or short voice message between two connected Gym Bro members.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "senderAlias": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "recipientCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "recipientAlias": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["text", "audio"]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "audioDataUrl": {
+          "type": "string",
+          "maxLength": 350000
+        },
+        "audioDurationSec": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "messageId",
+        "senderUid",
+        "senderCode",
+        "senderAlias",
+        "recipientCode",
+        "recipientAlias",
+        "kind",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -2007,6 +2215,14 @@
     "/guestPasses/{passId}": {
       "schema": { "$ref": "#/entities/GuestPass" },
       "description": "Single-use 1-day courtesy guest QR passes with email delivery audit and referral loyalty point conversion."
+    },
+    "/gymBroChallenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/GymBroChallenge" },
+      "description": "Real-time peer-to-peer Gym Bro exercise challenges synced across member devices."
+    },
+    "/gymBroMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/GymBroMessage" },
+      "description": "Real-time text and voice messages exchanged between connected Gym Bros."
     }
   }
 }

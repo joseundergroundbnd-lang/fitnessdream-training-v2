@@ -6,6 +6,7 @@ import {
   BicepsFlexed,
   Camera,
   Check,
+  CheckCircle2,
   Clock,
   Copy,
   Download,
@@ -26,6 +27,7 @@ import {
   Receipt,
   Search,
   Send,
+  ShieldAlert,
   ShieldBan,
   ShieldCheck,
   Timer,
@@ -2344,6 +2346,67 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* TAB 5: ESTADÍSTICAS, ASISTENCIA DÍA/SEMANA/MES, CLASES <20%, MÁS DEMANDADAS Y HORAS PICO */}
       {subtab === 'estadisticas' && (
         <div className="space-y-6">
+          {/* REGISTRO DEL TORNO EN DIRECTO (movido desde Altas) */}
+          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                  Registro del Torno en Directo
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Últimos accesos QR validados desde el lector Tera, torno o móvil lector
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-xl bg-white/5 border border-white/10 text-xs font-mono text-slate-300">
+                {liveAccessLogs.length} registros
+              </span>
+            </div>
+
+            {liveAccessLogs.length === 0 ? (
+              <p className="text-xs text-slate-400 py-4 border-t border-white/8">
+                Aún no hay pasos registrados hoy. Cuando escanees un socio desde el Lector QR
+                aparecerá aquí en tiempo real.
+              </p>
+            ) : (
+              <div className="divide-y divide-white/8 border-t border-white/8 max-h-96 overflow-y-auto">
+                {liveAccessLogs.slice(0, 30).map((log) => (
+                  <div
+                    key={log.id}
+                    className="py-3 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {log.allowed ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-semibold text-white truncate">
+                          {log.memberName}{' '}
+                          <span className="font-mono text-slate-400">· {log.memberCode}</span>
+                        </p>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {log.reason} · {log.scannerLabel}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span
+                        className={`font-bold ${
+                          log.allowed ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {log.allowed ? 'ENTRA' : 'BLOQUEADO'}
+                      </span>
+                      <p className="text-[11px] font-mono text-slate-500">{log.createdAtLabel}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* SHARED LIVE CLASS ATTENDANCE ANALYTICS (Same real-time data as Jiu-Jitsu & Boxeo coach apps) */}
           <ClassAttendanceAnalyticsPanel
             classes={classes}

@@ -57,6 +57,7 @@ interface CommunitySocialPanelProps {
   onAddGymBroByQr: (memberCode: string, alias: string) => { ok: boolean; message: string };
   onCreatePeerChallenge: (payload: {
     opponentId: string;
+    opponentCode?: string;
     opponentName: string;
     opponentAlias: string;
     exerciseName: string;
@@ -140,20 +141,41 @@ export const CommunitySocialPanel: React.FC<CommunitySocialPanelProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
 
-  // Detailed Exercise Challenge Creator State
+  // Detailed Exercise Challenge Creator State (string drafts prevent mobile backspace-to-0 & stepMismatch bugs)
   const [challengeOpponentId, setChallengeOpponentId] = useState<string>(
     acceptedFriends[0]?.id ?? friends[0]?.id ?? ''
   );
   const [exerciseName, setExerciseName] = useState<string>(GYM_BRO_EXERCISES[0]);
   const [challengeMode, setChallengeMode] = useState<PeerChallengeMode>('fuerza');
-  const [weightKg, setWeightKg] = useState<number>(80);
-  const [setsCount, setSetsCount] = useState<number>(4);
-  const [repsCount, setRepsCount] = useState<number>(8);
-  const [durationSec, setDurationSec] = useState<number>(45);
+  const [weightInput, setWeightInput] = useState<string>('80');
+  const [setsInput, setSetsInput] = useState<string>('4');
+  const [repsInput, setRepsInput] = useState<string>('8');
+  const [durationInput, setDurationInput] = useState<string>('45');
   const [scheduledForToday, setScheduledForToday] = useState<boolean>(true);
   const [stakeNote, setStakeNote] = useState<string>('Quien pierda invita al Pro-Coffee en Fit Café');
   const [challengeFeedback, setChallengeFeedback] = useState<string | null>(null);
   const [challengeError, setChallengeError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (acceptedFriends.length === 0) return;
+    if (!acceptedFriends.some((f) => f.id === challengeOpponentId)) {
+      setChallengeOpponentId(acceptedFriends[0].id);
+    }
+  }, [acceptedFriends, challengeOpponentId]);
+
+  const parseDecimalDraft = (raw: string): number | null => {
+    const normalized = raw.replace(',', '.').trim();
+    if (!normalized) return null;
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+
+  const adjustWeightBy = (delta: number) => {
+    const current = parseDecimalDraft(weightInput) ?? 0;
+    const next = Math.max(0, Math.min(500, Math.round((current + delta) * 100) / 100));
+    setWeightInput(String(next));
+    setChallengeError(null);
+  };
 
   // Exercise Ranking Filter
   const [rankingExerciseFilter, setRankingExerciseFilter] = useState<string>('todos');
@@ -276,24 +298,59 @@ export const CommunitySocialPanel: React.FC<CommunitySocialPanelProps> = ({
       setChallengeError('Añade y acepta primero al menos 1 Gym Bro por QR.');
       return;
     }
+
+    let resolvedWeightKg: number | undefined;
+    let resolvedSets: number | undefined;
+    let resolvedReps: number | undefined;
+    let resolvedDurationSec: number | undefined;
+
+    if (challengeMode === 'fuerza') {
+      const parsedWeight = parseDecimalDraft(weightInput);
+      const parsedSets = parseDecimalDraft(setsInput);
+      const parsedReps = parseDecimalDraft(repsInput);
+      if (parsedWeight === null || parsedWeight <= 0 || parsedWeight > 500) {
+        setChallengeError('Introduce un peso válido entre 1 y 500 kg (puedes usar decimales como 22,5 o 80).');
+        return;
+      }
+      if (parsedSets === null || parsedSets < 1 || parsedSets > 30) {
+        setChallengeError('Introduce un número válido de series (entre 1 y 30).');
+        return;
+      }
+      if (parsedReps === null || parsedReps < 1 || parsedReps > 200) {
+        setChallengeError('Introduce un número válido de repeticiones (entre 1 y 200).');
+        return;
+      }
+      resolvedWeightKg = Math.round(parsedWeight * 100) / 100;
+      resolvedSets = Math.round(parsedSets);
+      resolvedReps = Math.round(parsedReps);
+    } else {
+      const parsedDuration = parseDecimalDraft(durationInput);
+      if (parsedDuration === null || parsedDuration < 5 || parsedDuration > 3600) {
+        setChallengeError('Introduce un tiempo objetivo válido entre 5 y 3600 segundos.');
+        return;
+      }
+      resolvedDurationSec = Math.round(parsedDuration);
+    }
+
     setChallengeError(null);
 
     const oppAlias = getDisplayAlias(opponent.alias, opponent.name);
     const targetGoal =
       challengeMode === 'fuerza'
-        ? `${setsCount} series × ${repsCount} reps con ${weightKg} kg`
-        : `Aguantar / completar en ${durationSec} segundos`;
+        ? `${resolvedSets} series × ${resolvedReps} reps con ${resolvedWeightKg} kg`
+        : `Aguantar / completar en ${resolvedDurationSec} segundos`;
 
     onCreatePeerChallenge({
       opponentId: opponent.id,
+      opponentCode: opponent.memberTag,
       opponentName: opponent.name,
       opponentAlias: oppAlias,
       exerciseName,
       challengeMode,
-      weightKg: challengeMode === 'fuerza' ? weightKg : undefined,
-      sets: challengeMode === 'fuerza' ? setsCount : undefined,
-      reps: challengeMode === 'fuerza' ? repsCount : undefined,
-      durationSec: challengeMode === 'tiempo' ? durationSec : undefined,
+      weightKg: resolvedWeightKg,
+      sets: resolvedSets,
+      reps: resolvedReps,
+      durationSec: resolvedDurationSec,
       scheduledForToday,
       workoutTitle: `Duelo ${exerciseName}`,
       targetGoal,
@@ -301,7 +358,7 @@ export const CommunitySocialPanel: React.FC<CommunitySocialPanelProps> = ({
     });
 
     setChallengeFeedback(
-      `Reto de ${exerciseName} enviado a @${oppAlias}${
+      `Reto de ${exerciseName} enviado en tiempo real a @${oppAlias}${
         scheduledForToday ? ' (visible hoy en Inicio)' : ''
       }.`
     );
@@ -806,48 +863,81 @@ export const CommunitySocialPanel: React.FC<CommunitySocialPanelProps> = ({
             </div>
 
             {challengeMode === 'fuerza' ? (
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label htmlFor="bro-weight" className="block text-xs text-slate-400 mb-1">
                     Peso (kg)
                   </label>
-                  <input
-                    id="bro-weight"
-                    type="number"
-                    min={2}
-                    step={2.5}
-                    value={weightKg}
-                    onChange={(e) => setWeightKg(Number(e.target.value))}
-                    className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => adjustWeightBy(-2.5)}
+                      className="min-h-[42px] px-2.5 rounded-xl bg-[#06080D] border border-white/12 text-xs font-bold text-slate-300 hover:text-white hover:border-[#00A8FF]/50 cursor-pointer shrink-0"
+                      aria-label="Restar 2,5 kg"
+                    >
+                      -2,5
+                    </button>
+                    <input
+                      id="bro-weight"
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      placeholder="Ej. 80"
+                      value={weightInput}
+                      onChange={(e) => {
+                        const sanitized = e.target.value.replace(/[^0-9.,]/g, '');
+                        setWeightInput(sanitized);
+                        if (challengeError) setChallengeError(null);
+                      }}
+                      className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white text-center"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => adjustWeightBy(2.5)}
+                      className="min-h-[42px] px-2.5 rounded-xl bg-[#06080D] border border-white/12 text-xs font-bold text-slate-300 hover:text-white hover:border-[#00A8FF]/50 cursor-pointer shrink-0"
+                      aria-label="Sumar 2,5 kg"
+                    >
+                      +2,5
+                    </button>
+                  </div>
                 </div>
-                <div>
-                  <label htmlFor="bro-sets" className="block text-xs text-slate-400 mb-1">
-                    Series
-                  </label>
-                  <input
-                    id="bro-sets"
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={setsCount}
-                    onChange={(e) => setSetsCount(Number(e.target.value))}
-                    className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="bro-reps" className="block text-xs text-slate-400 mb-1">
-                    Reps
-                  </label>
-                  <input
-                    id="bro-reps"
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={repsCount}
-                    onChange={(e) => setRepsCount(Number(e.target.value))}
-                    className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
-                  />
+                <div className="grid grid-cols-2 sm:col-span-2 gap-3">
+                  <div>
+                    <label htmlFor="bro-sets" className="block text-xs text-slate-400 mb-1">
+                      Series
+                    </label>
+                    <input
+                      id="bro-sets"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      placeholder="4"
+                      value={setsInput}
+                      onChange={(e) => {
+                        setSetsInput(e.target.value.replace(/[^0-9]/g, ''));
+                        if (challengeError) setChallengeError(null);
+                      }}
+                      className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="bro-reps" className="block text-xs text-slate-400 mb-1">
+                      Reps
+                    </label>
+                    <input
+                      id="bro-reps"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      placeholder="8"
+                      value={repsInput}
+                      onChange={(e) => {
+                        setRepsInput(e.target.value.replace(/[^0-9]/g, ''));
+                        if (challengeError) setChallengeError(null);
+                      }}
+                      className="w-full min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
+                    />
+                  </div>
                 </div>
               </div>
             ) : (
@@ -857,11 +947,15 @@ export const CommunitySocialPanel: React.FC<CommunitySocialPanelProps> = ({
                 </label>
                 <input
                   id="bro-duration"
-                  type="number"
-                  min={5}
-                  max={3600}
-                  value={durationSec}
-                  onChange={(e) => setDurationSec(Number(e.target.value))}
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="45"
+                  value={durationInput}
+                  onChange={(e) => {
+                    setDurationInput(e.target.value.replace(/[^0-9]/g, ''));
+                    if (challengeError) setChallengeError(null);
+                  }}
                   className="w-full sm:w-48 min-h-[42px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
                 />
               </div>

@@ -112,6 +112,7 @@ interface ClubViewProps {
   onAddGymBroByQr: (memberCode: string, alias: string) => { ok: boolean; message: string };
   onCreatePeerChallenge: (payload: {
     opponentId: string;
+    opponentCode?: string;
     opponentName: string;
     opponentAlias: string;
     exerciseName: string;
@@ -264,16 +265,28 @@ export const ClubView: React.FC<ClubViewProps> = ({
   const [judgeVerified, setJudgeVerified] = useState<boolean>(false);
   const [newLeaderBanner, setNewLeaderBanner] = useState<string | null>(null);
 
-  // Challenge de la Mancuerna 70 kg
-  const [challengeWeight, setChallengeWeight] = useState<number>(70);
-  const [challengeSeconds, setChallengeSeconds] = useState<number>(20);
+  // Challenge de la Mancuerna 70 kg (string drafts prevent mobile backspace-to-0 & stepMismatch bugs)
+  const [challengeWeightInput, setChallengeWeightInput] = useState<string>('70');
+  const [challengeSecondsInput, setChallengeSecondsInput] = useState<string>('20');
   const [stopwatchRunning, setStopwatchRunning] = useState(false);
   const [challengeSavedMsg, setChallengeSavedMsg] = useState<string | null>(null);
 
   // Press Banca & Sentadilla
-  const [liftWeight, setLiftWeight] = useState<number>(110);
-  const [liftReps, setLiftReps] = useState<number>(1);
+  const [liftWeightInput, setLiftWeightInput] = useState<string>('110');
+  const [liftRepsInput, setLiftRepsInput] = useState<string>('1');
   const [liftSavedMsg, setLiftSavedMsg] = useState<string | null>(null);
+
+  const parseDraftNumber = (raw: string): number => {
+    const normalized = raw.replace(',', '.').trim();
+    if (!normalized) return 0;
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  const challengeWeight = parseDraftNumber(challengeWeightInput);
+  const challengeSeconds = Math.max(0, Math.round(parseDraftNumber(challengeSecondsInput)));
+  const liftWeight = parseDraftNumber(liftWeightInput);
+  const liftReps = Math.max(0, Math.round(parseDraftNumber(liftRepsInput)));
 
   // Courtesy guest pass (Pase Cortesía)
   const [guestName, setGuestName] = useState('');
@@ -302,18 +315,18 @@ export const ClubView: React.FC<ClubViewProps> = ({
   useEffect(() => {
     if (!stopwatchRunning) return;
     const id = window.setInterval(() => {
-      setChallengeSeconds((s) => s + 1);
+      setChallengeSecondsInput((s) => String((parseInt(s, 10) || 0) + 1));
     }, 1000);
     return () => window.clearInterval(id);
   }, [stopwatchRunning]);
 
   useEffect(() => {
     if (challengeKind === 'press-banca') {
-      setLiftWeight(110);
-      setLiftReps(1);
+      setLiftWeightInput('110');
+      setLiftRepsInput('1');
     } else if (challengeKind === 'sentadilla') {
-      setLiftWeight(150);
-      setLiftReps(1);
+      setLiftWeightInput('150');
+      setLiftRepsInput('1');
     }
     setLiftSavedMsg(null);
   }, [challengeKind]);
@@ -750,12 +763,14 @@ export const ClubView: React.FC<ClubViewProps> = ({
                       </label>
                       <input
                         id="challenge-weight"
-                        type="number"
-                        min={4}
-                        max={70}
-                        step={2}
-                        value={challengeWeight}
-                        onChange={(e) => setChallengeWeight(Number(e.target.value))}
+                        type="text"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        placeholder="70"
+                        value={challengeWeightInput}
+                        onChange={(e) =>
+                          setChallengeWeightInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                        }
                         className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
                       />
                     </div>
@@ -766,18 +781,21 @@ export const ClubView: React.FC<ClubViewProps> = ({
                       <div className="flex gap-2">
                         <input
                           id="challenge-seconds"
-                          type="number"
-                          min={1}
-                          max={600}
-                          value={challengeSeconds}
-                          onChange={(e) => setChallengeSeconds(Number(e.target.value))}
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="off"
+                          placeholder="20"
+                          value={challengeSecondsInput}
+                          onChange={(e) =>
+                            setChallengeSecondsInput(e.target.value.replace(/[^0-9]/g, ''))
+                          }
                           className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
                         />
                         <button
                           type="button"
                           onClick={() => {
                             if (!stopwatchRunning) {
-                              setChallengeSeconds(0);
+                              setChallengeSecondsInput('0');
                               setStopwatchRunning(true);
                             } else {
                               setStopwatchRunning(false);
@@ -936,12 +954,14 @@ export const ClubView: React.FC<ClubViewProps> = ({
                       </label>
                       <input
                         id="strength-weight-kg"
-                        type="number"
-                        min={20}
-                        max={350}
-                        step={2.5}
-                        value={liftWeight}
-                        onChange={(e) => setLiftWeight(Number(e.target.value))}
+                        type="text"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        placeholder="110"
+                        value={liftWeightInput}
+                        onChange={(e) =>
+                          setLiftWeightInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                        }
                         className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
                       />
                     </div>
@@ -951,11 +971,12 @@ export const ClubView: React.FC<ClubViewProps> = ({
                       </label>
                       <input
                         id="strength-reps"
-                        type="number"
-                        min={1}
-                        max={20}
-                        value={liftReps}
-                        onChange={(e) => setLiftReps(Number(e.target.value))}
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        placeholder="1"
+                        value={liftRepsInput}
+                        onChange={(e) => setLiftRepsInput(e.target.value.replace(/[^0-9]/g, ''))}
                         className="w-full min-h-[44px] rounded-xl bg-[#06080D] border border-white/12 px-3 text-sm font-mono text-white"
                       />
                     </div>

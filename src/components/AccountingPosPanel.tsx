@@ -297,9 +297,8 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     useState<DirectoryMemberWithSource | null>(null);
   const [qrCardView, setQrCardView] = useState<'tera' | 'member' | 'scanner'>('tera');
 
-  // Hardware USB / 2.4GHz / Bluetooth QR Scanner (Tera HW0001) live integration
+  // Hardware USB / 2.4GHz / Bluetooth QR Scanner (Tera HW0001) live integration (Control de Acceso por defecto)
   const [hwScannerEnabled, setHwScannerEnabled] = useState<boolean>(true);
-  const [hwScannerActionMode, setHwScannerActionMode] = useState<'tpv' | 'acceso'>('tpv');
   const [hwScannerFeedback, setHwScannerFeedback] = useState<{
     tone: 'ok' | 'warn' | 'err';
     title: string;
@@ -642,7 +641,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
     const parsed = parseMemberQrPayload(normalizedQr);
     const matched = parsed.valid ? matchMemberForQrPayload(parsed, directoryMembers) : null;
 
-    if (hwScannerActionMode === 'acceso' && onHardwareAccessScan) {
+    if (onHardwareAccessScan) {
       try {
         const outcome = await onHardwareAccessScan(normalizedQr);
         if (outcome) {
@@ -661,7 +660,7 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
           return;
         }
       } catch {
-        // Fallback to local TPV member resolution below
+        // Fallback to local access validation below
       }
     }
 
@@ -684,24 +683,19 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
         ? `Socio Nº ${matched.memberNumber} · `
         : '';
 
-    setSelectedMemberId(matched.id);
-    setPosBillingDay(matched.billingDay ?? 5);
-    setMemberSearchQuery('');
-    setLastChargedTxId(null);
-    setPosNotice(null);
     playPosScannerBeep(isApto ? 'ok' : 'err');
     setHwScannerFeedback({
       tone: isApto ? 'ok' : 'err',
       title: isQrBlocked
         ? `ACCESO BLOQUEADO · ${matched.name} (DERECHO DE ADMISIÓN)`
         : isApto
-          ? `Cargado en TPV · ${matched.name} (QR EN VERDE)`
-          : `Cargado en TPV · ${matched.name} (CUOTA PENDIENTE)`,
+          ? `ACCESO PERMITIDO · ${matched.name} (QR EN VERDE)`
+          : `ACCESO DENEGADO · ${matched.name} (CUOTA PENDIENTE)`,
       detail: isQrBlocked
         ? `${numTag}${matched.memberCode} · ${matched.qrBlockedReason?.trim() || 'Bloqueado desde Dirección -> Usuarios.'}`
         : `${numTag}${matched.memberCode}${
             matched.paidUntilDateIso ? ` · Pagado hasta ${formatDateEsFromIso(matched.paidUntilDateIso)}` : ''
-          } · Listo para cobrar cuota, bono o taquilla.`,
+          } · ${isApto ? 'Socio al corriente de pago.' : 'Cuota pendiente o caducada.'}`,
       atLabel: nowLabel,
       memberId: matched.id,
     });
@@ -3789,45 +3783,16 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                   <p className="text-[11px] text-slate-300 leading-relaxed">
                     {lastHardwareScan
                       ? `Último QR leído a las ${lastHardwareScan.atLabel} (${lastHardwareScan.normalized}). Auto-corrección teclado español activa.`
-                      : 'Pasa el móvil del socio por delante del lector Tera en su soporte sin hacer clic en ningún recuadro: carga su ficha en el TPV o valida su entrada al instante.'}
+                      : 'Pasa el móvil del socio por delante del lector Tera en su soporte sin hacer clic en ningún recuadro: valida su acceso y registra su entrada al instante.'}
                   </p>
 
-                  <div className="space-y-1.5">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Acción al escanear con Tera HW0001
+                  <div className="rounded-lg bg-[#00A8FF]/12 border border-[#00A8FF]/40 px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#6DD2FF]">
+                      Control de Acceso activo por defecto
                     </span>
-                    <div
-                      className="grid grid-cols-2 p-0.5 rounded-lg bg-[#05080F] border border-white/12 gap-1"
-                      role="tablist"
-                      aria-label="Acción del lector QR físico Tera"
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={hwScannerActionMode === 'tpv'}
-                        onClick={() => setHwScannerActionMode('tpv')}
-                        className={`min-h-[36px] px-2.5 rounded-md text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
-                          hwScannerActionMode === 'tpv'
-                            ? 'bg-amber-400 text-[#04070D]'
-                            : 'text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        Cargar en TPV
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={hwScannerActionMode === 'acceso'}
-                        onClick={() => setHwScannerActionMode('acceso')}
-                        className={`min-h-[36px] px-2.5 rounded-md text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
-                          hwScannerActionMode === 'acceso'
-                            ? 'bg-[#00A8FF] text-[#04070D]'
-                            : 'text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        Control de Acceso
-                      </button>
-                    </div>
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-300">
+                      Tera HW0001
+                    </span>
                   </div>
                 </div>
 
@@ -3862,24 +3827,6 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    {hwScannerFeedback.tone === 'err' && hwScannerFeedback.memberId && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const found = directoryMembers.find(
-                            (m) => m.id === hwScannerFeedback.memberId
-                          );
-                          if (found) {
-                            setSelectedMemberId(found.id);
-                            setPosBillingDay(found.billingDay ?? 5);
-                            setLastChargedTxId(null);
-                          }
-                        }}
-                        className="w-full min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#04070D] text-xs font-black cursor-pointer"
-                      >
-                        Cargar en TPV para cobrar
-                      </button>
-                    )}
                   </div>
                 )}
 
@@ -3894,20 +3841,24 @@ export const AccountingPosPanel: React.FC<AccountingPosPanelProps> = ({
                       </p>
                       <p
                         className={`text-[11px] font-bold ${
-                          resolveEffectiveFeeStatus(
-                            selectedMember.feeStatus,
-                            selectedMember.paidUntilDateIso
-                          ) === 'al-dia'
-                            ? 'text-emerald-300'
-                            : 'text-rose-300'
+                          selectedMember.qrBlocked
+                            ? 'text-rose-400'
+                            : resolveEffectiveFeeStatus(
+                                  selectedMember.feeStatus,
+                                  selectedMember.paidUntilDateIso
+                                ) === 'al-dia'
+                              ? 'text-emerald-300'
+                              : 'text-rose-300'
                         }`}
                       >
-                        {resolveEffectiveFeeStatus(
-                          selectedMember.feeStatus,
-                          selectedMember.paidUntilDateIso
-                        ) === 'al-dia'
-                          ? '● QR EN VERDE · APTO'
-                          : '● QR EN ROJO · PENDIENTE'}
+                        {selectedMember.qrBlocked
+                          ? '● QR BLOQUEADO · DERECHO DE ADMISIÓN'
+                          : resolveEffectiveFeeStatus(
+                                selectedMember.feeStatus,
+                                selectedMember.paidUntilDateIso
+                              ) === 'al-dia'
+                            ? '● QR EN VERDE · APTO'
+                            : '● QR EN ROJO · PENDIENTE'}
                       </p>
                     </div>
                     <button
