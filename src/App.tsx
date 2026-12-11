@@ -9,6 +9,7 @@ import {
   Dumbbell,
   FileText,
   Flame,
+  Lock,
   PlayCircle,
   QrCode,
   ShieldCheck,
@@ -25,6 +26,7 @@ import { ClubView } from './components/ClubView';
 import type { SendDirectMessageResult } from './components/CoachMessageThread';
 import { CoachRoutineBuilder } from './components/CoachRoutineBuilder';
 import { DisciplineCoachAppView } from './components/DisciplineCoachAppView';
+import { ExecutiveLaunchDossierPanel } from './components/ExecutiveLaunchDossierPanel';
 import { GymMapView } from './components/GymMapView';
 import { HomeView } from './components/HomeView';
 import { MemberProfileModal } from './components/MemberProfileModal';
@@ -741,6 +743,10 @@ export default function App() {
     'activo' | 'coach' | 'mensajes' | 'catalogo' | null
   >(null);
   const [requestedRingDateIso, setRequestedRingDateIso] = useState<string | null>(null);
+  const [isPrivateJoseDossierOpen, setIsPrivateJoseDossierOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('privado') === 'dossier-jose';
+  });
   const workspaceModeRef = useRef<AppWorkspaceMode>(workspaceMode);
   const seenLiveMsgIdsRef = useRef<Set<string>>(new Set());
   const messagesHydratedRef = useRef<boolean>(false);
@@ -6670,6 +6676,66 @@ export default function App() {
     setActiveTab('entreno');
   };
 
+  const isAiStudioPrivateDevHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.startsWith('ais-dev-') ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1');
+  const isStrictlyJoseOwnerEmail = Boolean(
+    authUser?.emailVerified &&
+      authUser.email?.trim().toLowerCase() === BOOTSTRAPPED_OWNER_EMAIL.toLowerCase(),
+  );
+  const canAccessPrivateJoseDossier = isAiStudioPrivateDevHost || isStrictlyJoseOwnerEmail;
+
+  const closePrivateJoseDossier = () => {
+    setIsPrivateJoseDossierOpen(false);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('privado')) {
+        url.searchParams.delete('privado');
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
+  };
+
+  const privateJoseDossierLauncher = canAccessPrivateJoseDossier ? (
+    <button
+      type="button"
+      onClick={() => setIsPrivateJoseDossierOpen(true)}
+      className="fixed bottom-4 left-4 z-50 inline-flex items-center gap-2 rounded-xl border border-amber-400/50 bg-[#06080D]/95 px-3.5 py-2 text-xs font-bold text-amber-200 shadow-lg backdrop-blur-md transition hover:border-[#00A8FF] hover:text-white cursor-pointer"
+      title="Borrador privado del Dossier Ejecutivo para Javi (oculto para el resto de usuarios)"
+    >
+      <Lock className="h-3.5 w-3.5 text-amber-300" />
+      <span>Borrador Privado · Dossier Javi</span>
+    </button>
+  ) : null;
+
+  if (isPrivateJoseDossierOpen) {
+    if (!canAccessPrivateJoseDossier) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-[#06080D] p-6 text-center text-slate-100">
+          <div className="w-full max-w-md space-y-4 rounded-2xl border border-white/10 bg-[#0D121B] p-6">
+            <Lock className="mx-auto h-8 w-8 text-amber-300" />
+            <h1 className="text-lg font-bold text-white">Borrador Privado Restringido</h1>
+            <p className="text-xs leading-relaxed text-slate-400">
+              Este documento está en revisión privada y solo es accesible desde la cuenta personal
+              del propietario.
+            </p>
+            <button
+              type="button"
+              onClick={closePrivateJoseDossier}
+              className="inline-flex items-center justify-center rounded-lg bg-[#00A8FF] px-4 py-2 text-xs font-bold text-[#04070D] cursor-pointer"
+            >
+              Volver a FitnessDreams
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return <ExecutiveLaunchDossierPanel onClose={closePrivateJoseDossier} />;
+  }
+
   // Dedicated Mobile QR Camera Photo Capture Mode (?mode=foto&session=...)
   if (workspaceMode === 'foto') {
     return (
@@ -6878,6 +6944,7 @@ export default function App() {
           onQuickDemoEnter={handleQuickDemoEnter}
         />
         <PWAEntryManager appId="socio" />
+        {privateJoseDossierLauncher}
       </>
     );
   }
@@ -7815,6 +7882,7 @@ export default function App() {
         initialTab={appTutorialModal?.tab ?? 'video'}
         onClose={() => setAppTutorialModal(null)}
       />
+      {privateJoseDossierLauncher}
     </div>
   );
 }
