@@ -211,6 +211,7 @@ export function buildEscPosReceiptBytes(
   push(ESC_POS_DOUBLE_SIZE_ON);
   pushLine('FITNESSDREAMS');
   push(ESC_POS_DOUBLE_SIZE_OFF);
+  pushLine('B E N I D O R M');
   pushLine(issuerName);
   push(ESC_POS_BOLD_OFF);
   pushLine(`CIF: ${cifDisplay}`);

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   Download,
+  FileCode2,
   Film,
   Image as ImageIcon,
   Loader2,
@@ -24,6 +25,14 @@ import { GYM_ZONES } from '../data/teljuCatalog';
 import type { GymZoneId } from '../types/gym';
 import { printHtmlDocument } from '../utils/invoiceTemplate';
 import {
+  LOGO_FULL_JPG_URL,
+  LOGO_NAVBAR_JPG_URL,
+  buildFullLogoBenidormSvg,
+  buildNavbarLogoBenidormSvg,
+  downloadHighQualityJpg,
+  downloadTextBlob,
+} from '../utils/logoBenidormVectorExport';
+import {
   TORO_PROMO_VIDEO_CHAPTERS,
   TORO_PROMO_VIDEO_MP4_FILE,
   TORO_PROMO_VIDEO_POSTER_FILE,
@@ -39,7 +48,7 @@ import {
   triggerPngDownload,
 } from '../utils/zoneSignageGenerator';
 
-type SignageStudioTab = 'vinilos' | 'mapa-mural' | 'video-promo';
+type SignageStudioTab = 'logo-oficial' | 'vinilos' | 'mapa-mural' | 'video-promo';
 
 interface PromoChapterMeta {
   id: string;
@@ -83,7 +92,7 @@ function formatMb(bytes: number): string {
 }
 
 export const GymSignageAndPromoPanel: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<SignageStudioTab>('vinilos');
+  const [activeTab, setActiveTab] = useState<SignageStudioTab>('logo-oficial');
   const [includeCropMarks, setIncludeCropMarks] = useState<boolean>(true);
   const [busyZoneId, setBusyZoneId] = useState<GymZoneId | 'all' | null>(null);
   const [busyMapAction, setBusyMapAction] = useState<'png' | 'print' | null>(null);
@@ -294,18 +303,19 @@ export const GymSignageAndPromoPanel: React.FC = () => {
               Imprenta, Cartelería de Club y Publicidad · FitnessDreams Benidorm
             </p>
             <h2 className="text-2xl sm:text-3xl font-bold text-white mt-0.5">
-              Vinilos de Zona, Mapa Gigante y Vídeo del Toro
+              Logo Oficial BENIDORM, Vinilos, Mapa y Vídeo
             </h2>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              Descarga en alta resolución los 9 vinilos indicativos de cada zona, el mapa gigante de pared con leyendas a ambos lados y el vídeo publicitario narrado por el Toro con voz Enceladus.
+              Descarga el nuevo Logo Oficial FitnessDreams Benidorm en vectorial (SVG) y JPG HD, los 9 vinilos de zona, el mapa gigante de pared y el vídeo del Toro.
             </p>
           </div>
         </div>
 
-        {/* 3 Studio Subtabs */}
+        {/* 4 Studio Subtabs */}
         <div className="inline-flex flex-wrap items-center gap-1.5 p-1.5 rounded-xl bg-[#06080D] border border-white/10 self-start">
           {(
             [
+              { id: 'logo-oficial', label: 'Logo Oficial (SVG / JPG)', icon: FileCode2 },
               { id: 'vinilos', label: 'Vinilos por Zona (9)', icon: ImageIcon },
               { id: 'mapa-mural', label: 'Mapa Gigante Pared', icon: MapIcon },
               { id: 'video-promo', label: 'Vídeo Promo Toro', icon: Film },
@@ -339,6 +349,155 @@ export const GymSignageAndPromoPanel: React.FC = () => {
         >
           <Check className="w-4 h-4 text-emerald-300 shrink-0" />
           <span>{statusMessage}</span>
+        </div>
+      )}
+
+      {/* TAB 0: LOGO OFICIAL FITNESSDREAMS BENIDORM (VECTORIAL SVG & JPG HD) */}
+      {activeTab === 'logo-oficial' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {/* Full Logo */}
+          <div className="rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-4 sm:p-5 space-y-4 flex flex-col justify-between">
+            <div className="space-y-3">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#33C1FF]">
+                  Versión 1 · Principal (Carteles, portadas, fachada y redes)
+                </p>
+                <h3 className="text-lg font-bold text-white mt-0.5">
+                  Logo Completo FitnessDreams + BENIDORM
+                </h3>
+              </div>
+              <div className="rounded-xl overflow-hidden border border-white/12 bg-[#06080D]">
+                <img
+                  src={LOGO_FULL_JPG_URL}
+                  alt="Logo oficial completo FitnessDreams Benidorm"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-auto object-contain block"
+                />
+              </div>
+              <p className="text-xs text-slate-400">
+                Incluye la mancuerna con aro azul eléctrico, FITNESSDREΛMS, WORK YOUR DREAMS y BENIDORM debajo. Listo para imprenta (vectorial SVG infinito) y JPG alta resolución.
+              </p>
+            </div>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadHighQualityJpg(
+                    LOGO_FULL_JPG_URL,
+                    'FitnessDreams-Benidorm-Logo-Completo-HD.jpg'
+                  ).then(() => showTempNotice('Descargado: FitnessDreams-Benidorm-Logo-Completo-HD.jpg'))
+                }
+                className="w-full min-h-[42px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-black flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ImageIcon className="w-4 h-4" />
+                Descargar JPG Alta Calidad (HD)
+              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadTextBlob(
+                      buildFullLogoBenidormSvg({ transparent: false }),
+                      'image/svg+xml;charset=utf-8',
+                      'FitnessDreams-Benidorm-Logo-Completo-Vector.svg'
+                    );
+                    showTempNotice('Descargado vectorial: FitnessDreams-Benidorm-Logo-Completo-Vector.svg');
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <FileCode2 className="w-4 h-4 text-[#33C1FF]" />
+                  Vector SVG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadTextBlob(
+                      buildFullLogoBenidormSvg({ transparent: true }),
+                      'image/svg+xml;charset=utf-8',
+                      'FitnessDreams-Benidorm-Logo-Completo-Transparente.svg'
+                    );
+                    showTempNotice('Descargado vectorial transparente para imprenta/vinilos.');
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  SVG Transparente
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Horizontal Logo */}
+          <div className="rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-4 sm:p-5 space-y-4 flex flex-col justify-between">
+            <div className="space-y-3">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#33C1FF]">
+                  Versión 2 · Horizontal (Cabeceras, rótulos, camisetas y banners)
+                </p>
+                <h3 className="text-lg font-bold text-white mt-0.5">
+                  Logo Horizontal FitnessDreams + BENIDORM
+                </h3>
+              </div>
+              <div className="rounded-xl overflow-hidden border border-white/12 bg-[#06080D]">
+                <img
+                  src={LOGO_NAVBAR_JPG_URL}
+                  alt="Logo oficial horizontal FitnessDreams Benidorm"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-auto object-contain block"
+                />
+              </div>
+              <p className="text-xs text-slate-400">
+                Formato horizontal con la mancuerna a la izquierda y FITNESSDREΛMS con BENIDORM debajo a la derecha. Ideal para barras, ropa del club y rótulos alargados.
+              </p>
+            </div>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadHighQualityJpg(
+                    LOGO_NAVBAR_JPG_URL,
+                    'FitnessDreams-Benidorm-Logo-Horizontal-HD.jpg'
+                  ).then(() => showTempNotice('Descargado: FitnessDreams-Benidorm-Logo-Horizontal-HD.jpg'))
+                }
+                className="w-full min-h-[42px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-black flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ImageIcon className="w-4 h-4" />
+                Descargar JPG Alta Calidad (HD)
+              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadTextBlob(
+                      buildNavbarLogoBenidormSvg({ transparent: false }),
+                      'image/svg+xml;charset=utf-8',
+                      'FitnessDreams-Benidorm-Logo-Horizontal-Vector.svg'
+                    );
+                    showTempNotice('Descargado vectorial: FitnessDreams-Benidorm-Logo-Horizontal-Vector.svg');
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <FileCode2 className="w-4 h-4 text-[#33C1FF]" />
+                  Vector SVG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadTextBlob(
+                      buildNavbarLogoBenidormSvg({ transparent: true }),
+                      'image/svg+xml;charset=utf-8',
+                      'FitnessDreams-Benidorm-Logo-Horizontal-Transparente.svg'
+                    );
+                    showTempNotice('Descargado vectorial horizontal transparente para imprenta/ropa.');
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  SVG Transparente
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

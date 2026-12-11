@@ -810,7 +810,9 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
                         {isJiuJitsu ? 'SIN EGO BRAZILIAN JIU-JITSU' : 'FITNESSDREAMS BOXEO'}
                       </span>
                       <span className="text-xs text-slate-500">×</span>
-                      <span className="text-xs font-bold text-[#33C1FF]">FITNESSDREAMS</span>
+                      <span className="text-xs font-bold text-[#33C1FF]">
+                        FITNESSDREAMS BENIDORM
+                      </span>
                     </div>
                     <h1 className="text-2xl sm:text-3xl font-black text-white leading-tight">
                       {coachProfile.name}

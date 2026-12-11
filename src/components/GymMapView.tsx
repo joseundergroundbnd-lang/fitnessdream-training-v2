@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -6,7 +6,9 @@ import {
   Coffee,
   Dumbbell,
   Eye,
+  Film,
   Layers,
+  PlayCircle,
   Plus,
 } from 'lucide-react';
 import {
@@ -18,7 +20,32 @@ import {
   TORO_JUMPING_AVATAR,
 } from '../data/seedData';
 import { GYM_ZONES, TELJU_MACHINES } from '../data/teljuCatalog';
+import {
+  TORO_PROMO_VIDEO_MP4_FILE,
+  TORO_PROMO_VIDEO_POSTER_FILE,
+  TORO_PROMO_VIDEO_WEBM_FILE,
+} from '../utils/zoneSignageCatalog';
 import type { GymZone, GymZoneId, MainTab, TeljuMachine } from '../types/gym';
+
+interface ToroVideoChapter {
+  id: string;
+  label: string;
+  startSec: number;
+  zoneId?: GymZoneId;
+}
+
+const TORO_GYM_VIDEO_CHAPTERS: ToroVideoChapter[] = [
+  { id: '00_intro', label: 'Bienvenida', startSec: 0 },
+  { id: '01_recepcion', label: 'Recepción', startSec: 16.37, zoneId: 'recepcion' },
+  { id: '02_cardio', label: 'Cardio', startSec: 34.46, zoneId: 'cardio' },
+  { id: '03_fuerza_telju', label: 'Fuerza Telju', startSec: 54.55, zoneId: 'fuerza-telju' },
+  { id: '04_peso_libre', label: 'Peso Libre', startSec: 75.73, zoneId: 'peso-libre' },
+  { id: '05_funcional', label: 'Funcional', startSec: 94.72, zoneId: 'funcional' },
+  { id: '06_multifuncion', label: 'Multifunción', startSec: 110.92, zoneId: 'multifuncion' },
+  { id: '07_cafeteria', label: 'Fit Café', startSec: 129.14, zoneId: 'cafeteria' },
+  { id: '08_peke_gym', label: 'Peke Gym', startSec: 147.57, zoneId: 'peke-gym' },
+  { id: '09_vestuarios', label: 'Vestuarios', startSec: 166.56, zoneId: 'vestuarios' },
+];
 
 interface GymMapViewProps {
   onAddMachineToWorkout: (machine: TeljuMachine) => void;
@@ -168,8 +195,11 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
   onNavigate,
 }) => {
   const [selectedZoneId, setSelectedZoneId] = useState<GymZoneId>('fuerza-telju');
-  const [mapMode, setMapMode] = useState<'interactivo' | 'plano-3d'>('interactivo');
+  const [mapMode, setMapMode] = useState<'interactivo' | 'plano-3d' | 'video-toros'>('interactivo');
+  const [activeVideoChapterId, setActiveVideoChapterId] = useState<string>('00_intro');
   const [addedNotice, setAddedNotice] = useState<string | null>(null);
+  const videoSectionRef = useRef<HTMLDivElement | null>(null);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
 
   const selectedZone = GYM_ZONES.find((z) => z.id === selectedZoneId) ?? GYM_ZONES[0];
   const selectedZoneAvatar = GYM_ZONE_AVATARS[selectedZone.id];
@@ -179,6 +209,29 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
     onAddMachineToWorkout(machine);
     setAddedNotice(`${machine.name} añadida a tu entreno activo.`);
     window.setTimeout(() => setAddedNotice(null), 2600);
+  };
+
+  const handleJumpToVideoChapter = (chapter: ToroVideoChapter) => {
+    setActiveVideoChapterId(chapter.id);
+    if (chapter.zoneId) {
+      setSelectedZoneId(chapter.zoneId);
+    }
+    const videoEl = videoElRef.current;
+    if (videoEl) {
+      try {
+        videoEl.currentTime = chapter.startSec;
+        void videoEl.play().catch(() => {});
+      } catch {
+        // ignore seek before metadata load
+      }
+    }
+  };
+
+  const handleOpenVideoFromHeader = () => {
+    setMapMode('video-toros');
+    window.setTimeout(() => {
+      videoSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
   };
 
   return (
@@ -204,7 +257,7 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
           </div>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0D121B] border border-white/10 self-start">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#0D121B] border border-white/10 self-start">
           <button
             type="button"
             onClick={() => setMapMode('interactivo')}
@@ -228,6 +281,18 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
           >
             <Eye className="w-3.5 h-3.5" />
             Render 3D Sala
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenVideoFromHeader}
+            className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              mapMode === 'video-toros'
+                ? 'bg-[#00A8FF] text-[#04070D]'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <PlayCircle className="w-3.5 h-3.5" />
+            Vídeo Toros
           </button>
         </div>
       </div>
@@ -436,7 +501,7 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
                   })}
                 </div>
               </div>
-            ) : (
+            ) : mapMode === 'plano-3d' ? (
               <div className="space-y-3">
                 <div className="rounded-xl overflow-hidden border border-[#00A8FF]/30 bg-[#06080D]">
                   <img
@@ -450,8 +515,116 @@ export const GymMapView: React.FC<GymMapViewProps> = ({
                   Render 3D exclusivo rediseñado para FitnessDreams Benidorm: sala curva de cardio y fuerza en negro y azul eléctrico, carril funcional, vestuarios azules con torno QR y Sala Multifunción con tatami y sacos al fondo.
                 </p>
               </div>
+            ) : (
+              <div ref={videoSectionRef} className="space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#33C1FF] flex items-center gap-1.5">
+                      <Film className="w-3.5 h-3.5" />
+                      Recorrido Oficial · Los Toros en FitnessDreams
+                    </p>
+                    <h2 className="text-lg font-bold text-white mt-0.5">
+                      Descubre todas las zonas del gimnasio en vídeo
+                    </h2>
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-400 shrink-0">3:23 min</span>
+                </div>
+
+                <div className="rounded-xl overflow-hidden border border-[#00A8FF]/40 bg-[#04070D]">
+                  <video
+                    ref={videoElRef}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    poster={`/dossier/${TORO_PROMO_VIDEO_POSTER_FILE}`}
+                    className="w-full aspect-video bg-black block"
+                  >
+                    <source src={`/dossier/${TORO_PROMO_VIDEO_MP4_FILE}`} type="video/mp4" />
+                    <source src={`/dossier/${TORO_PROMO_VIDEO_WEBM_FILE}`} type="video/webm" />
+                    Tu navegador no soporta la reproducción de vídeo HTML5.
+                  </video>
+                </div>
+
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold text-slate-400">
+                    Saltar directamente a una zona del tour:
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                    {TORO_GYM_VIDEO_CHAPTERS.map((chapter) => {
+                      const active = activeVideoChapterId === chapter.id;
+                      return (
+                        <button
+                          key={chapter.id}
+                          type="button"
+                          onClick={() => handleJumpToVideoChapter(chapter)}
+                          className={`min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left truncate cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#00A8FF] text-[#04070D]'
+                              : 'bg-[#131B28] text-slate-300 hover:text-white border border-white/10'
+                          }`}
+                        >
+                          {chapter.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
             )}
           </div>
+
+          {/* Always-visible compact Toro Video Tour card below the map when browsing Interactive or 3D */}
+          {mapMode !== 'video-toros' && (
+            <div className="rounded-2xl bg-[#0D121B] border border-[#00A8FF]/35 p-4 sm:p-5 space-y-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#33C1FF] flex items-center gap-1.5">
+                    <Film className="w-3.5 h-3.5" />
+                    Vídeo Oficial del Club · Los Toros en el Gimnasio
+                  </p>
+                  <h2 className="text-lg font-bold text-white mt-0.5">
+                    Recorrido por las instalaciones FitnessDreams Benidorm
+                  </h2>
+                </div>
+                <span className="text-xs font-mono text-slate-400 shrink-0">HD · 3:23 min</span>
+              </div>
+
+              <div className="rounded-xl overflow-hidden border border-white/15 bg-[#04070D]">
+                <video
+                  ref={videoElRef}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  poster={`/dossier/${TORO_PROMO_VIDEO_POSTER_FILE}`}
+                  className="w-full aspect-video bg-black block"
+                >
+                  <source src={`/dossier/${TORO_PROMO_VIDEO_MP4_FILE}`} type="video/mp4" />
+                  <source src={`/dossier/${TORO_PROMO_VIDEO_WEBM_FILE}`} type="video/webm" />
+                  Tu navegador no soporta la reproducción de vídeo HTML5.
+                </video>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                {TORO_GYM_VIDEO_CHAPTERS.map((chapter) => {
+                  const active = activeVideoChapterId === chapter.id;
+                  return (
+                    <button
+                      key={chapter.id}
+                      type="button"
+                      onClick={() => handleJumpToVideoChapter(chapter)}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-bold text-left truncate cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#00A8FF] text-[#04070D]'
+                          : 'bg-[#131B28] text-slate-300 hover:text-white border border-white/10'
+                      }`}
+                    >
+                      {chapter.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right: Selected Zone Detail Inspector with Large Toro Zone Avatar */}

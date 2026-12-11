@@ -1,19 +1,23 @@
 import React from 'react';
 
 export const FITNESSDREAMS_DARK_LOGO_URL =
-  '/src/assets/images/logo_fitnessdreams_dark_1795535654712.jpg';
+  '/src/assets/images/logo_benidorm_muestra_1796993126214.jpg';
+
+export const FITNESSDREAMS_NAVBAR_LOGO_URL =
+  '/src/assets/images/logo_navbar_muestra_1796993126481.jpg';
 
 interface BrandLogoProps {
-  /** 'lockup' renders the full original FITNESSDREAMS dark-bg logo; 'mark' renders the compact dumbbell+orbital ring emblem; 'navbar' renders compact mark + original wordmark */
+  /** 'lockup' renders the full official FITNESSDREAMS BENIDORM dark-bg logo; 'mark' renders the compact dumbbell+orbital ring emblem with BENIDORM underneath; 'navbar' renders compact mark + FITNESSDREΛMS with BENIDORM underneath */
   variant?: 'mark' | 'navbar' | 'lockup';
   size?: number;
   className?: string;
 }
 
 /**
- * Official FitnessDreams brand identity adapted for dark matte black backgrounds:
+ * Official FitnessDreams Benidorm brand identity adapted for dark matte black backgrounds:
  * silver-white dumbbell wrapped diagonally by the electric neon blue orbital ring,
- * paired with the signature FITNESSDREAMS wordmark (tall pointed blue A) & WORK YOUR DREAMS.
+ * paired with the signature FITNESSDREΛMS wordmark (tall pointed blue A), WORK YOUR DREAMS,
+ * and BENIDORM directly underneath in every app.
  */
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   variant = 'mark',
@@ -24,7 +28,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     return (
       <img
         src={FITNESSDREAMS_DARK_LOGO_URL}
-        alt="FitnessDreams — Work Your Dreams"
+        alt="FitnessDreams Benidorm — Work Your Dreams"
         referrerPolicy="no-referrer"
         className={`object-contain select-none mix-blend-lighten ${className}`}
       />
@@ -79,15 +83,27 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     return (
       <span className={`inline-flex items-center gap-2.5 ${className}`}>
         {dumbbellSvg}
-        <span className="inline-flex items-baseline font-display font-bold text-[22px] tracking-[0.03em] leading-none">
-          <span className="text-[#00A8FF]">FITNESS</span>
-          <span className="text-white">DRE</span>
-          <span className="text-[#00A8FF] text-[25px] leading-none -mx-[0.5px]">Λ</span>
-          <span className="text-white">MS</span>
+        <span className="inline-flex flex-col items-start leading-none">
+          <span className="inline-flex items-baseline font-display font-bold text-[21px] tracking-[0.03em] leading-none">
+            <span className="text-[#00A8FF]">FITNESS</span>
+            <span className="text-white">DRE</span>
+            <span className="text-[#00A8FF] text-[24px] leading-none -mx-[0.5px]">Λ</span>
+            <span className="text-white">MS</span>
+          </span>
+          <span className="w-full text-center text-[9px] font-black uppercase tracking-[0.34em] text-[#33C1FF] leading-none mt-0.5 pl-[0.34em]">
+            BENIDORM
+          </span>
         </span>
       </span>
     );
   }
 
-  return <span className={`inline-flex items-center ${className}`}>{dumbbellSvg}</span>;
+  return (
+    <span className={`inline-flex flex-col items-center justify-center leading-none ${className}`}>
+      {dumbbellSvg}
+      <span className="text-[7px] font-black uppercase tracking-[0.22em] text-[#33C1FF] leading-none mt-0.5 pl-[0.22em]">
+        BENIDORM
+      </span>
+    </span>
+  );
 };
