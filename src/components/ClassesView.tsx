@@ -34,7 +34,7 @@ import type {
 } from '../types/gym';
 import { evaluateMemberClassDisciplineAccess } from '../utils/accountingLogic';
 import {
-  WEEK_DAYS_MON_SAT,
+  WEEK_DAYS_MON_FRI,
   buildStudentConfirmAttendanceReply,
   getCurrentWeekDatesMonSat,
   getDayLabelFromDate,
@@ -69,10 +69,11 @@ const DISCIPLINE_CARDS: {
   coachAvatar?: string;
   coachChatId?: 'coach-jiujitsu' | 'coach-boxeo';
   academyLogo?: string;
+  isSchedulePending?: boolean;
 }[] = [
   {
     discipline: 'Jiu-Jitsu',
-    subtitle: 'SIN EGO BJJ · Lun–Sáb (4 mañana + 5 tarde)',
+    subtitle: 'SIN EGO BJJ · Lun–Vie (4 mañana + 4 tarde)',
     coachLabel: 'Sensei Pepe',
     avatar: TORO_JIUJITSU_AVATAR,
     coachAvatar: PEPE_SENSEI_AVATAR,
@@ -81,17 +82,17 @@ const DISCIPLINE_CARDS: {
   },
   {
     discipline: 'Boxeo',
-    subtitle: 'Ring, sacos y manoplas · Lun–Sáb (9 clases/día)',
-    coachLabel: 'Coach Diego Morales',
+    subtitle: 'Horarios y clases por confirmar',
+    coachLabel: 'Por confirmar',
     avatar: TORO_BOXEO_AVATAR,
-    coachAvatar: COACH_BOXEO_AVATAR,
-    coachChatId: 'coach-boxeo',
+    isSchedulePending: true,
   },
   {
     discipline: 'Jumping Fitness',
-    subtitle: 'Camas elásticas · Lun–Sáb (9 clases/día)',
-    coachLabel: 'Sofía Herrero',
+    subtitle: 'Horarios y clases por confirmar',
+    coachLabel: 'Por confirmar',
     avatar: TORO_JUMPING_AVATAR,
+    isSchedulePending: true,
   },
 ];
 
@@ -129,7 +130,7 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
   const [selectedDiscipline, setSelectedDiscipline] = useState<ClassDiscipline>('Jiu-Jitsu');
   const [selectedDay, setSelectedDay] = useState<GymClassSession['day'] | 'ALL'>(() => {
     const today = getDayLabelFromDate(new Date());
-    return today === 'Dom' ? 'Lun' : today;
+    return today === 'Dom' || today === 'Sáb' ? 'Lun' : today;
   });
   const [notice, setNotice] = useState<{
     text: string;
@@ -179,6 +180,9 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
       .filter((c) => c.discipline === selectedDiscipline)
       .sort((a, b) => DAY_ORDER[a.day] - DAY_ORDER[b.day] || a.time.localeCompare(b.time));
   }, [classes, selectedDiscipline]);
+
+  const isSelectedDisciplinePending =
+    Boolean(activeDisciplineCard.isSchedulePending) || weeklyClassesForActivity.length === 0;
 
   const filteredSessions = useMemo(() => {
     if (selectedDay === 'ALL') return weeklyClassesForActivity;
@@ -434,13 +438,13 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold text-[#33C1FF]">
-            Lunes a Sábado · 09:00–13:00 (4 mañana) y 16:00–22:00 (5 tarde)
+            Jiu-Jitsu · Lunes a Viernes · 4 clases mañana y 4 clases tarde · Boxeo y Jumping por confirmar
           </p>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-[0.01em] text-white mt-1">
             Clases Dirigidas
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Elige disciplina y día de la semana para reservar plaza con tu monitor.
+            Reserva plaza en las clases oficiales de Jiu-Jitsu con Sensei Pepe.
           </p>
         </div>
 
@@ -464,8 +468,9 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
         {DISCIPLINE_CARDS.map((card) => {
           const isSelected = selectedDiscipline === card.discipline;
           const access = disciplineAccessMap[card.discipline];
-          const isLocked = !access.allowed;
           const weeklyCount = classes.filter((c) => c.discipline === card.discipline).length;
+          const isPending = Boolean(card.isSchedulePending) || weeklyCount === 0;
+          const isLocked = !isPending && !access.allowed;
 
           return (
             <button
@@ -480,13 +485,17 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
                 }
               }}
               className={`rounded-2xl p-4 border text-left transition-all cursor-pointer flex items-center gap-4 ${
-                isLocked
+                isPending
                   ? isSelected
-                    ? 'bg-[#080B11] border-amber-400/50 opacity-85'
-                    : 'bg-[#070A10] border-white/8 opacity-55 hover:opacity-75'
-                  : isSelected
-                    ? 'bg-[#00A8FF]/14 border-[#00A8FF] ring-1 ring-[#00A8FF]/30'
-                    : 'bg-[#0D121B] border-white/10 hover:border-white/25'
+                    ? 'bg-[#0C1018] border-amber-400/50 ring-1 ring-amber-400/20'
+                    : 'bg-[#090C13] border-white/10 opacity-75 hover:opacity-95'
+                  : isLocked
+                    ? isSelected
+                      ? 'bg-[#080B11] border-amber-400/50 opacity-85'
+                      : 'bg-[#070A10] border-white/8 opacity-55 hover:opacity-75'
+                    : isSelected
+                      ? 'bg-[#00A8FF]/14 border-[#00A8FF] ring-1 ring-[#00A8FF]/30'
+                      : 'bg-[#0D121B] border-white/10 hover:border-white/25'
               }`}
             >
               <div className="relative shrink-0">
@@ -495,7 +504,11 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
                   alt={`Avatar Toro ${card.discipline}`}
                   referrerPolicy="no-referrer"
                   className={`w-16 h-16 rounded-xl object-cover border ${
-                    isLocked ? 'grayscale opacity-50 border-white/15' : 'border-[#00A8FF]/45'
+                    isPending
+                      ? 'opacity-65 border-amber-400/30'
+                      : isLocked
+                        ? 'grayscale opacity-50 border-white/15'
+                        : 'border-[#00A8FF]/45'
                   }`}
                 />
                 {isLocked && (
@@ -509,21 +522,33 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
               </div>
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <p className={`text-base font-bold leading-tight ${isLocked ? 'text-slate-300' : 'text-white'}`}>
+                  <p
+                    className={`text-base font-bold leading-tight ${
+                      isLocked ? 'text-slate-300' : 'text-white'
+                    }`}
+                  >
                     {card.discipline}
                   </p>
                   {isLocked && <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
                 </div>
                 <p className="text-xs text-slate-300 font-medium truncate">
-                  Monitor: {card.coachLabel}
+                  {isPending ? 'Horarios por confirmar' : `Monitor: ${card.coachLabel}`}
                 </p>
                 <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] font-mono">
-                  <span className={isLocked ? 'text-slate-500 font-semibold' : 'text-[#33C1FF] font-bold'}>
-                    {weeklyCount} sesiones/sem
-                  </span>
-                  <span className={`font-semibold ${isLocked ? 'text-amber-300' : 'text-emerald-400'}`}>
-                    {access.badgeText}
-                  </span>
+                  {isPending ? (
+                    <span className="text-amber-300 font-bold">Por confirmar</span>
+                  ) : (
+                    <>
+                      <span
+                        className={`whitespace-nowrap ${isLocked ? 'text-slate-500 font-semibold' : 'text-[#33C1FF] font-bold'}`}
+                      >
+                        {weeklyCount} clases/sem
+                      </span>
+                      <span className={`font-semibold truncate ${isLocked ? 'text-amber-300' : 'text-emerald-400'}`}>
+                        {access.badgeText}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
             </button>
@@ -531,226 +556,255 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
         })}
       </div>
 
-      {/* Instructor & Academy Highlight Strip (Tap professor photo for independent chat) */}
-      <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          {activeDisciplineCard.coachChatId ? (
-            <button
-              type="button"
-              onClick={() => setActiveCoachChatId(activeDisciplineCard.coachChatId!)}
-              aria-label={`Pulsa en la foto para chatear con ${activeDisciplineCard.coachLabel}`}
-              className="relative group shrink-0 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 cursor-pointer"
-            >
-              <img
-                src={activeDisciplineCard.coachAvatar ?? activeDisciplineCard.avatar}
-                alt={`Monitor ${activeDisciplineCard.coachLabel}`}
-                referrerPolicy="no-referrer"
-                className="w-16 h-16 rounded-xl object-cover object-top border-2 border-red-500/75 group-hover:scale-105 transition-transform"
-              />
-              <span
-                aria-hidden="true"
-                className="absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-full bg-red-600 border-2 border-[#0D121B] flex items-center justify-center shadow"
-              >
-                <MessageSquare className="w-3 h-3 text-white" />
-              </span>
-            </button>
-          ) : (
-            <img
-              src={activeDisciplineCard.coachAvatar ?? activeDisciplineCard.avatar}
-              alt={`Monitor ${activeDisciplineCard.coachLabel}`}
-              referrerPolicy="no-referrer"
-              className="w-14 h-14 rounded-xl object-cover object-top border border-white/20 shrink-0"
-            />
-          )}
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-[#33C1FF]">
-              {selectedDiscipline === 'Jiu-Jitsu'
-                ? 'SIN EGO Brazilian Jiu-Jitsu · FitnessDreams Benidorm'
-                : selectedDiscipline === 'Boxeo'
-                  ? 'FitnessDreams Boxing Club · Ring & Sacos'
-                  : 'Sala Multifunción · Camas Elásticas'}
+      {isSelectedDisciplinePending ? (
+        <section
+          aria-label={`Horarios de ${selectedDiscipline} por confirmar`}
+          className="rounded-2xl bg-[#0D121B] border border-amber-400/30 p-6 sm:p-8 text-center space-y-4"
+        >
+          <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-400/35 mx-auto flex items-center justify-center">
+            <Clock className="w-8 h-8 text-amber-300" />
+          </div>
+          <div className="space-y-1.5 max-w-lg mx-auto">
+            <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
+              Por confirmar
             </p>
-            <h2 className="text-lg font-bold text-white leading-tight mt-0.5">
-              Monitor: {activeDisciplineCard.coachLabel}
+            <h2 className="text-xl sm:text-2xl font-bold text-white">
+              Clases de {selectedDiscipline} · Horarios por confirmar
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              {activeDisciplineCard.coachChatId
-                ? 'Pulsa en la foto del profesor para abrir su chat privado (independiente del chat de sala).'
-                : '4 clases por la mañana (09:00–13:00) y 5 clases por la tarde (16:00–22:00) de Lunes a Sábado.'}
+            <p className="text-sm text-slate-400 leading-relaxed">
+              Todavía estamos cerrando los horarios y monitores oficiales de {selectedDiscipline}.
+              En cuanto dirección confirme el cuadrante definitivo aparecerán aquí para reservar.
             </p>
           </div>
-        </div>
-
-        <div className="flex items-center gap-2.5 shrink-0">
-          {selectedDiscipline === 'Jiu-Jitsu' && (
-            <img
-              src={SINEGO_LOGO_URL}
-              alt="Logo SIN EGO Brazilian Jiu-Jitsu"
-              referrerPolicy="no-referrer"
-              className="w-12 h-12 rounded-full object-cover border border-red-500/50 bg-white shrink-0"
-            />
-          )}
-          {activeDisciplineCard.coachChatId && (
+          <div className="pt-1">
             <button
               type="button"
-              onClick={() => setActiveCoachChatId(activeDisciplineCard.coachChatId!)}
-              className="min-h-[44px] px-4 rounded-xl bg-red-600 hover:bg-red-500 text-xs font-bold text-white flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              onClick={() => setSelectedDiscipline('Jiu-Jitsu')}
+              className="min-h-[46px] px-5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
             >
-              <MessageSquare className="w-4 h-4" />
-              Chat con {selectedDiscipline === 'Jiu-Jitsu' ? 'Sensei Pepe' : 'Coach Diego'}
+              <CalendarCheck className="w-4 h-4" />
+              Ver horarios reales de Jiu-Jitsu (Lun–Vie)
             </button>
-          )}
-        </div>
-      </div>
-
-      {/* Discipline Access Banner */}
-      {!activeAccess.allowed ? (
-        <div
-          role="alert"
-          className="rounded-2xl bg-amber-950/35 border-2 border-amber-400/50 px-5 py-4 flex items-start gap-3"
-        >
-          <Lock className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <p className="text-sm font-bold text-amber-200">
-              Acceso restringido a {selectedDiscipline} · Plan mensual requerido
-            </p>
-            <p className="text-xs text-amber-100/90 leading-relaxed">{activeAccess.reason}</p>
           </div>
-        </div>
+        </section>
       ) : (
-        <div className="rounded-2xl bg-[#0D121B] border border-emerald-500/30 px-4 py-3 flex items-center gap-2.5 text-xs">
-          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="text-slate-200">
-            <strong className="text-emerald-300">{activeAccess.badgeText}</strong> · Reserva cualquiera de las 9 clases diarias de {selectedDiscipline} (Lun–Sáb).
-          </span>
-        </div>
-      )}
+        <>
+          {/* Instructor & Academy Highlight Strip (Tap professor photo for independent chat) */}
+          <div className="rounded-2xl bg-[#0D121B] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              {activeDisciplineCard.coachChatId ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveCoachChatId(activeDisciplineCard.coachChatId!)}
+                  aria-label={`Pulsa en la foto para chatear con ${activeDisciplineCard.coachLabel}`}
+                  className="relative group shrink-0 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 cursor-pointer"
+                >
+                  <img
+                    src={activeDisciplineCard.coachAvatar ?? activeDisciplineCard.avatar}
+                    alt={`Monitor ${activeDisciplineCard.coachLabel}`}
+                    referrerPolicy="no-referrer"
+                    className="w-16 h-16 rounded-xl object-cover object-top border-2 border-red-500/75 group-hover:scale-105 transition-transform"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-full bg-red-600 border-2 border-[#0D121B] flex items-center justify-center shadow"
+                  >
+                    <MessageSquare className="w-3 h-3 text-white" />
+                  </span>
+                </button>
+              ) : (
+                <img
+                  src={activeDisciplineCard.coachAvatar ?? activeDisciplineCard.avatar}
+                  alt={`Monitor ${activeDisciplineCard.coachLabel}`}
+                  referrerPolicy="no-referrer"
+                  className="w-14 h-14 rounded-xl object-cover object-top border border-white/20 shrink-0"
+                />
+              )}
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[#33C1FF]">
+                  SIN EGO Brazilian Jiu-Jitsu · FitnessDreams Benidorm
+                </p>
+                <h2 className="text-lg font-bold text-white leading-tight mt-0.5">
+                  Monitor: {activeDisciplineCard.coachLabel}
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Lunes a Viernes · 4 clases por la mañana y 4 clases por la tarde. Pulsa en su foto para abrir su chat privado.
+                </p>
+              </div>
+            </div>
 
-      {notice && (
-        <div
-          role={notice.isError ? 'alert' : 'status'}
-          className={`rounded-xl px-4 py-3 text-sm border flex flex-wrap items-center justify-between gap-3 ${
-            notice.isError
-              ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
-              : 'bg-[#00A8FF]/15 border-[#00A8FF]/40 text-white'
-          }`}
-        >
-          <span>{notice.text}</span>
-          {notice.chatCoachId && (
-            <button
-              type="button"
-              onClick={() => setActiveCoachChatId(notice.chatCoachId!)}
-              className="min-h-[38px] px-3.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            <div className="flex items-center gap-2.5 shrink-0">
+              {selectedDiscipline === 'Jiu-Jitsu' && (
+                <img
+                  src={SINEGO_LOGO_URL}
+                  alt="Logo SIN EGO Brazilian Jiu-Jitsu"
+                  referrerPolicy="no-referrer"
+                  className="w-12 h-12 rounded-full object-cover border border-red-500/50 bg-white shrink-0"
+                />
+              )}
+              {activeDisciplineCard.coachChatId && (
+                <button
+                  type="button"
+                  onClick={() => setActiveCoachChatId(activeDisciplineCard.coachChatId!)}
+                  className="min-h-[44px] px-4 rounded-xl bg-red-600 hover:bg-red-500 text-xs font-bold text-white flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  Chat con Sensei Pepe
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Discipline Access Banner */}
+          {!activeAccess.allowed ? (
+            <div
+              role="alert"
+              className="rounded-2xl bg-amber-950/35 border-2 border-amber-400/50 px-5 py-4 flex items-start gap-3"
             >
-              <MessageSquare className="w-3.5 h-3.5" />
-              Abrir chat
-            </button>
+              <Lock className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-amber-200">
+                  Acceso restringido a {selectedDiscipline} · Plan mensual requerido
+                </p>
+                <p className="text-xs text-amber-100/90 leading-relaxed">{activeAccess.reason}</p>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-[#0D121B] border border-emerald-500/30 px-4 py-3 flex items-center gap-2.5 text-xs">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="text-slate-200">
+                <strong className="text-emerald-300">{activeAccess.badgeText}</strong> · Reserva cualquiera de las 8 clases diarias de {selectedDiscipline} (Lun–Vie: 4 mañana + 4 tarde).
+              </span>
+            </div>
           )}
-        </div>
-      )}
 
-      {/* Mon–Sat Day Selector Bar */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-lg font-bold text-white">
-            Horario semanal · {selectedDiscipline}
-          </h2>
-          <span className="text-xs text-slate-400 font-mono">
-            {filteredSessions.length} clases mostradas
-          </span>
-        </div>
+          {notice && (
+            <div
+              role={notice.isError ? 'alert' : 'status'}
+              className={`rounded-xl px-4 py-3 text-sm border flex flex-wrap items-center justify-between gap-3 ${
+                notice.isError
+                  ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
+                  : 'bg-[#00A8FF]/15 border-[#00A8FF]/40 text-white'
+              }`}
+            >
+              <span>{notice.text}</span>
+              {notice.chatCoachId && (
+                <button
+                  type="button"
+                  onClick={() => setActiveCoachChatId(notice.chatCoachId!)}
+                  className="min-h-[38px] px-3.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  Abrir chat
+                </button>
+              )}
+            </div>
+          )}
 
-        <div
-          className="grid grid-cols-4 sm:grid-cols-7 gap-2"
-          role="tablist"
-          aria-label="Filtrar clases por día de la semana"
-        >
-          {WEEK_DAYS_MON_SAT.map((day) => {
-            const info = weekDates[day];
-            const active = selectedDay === day;
-            const dayBookedByMe = weeklyClassesForActivity.some(
-              (s) => s.day === day && s.isBookedByUser
-            );
-            return (
+          {/* Mon–Fri Day Selector Bar */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-bold text-white">
+                Horario semanal · {selectedDiscipline}
+              </h2>
+              <span className="text-xs text-slate-400 font-mono">
+                {filteredSessions.length} clases mostradas
+              </span>
+            </div>
+
+            <div
+              className="grid grid-cols-3 sm:grid-cols-6 gap-2"
+              role="tablist"
+              aria-label="Filtrar clases por día de la semana"
+            >
+              {WEEK_DAYS_MON_FRI.map((day) => {
+                const info = weekDates[day];
+                const active = selectedDay === day;
+                const dayBookedByMe = weeklyClassesForActivity.some(
+                  (s) => s.day === day && s.isBookedByUser
+                );
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setSelectedDay(day)}
+                    className={`min-h-[58px] rounded-xl border px-2 py-2 flex flex-col items-center justify-center transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#00A8FF] border-[#00A8FF] text-[#04070D]'
+                        : 'bg-[#0D121B] border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
+                    }`}
+                  >
+                    <span className={`text-[11px] font-bold ${active ? 'text-[#04070D]' : 'text-slate-400'}`}>
+                      {day}
+                    </span>
+                    <span className="text-base font-black font-mono leading-tight">
+                      {info.dateNum}
+                    </span>
+                    {dayBookedByMe && (
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full mt-0.5 ${
+                          active ? 'bg-[#04070D]' : 'bg-emerald-400'
+                        }`}
+                      />
+                    )}
+                  </button>
+                );
+              })}
               <button
-                key={day}
                 type="button"
                 role="tab"
-                aria-selected={active}
-                onClick={() => setSelectedDay(day)}
+                aria-selected={selectedDay === 'ALL'}
+                onClick={() => setSelectedDay('ALL')}
                 className={`min-h-[58px] rounded-xl border px-2 py-2 flex flex-col items-center justify-center transition-colors cursor-pointer ${
-                  active
+                  selectedDay === 'ALL'
                     ? 'bg-[#00A8FF] border-[#00A8FF] text-[#04070D]'
                     : 'bg-[#0D121B] border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
                 }`}
               >
-                <span className={`text-[11px] font-bold ${active ? 'text-[#04070D]' : 'text-slate-400'}`}>
-                  {day}
-                </span>
-                <span className="text-base font-black font-mono leading-tight">
-                  {info.dateNum}
-                </span>
-                {dayBookedByMe && (
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full mt-0.5 ${
-                      active ? 'bg-[#04070D]' : 'bg-emerald-400'
-                    }`}
-                  />
-                )}
+                <span className="text-[11px] font-bold">Semana</span>
+                <span className="text-sm font-black font-mono leading-tight">Lun–Vie</span>
               </button>
-            );
-          })}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={selectedDay === 'ALL'}
-            onClick={() => setSelectedDay('ALL')}
-            className={`min-h-[58px] rounded-xl border px-2 py-2 flex flex-col items-center justify-center transition-colors cursor-pointer ${
-              selectedDay === 'ALL'
-                ? 'bg-[#00A8FF] border-[#00A8FF] text-[#04070D]'
-                : 'bg-[#0D121B] border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
-            }`}
-          >
-            <span className="text-[11px] font-bold">Semana</span>
-            <span className="text-sm font-black font-mono leading-tight">Lun–Sáb</span>
-          </button>
-        </div>
-      </div>
+            </div>
+          </div>
 
-      {/* Morning Block: 09:00–13:00 (4 clases) */}
-      {morningSessions.length > 0 && (
-        <section className="space-y-3" aria-label="Clases de mañana">
-          <div className="flex items-center justify-between border-b border-white/10 pb-2">
-            <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              <Sun className="w-4 h-4 text-amber-300" />
-              Turno Mañana · 09:00 a 13:00
-            </h3>
-            <span className="text-xs font-mono text-slate-400">
-              {morningSessions.length} {morningSessions.length === 1 ? 'clase' : 'clases'}
-            </span>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {morningSessions.map(renderSessionCard)}
-          </div>
-        </section>
-      )}
+          {/* Morning Block: 09:00–13:00 (4 clases) */}
+          {morningSessions.length > 0 && (
+            <section className="space-y-3" aria-label="Clases de mañana">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Sun className="w-4 h-4 text-amber-300" />
+                  Turno Mañana · 09:00 a 13:00
+                </h3>
+                <span className="text-xs font-mono text-slate-400">
+                  {morningSessions.length} {morningSessions.length === 1 ? 'clase' : 'clases'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {morningSessions.map(renderSessionCard)}
+              </div>
+            </section>
+          )}
 
-      {/* Afternoon Block: 16:00–22:00 (5 clases) */}
-      {afternoonSessions.length > 0 && (
-        <section className="space-y-3" aria-label="Clases de tarde">
-          <div className="flex items-center justify-between border-b border-white/10 pb-2">
-            <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              <Moon className="w-4 h-4 text-[#33C1FF]" />
-              Turno Tarde · 16:00 a 22:00
-            </h3>
-            <span className="text-xs font-mono text-slate-400">
-              {afternoonSessions.length} {afternoonSessions.length === 1 ? 'clase' : 'clases'}
-            </span>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {afternoonSessions.map(renderSessionCard)}
-          </div>
-        </section>
+          {/* Afternoon Block: 16:00–20:45 (4 clases) */}
+          {afternoonSessions.length > 0 && (
+            <section className="space-y-3" aria-label="Clases de tarde">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Moon className="w-4 h-4 text-[#33C1FF]" />
+                  Turno Tarde · 16:00 a 20:45
+                </h3>
+                <span className="text-xs font-mono text-slate-400">
+                  {afternoonSessions.length} {afternoonSessions.length === 1 ? 'clase' : 'clases'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {afternoonSessions.map(renderSessionCard)}
+              </div>
+            </section>
+          )}
+        </>
       )}
 
       {/* Recent Cancellations Log */}

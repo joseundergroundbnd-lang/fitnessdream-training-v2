@@ -48,7 +48,7 @@ import {
 } from './ui/liquid-glass-nav';
 import {
   DISCIPLINE_REMINDER_HOUR_OPTIONS,
-  WEEK_DAYS_MON_SAT,
+  WEEK_DAYS_MON_FRI,
   buildCoachAutoReplyMessage,
   buildMonthlyCalendarGrid,
   buildPreClassConfirmationMessage,
@@ -154,14 +154,14 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
       name: coachProfile.name,
       role: coachProfile.role,
       avatarUrl: coachPortraitUrl,
-      defaultShiftLabel: '09:00 - 13:00 / 16:00 - 22:00',
+      defaultShiftLabel: '09:00 - 13:00 / 16:00 - 20:45',
     };
   }, [staffEmployees, employeeId, coachProfile.name, coachProfile.role, coachPortraitUrl]);
 
   const [activeTab, setActiveTab] = useState<CoachTab>('inicio');
   const [selectedDay, setSelectedDay] = useState<GymClassSession['day']>(() => {
     const today = getDayLabelFromDate(new Date());
-    return today === 'Dom' ? 'Lun' : today;
+    return today === 'Dom' || today === 'Sáb' ? 'Lun' : today;
   });
   const [calendarViewMode, setCalendarViewMode] = useState<'semanal' | 'mensual'>('semanal');
   const [calendarMonthDate, setCalendarMonthDate] = useState<Date>(() => new Date());
@@ -214,6 +214,25 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
       ),
     [liveClassBookings, discipline]
   );
+
+  // Live incoming reservation detector: notify Sensei/Coach immediately when a new booking arrives
+  const seenBookingIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (seenBookingIdsRef.current === null) {
+      seenBookingIdsRef.current = new Set(activeLiveBookings.map((b) => b.id));
+      return;
+    }
+    const newlyArrived = activeLiveBookings.filter(
+      (b) => !seenBookingIdsRef.current!.has(b.id)
+    );
+    activeLiveBookings.forEach((b) => seenBookingIdsRef.current!.add(b.id));
+    if (newlyArrived.length > 0) {
+      const latest = newlyArrived[0];
+      showToast(
+        `¡Nueva reserva en clase! ${latest.memberName} se ha apuntado a ${latest.classTitle} (${latest.day} ${latest.time}).`
+      );
+    }
+  }, [activeLiveBookings]);
 
   // Build unified student directory for this discipline
   const disciplineStudents = useMemo<RosterStudent[]>(() => {
@@ -809,7 +828,9 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
                       {coachProfile.name}
                     </h1>
                     <p className="text-xs text-slate-300">
-                      {daySessions.length} clases hoy ({selectedDay}) · {totalDayBookings} plazas ocupadas · Aviso {settings.reminderHoursBefore}h antes
+                      {daySessions.length} clases hoy ({selectedDay}) · {totalDayBookings}{' '}
+                      {totalDayBookings === 1 ? 'plaza ocupada' : 'plazas ocupadas'} · Aviso{' '}
+                      {settings.reminderHoursBefore}h antes
                     </p>
                   </div>
                 </div>
@@ -865,100 +886,114 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
               </div>
             </section>
 
-            {/* Mon–Sat Day Selector (Matching Reference Mockup Screen 2) */}
-            <section className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-xl font-bold text-white">Mis Clases</h2>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTab('calendario');
-                      setCalendarViewMode('semanal');
-                    }}
-                    className="min-h-[40px] px-3 rounded-xl bg-red-600/20 hover:bg-red-600/35 border border-red-500/40 text-xs font-bold text-red-200 flex items-center gap-1.5 cursor-pointer"
+            {disciplineClasses.length === 0 ? (
+              <section className="rounded-2xl bg-[#10131C] border border-amber-400/35 p-6 sm:p-8 text-center space-y-2.5">
+                <Clock className="w-8 h-8 text-amber-300 mx-auto" />
+                <h2 className="text-xl font-bold text-white">
+                  Horarios de {discipline} por confirmar
+                </h2>
+                <p className="text-sm text-slate-400 max-w-md mx-auto">
+                  Las clases semanales de {discipline} todavía están pendientes de confirmación por dirección. En cuanto se confirmen aparecerán aquí automáticamente.
+                </p>
+              </section>
+            ) : (
+              <>
+                {/* Mon–Fri Day Selector */}
+                <section className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-xl font-bold text-white">Mis Clases · Lun–Vie</h2>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('calendario');
+                          setCalendarViewMode('semanal');
+                        }}
+                        className="min-h-[40px] px-3 rounded-xl bg-red-600/20 hover:bg-red-600/35 border border-red-500/40 text-xs font-bold text-red-200 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5 text-red-400" />
+                        Gráfica aforo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('calendario');
+                          setCalendarViewMode('mensual');
+                        }}
+                        className="min-h-[40px] px-3 rounded-xl bg-white/6 hover:bg-white/12 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Calendar className="w-3.5 h-3.5 text-red-400" />
+                        Ver mes
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    className="grid grid-cols-5 gap-2"
+                    role="tablist"
+                    aria-label="Seleccionar día de la semana"
                   >
-                    <BarChart3 className="w-3.5 h-3.5 text-red-400" />
-                    Gráfica aforo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTab('calendario');
-                      setCalendarViewMode('mensual');
-                    }}
-                    className="min-h-[40px] px-3 rounded-xl bg-white/6 hover:bg-white/12 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Calendar className="w-3.5 h-3.5 text-red-400" />
-                    Ver mes
-                  </button>
-                </div>
-              </div>
+                    {WEEK_DAYS_MON_FRI.map((day) => {
+                      const info = weekDates[day];
+                      const active = selectedDay === day;
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setSelectedDay(day)}
+                          className={`min-h-[60px] rounded-2xl border flex flex-col items-center justify-center transition-all cursor-pointer ${
+                            active
+                              ? 'bg-red-600 border-red-500 text-white shadow-lg shadow-red-900/40'
+                              : 'bg-[#10131C] border-white/10 text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          <span className={`text-[11px] font-semibold ${active ? 'text-red-100' : 'text-slate-400'}`}>
+                            {day}
+                          </span>
+                          <span className="text-lg font-black font-mono leading-tight">
+                            {info.dateNum}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
 
-              <div
-                className="grid grid-cols-6 gap-2"
-                role="tablist"
-                aria-label="Seleccionar día de la semana"
-              >
-                {WEEK_DAYS_MON_SAT.map((day) => {
-                  const info = weekDates[day];
-                  const active = selectedDay === day;
-                  return (
-                    <button
-                      key={day}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setSelectedDay(day)}
-                      className={`min-h-[60px] rounded-2xl border flex flex-col items-center justify-center transition-all cursor-pointer ${
-                        active
-                          ? 'bg-red-600 border-red-500 text-white shadow-lg shadow-red-900/40'
-                          : 'bg-[#10131C] border-white/10 text-slate-300 hover:border-white/25'
-                      }`}
-                    >
-                      <span className={`text-[11px] font-semibold ${active ? 'text-red-100' : 'text-slate-400'}`}>
-                        {day}
-                      </span>
-                      <span className="text-lg font-black font-mono leading-tight">
-                        {info.dateNum}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
+                {/* Morning Block (09:00–13:00 · 4 clases) */}
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Sun className="w-4 h-4 text-amber-300" />
+                      Mañana · 09:00 a 13:00
+                    </h3>
+                    <span className="text-xs font-mono text-slate-400">
+                      {morningDaySessions.length} clases
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {morningDaySessions.map(renderSessionCard)}
+                  </div>
+                </section>
 
-            {/* Morning Block (09:00–13:00 · 4 clases) */}
-            <section className="space-y-3">
-              <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <Sun className="w-4 h-4 text-amber-300" />
-                  Mañana · 09:00 a 13:00
-                </h3>
-                <span className="text-xs font-mono text-slate-400">
-                  {morningDaySessions.length} clases
-                </span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {morningDaySessions.map(renderSessionCard)}
-              </div>
-            </section>
-
-            {/* Afternoon Block (16:00–22:00 · 5 clases) */}
-            <section className="space-y-3">
-              <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <Moon className="w-4 h-4 text-[#33C1FF]" />
-                  Tarde · 16:00 a 22:00
-                </h3>
-                <span className="text-xs font-mono text-slate-400">
-                  {afternoonDaySessions.length} clases
-                </span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {afternoonDaySessions.map(renderSessionCard)}
-              </div>
-            </section>
+                {/* Afternoon Block (16:00–20:45 · 4 clases) */}
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Moon className="w-4 h-4 text-[#33C1FF]" />
+                      Tarde · 16:00 a 20:45
+                    </h3>
+                    <span className="text-xs font-mono text-slate-400">
+                      {afternoonDaySessions.length} clases
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {afternoonDaySessions.map(renderSessionCard)}
+                  </div>
+                </section>
+              </>
+            )}
           </div>
         )}
 
@@ -971,7 +1006,7 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
               <div>
                 <h1 className="text-2xl font-black text-white">Calendario de Reservas</h1>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Control semanal y mensual de alumnos inscritos en {discipline} (Lun–Sáb).
+                  Control semanal y mensual de alumnos inscritos en {discipline} (Lun–Vie).
                 </p>
               </div>
               <div
@@ -1020,7 +1055,7 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
 
             {calendarViewMode === 'semanal' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {WEEK_DAYS_MON_SAT.map((day) => {
+                {WEEK_DAYS_MON_FRI.map((day) => {
                   const sessions = disciplineClasses
                     .filter((c) => c.day === day)
                     .sort((a, b) => a.time.localeCompare(b.time));
@@ -1036,7 +1071,7 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
                             {weekDates[day].fullDateLabel}
                           </p>
                           <p className="text-[11px] text-slate-400">
-                            4 mañana · 5 tarde
+                            4 mañana · 4 tarde
                           </p>
                         </div>
                         <span className="text-xs font-mono font-bold text-red-400">
@@ -1112,20 +1147,20 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
 
                 <div className="grid grid-cols-7 gap-1.5">
                   {monthlyCells.map((cell) => {
-                    const isSunday = cell.dayLabel === 'Dom';
+                    const isRestDay = cell.dayLabel === 'Dom' || cell.classCount === 0;
                     return (
                       <button
                         key={cell.dateIso}
                         type="button"
-                        disabled={isSunday}
+                        disabled={isRestDay}
                         onClick={() => {
-                          if (cell.dayLabel !== 'Dom') {
+                          if (!isRestDay && cell.dayLabel !== 'Dom') {
                             setSelectedDay(cell.dayLabel);
                             setActiveTab('inicio');
                           }
                         }}
                         className={`min-h-[62px] sm:min-h-[76px] rounded-xl border p-1.5 sm:p-2 flex flex-col items-center justify-between transition-colors ${
-                          isSunday
+                          isRestDay
                             ? 'bg-[#090B10] border-white/5 opacity-35 cursor-default'
                             : cell.isToday
                               ? 'bg-red-600/25 border-red-500 text-white cursor-pointer'
@@ -1137,7 +1172,7 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
                         <span className="text-xs sm:text-sm font-mono font-bold">
                           {cell.dayNumber}
                         </span>
-                        {!isSunday && (
+                        {!isRestDay && (
                           <div className="text-center leading-tight">
                             <p className="text-[10px] font-mono text-emerald-400 font-bold">
                               {cell.totalBooked} alum

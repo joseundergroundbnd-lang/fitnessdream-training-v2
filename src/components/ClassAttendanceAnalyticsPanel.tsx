@@ -3,7 +3,7 @@ import { BarChart3, TrendingDown, TrendingUp, Users } from 'lucide-react';
 import type { ClassDiscipline, GymClassSession } from '../types/gym';
 import type { LiveClassBookingDoc } from '../services/liveGymService';
 import {
-  WEEK_DAYS_MON_SAT,
+  WEEK_DAYS_MON_FRI,
   computeClassAttendanceAnalytics,
   getDayLabelFromDate,
   type AttendanceChartPeriod,
@@ -32,7 +32,7 @@ export const ClassAttendanceAnalyticsPanel: React.FC<
   const [period, setPeriod] = useState<AttendanceChartPeriod>('dia');
   const [selectedDay, setSelectedDay] = useState<GymClassSession['day']>(() => {
     const today = getDayLabelFromDate(new Date());
-    return today === 'Dom' ? 'Lun' : today;
+    return today === 'Dom' || today === 'Sáb' ? 'Lun' : today;
   });
   const [disciplineFilter, setDisciplineFilter] = useState<ClassDiscipline | 'ALL'>(
     lockedDiscipline ?? 'ALL'
@@ -139,8 +139,8 @@ export const ClassAttendanceAnalyticsPanel: React.FC<
 
       {/* Day Selector when inspecting Daily time slots */}
       {period === 'dia' && (
-        <div className="grid grid-cols-6 gap-1.5">
-          {WEEK_DAYS_MON_SAT.map((day) => {
+        <div className="grid grid-cols-5 gap-1.5">
+          {WEEK_DAYS_MON_FRI.map((day) => {
             const active = selectedDay === day;
             return (
               <button

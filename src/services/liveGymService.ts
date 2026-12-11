@@ -3714,46 +3714,53 @@ export async function syncLiveClassBooking(params: {
       ? params.memberAvatarUrl.trim()
       : '';
 
+  const createPayload: Record<string, unknown> = {
+    bookingId,
+    classId: cleanClassId,
+    classTitle: clampText(params.classTitle, 120, 'Clase Dirigida'),
+    discipline: params.discipline,
+    day: params.day,
+    time: clampText(params.time, 16, '19:00'),
+    memberId: cleanMemberId,
+    memberName: clampText(params.memberName, 100, 'Socio'),
+    memberCode: sanitizeMemberCode(params.memberCode || 'FD-0001'),
+    status: 'confirmada',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.memberAlias?.trim()) {
+    createPayload.memberAlias = clampText(params.memberAlias, 40);
+  }
+  if (cleanAvatar) {
+    createPayload.memberAvatarUrl = cleanAvatar;
+  }
+
+  const updatePayload: Record<string, unknown> = {
+    status: 'confirmada',
+    memberName: clampText(params.memberName, 100, 'Socio'),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.memberAlias?.trim()) {
+    updatePayload.memberAlias = clampText(params.memberAlias, 40);
+  }
+  if (cleanAvatar) {
+    updatePayload.memberAvatarUrl = cleanAvatar;
+  }
+
   try {
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
-      const updatePayload: Record<string, unknown> = {
-        status: 'confirmada',
-        memberName: clampText(params.memberName, 100, 'Socio'),
-        updatedAt: serverTimestamp(),
-      };
-      if (params.memberAlias?.trim()) {
-        updatePayload.memberAlias = clampText(params.memberAlias, 40);
-      }
-      if (cleanAvatar) {
-        updatePayload.memberAvatarUrl = cleanAvatar;
-      }
-      await withCloudWriteTimeout(updateDoc(ref, updatePayload), 'confirmar tu reserva de clase', 6000);
-    } else {
-      const createPayload: Record<string, unknown> = {
-        bookingId,
-        classId: cleanClassId,
-        classTitle: clampText(params.classTitle, 120, 'Clase Dirigida'),
-        discipline: params.discipline,
-        day: params.day,
-        time: clampText(params.time, 16, '19:00'),
-        memberId: cleanMemberId,
-        memberName: clampText(params.memberName, 100, 'Socio'),
-        memberCode: sanitizeMemberCode(params.memberCode || 'FD-0001'),
-        status: 'confirmada',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (params.memberAlias?.trim()) {
-        createPayload.memberAlias = clampText(params.memberAlias, 40);
-      }
-      if (cleanAvatar) {
-        createPayload.memberAvatarUrl = cleanAvatar;
-      }
-      await withCloudWriteTimeout(setDoc(ref, createPayload), 'guardar tu reserva de clase', 6000);
+    // First-time booking: create directly without getDoc (avoids non-existent doc rule denial)
+    await withCloudWriteTimeout(setDoc(ref, createPayload), 'guardar tu reserva de clase', 6000);
+  } catch {
+    // If booking document already exists (e.g. re-booking after cancel), update allowed fields
+    try {
+      await withCloudWriteTimeout(
+        updateDoc(ref, updatePayload),
+        'confirmar tu reserva de clase',
+        6000
+      );
+    } catch (error) {
+      console.warn('[FitnessDreams] Aviso sincronizando reserva de clase:', error);
     }
-  } catch (error) {
-    console.warn('[FitnessDreams] Aviso sincronizando reserva de clase:', error);
   }
 }
 
@@ -3767,8 +3774,6 @@ export async function cancelLiveClassBooking(params: {
   const bookingId = sanitizeId(`${cleanClassId}__${cleanMemberId}`);
   const ref = doc(db, 'classBookings', bookingId);
   try {
-    const existing = await getDoc(ref);
-    if (!existing.exists()) return;
     await withCloudWriteTimeout(
       updateDoc(ref, {
         status: 'anulada',

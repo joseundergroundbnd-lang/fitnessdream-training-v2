@@ -555,12 +555,18 @@ function loadInitialState(): PersistedState {
       activeCoachId: urlCoachId ?? parsed.activeCoachId ?? defaults.activeCoachId,
       coachRoutines: mergedRoutines,
       profile: mergedProfile,
-      classes:
-        Array.isArray(parsed.classes) &&
-        parsed.classes.length >= 150 &&
-        parsed.classes.some((c) => c.instructor.includes('Sensei Pepe'))
-          ? parsed.classes.map((c) => ({ ...c, bookedCount: 0 }))
-          : defaults.classes,
+      classes: (() => {
+        const bookedIdsFromStorage = new Set(
+          Array.isArray(parsed.classes)
+            ? parsed.classes.filter((c) => c.isBookedByUser).map((c) => c.id)
+            : []
+        );
+        return defaults.classes.map((c) => ({
+          ...c,
+          bookedCount: 0,
+          isBookedByUser: bookedIdsFromStorage.has(c.id),
+        }));
+      })(),
       classCancellations: Array.isArray(parsed.classCancellations)
         ? parsed.classCancellations
         : [],
@@ -5421,12 +5427,46 @@ export default function App() {
       ),
     }));
 
+    const bookingMemberName = reconciledMemberProfile.name || state.profile.name;
+    const bookingMemberAlias = getDisplayAlias(
+      reconciledMemberProfile.alias || state.profile.alias,
+      bookingMemberName
+    );
+    const bookingMemberCode = sanitizeMemberCode(
+      reconciledMemberProfile.founderNumber || state.profile.founderNumber
+    );
+    const bookingMemberAvatar = reconciledMemberProfile.avatarUrl || state.profile.avatarUrl;
+
     if (authUser) {
+      const optimisticId = `${target.id}__${authUser.uid}`;
+      setLiveClassBookings((prev) => {
+        const optimisticDoc: LiveClassBookingDoc = {
+          id: optimisticId,
+          classId: target.id,
+          classTitle: target.title,
+          discipline: target.discipline,
+          day: target.day,
+          time: target.time,
+          memberId: authUser.uid,
+          memberName: bookingMemberName,
+          memberAlias: bookingMemberAlias,
+          memberCode: bookingMemberCode,
+          memberAvatarUrl: bookingMemberAvatar,
+          status: 'confirmada',
+          createdAtMs: Date.now(),
+        };
+        const filtered = prev.filter(
+          (b) => !(b.classId === target.id && b.memberId === authUser.uid)
+        );
+        return [optimisticDoc, ...filtered];
+      });
+
       void syncLiveClassBooking({
         memberId: authUser.uid,
-        memberName: state.profile.name,
-        memberAlias: getDisplayAlias(state.profile.alias, state.profile.name),
-        memberCode: sanitizeMemberCode(state.profile.founderNumber),
+        memberName: bookingMemberName,
+        memberAlias: bookingMemberAlias,
+        memberCode: bookingMemberCode,
+        memberAvatarUrl: bookingMemberAvatar,
         classId: target.id,
         classTitle: target.title,
         discipline: target.discipline,
@@ -5449,7 +5489,7 @@ export default function App() {
       const studentBookingMsg = buildStudentBookingMartialMessage(martialDiscipline, target);
       const autoReplyMsg = buildCoachAutoReplyMessage(
         martialDiscipline,
-        state.profile.name,
+        bookingMemberName,
         coachSettings.autoReplyText
       );
 
@@ -5457,8 +5497,8 @@ export default function App() {
         coachId: disciplineCoachId,
         memberId: 'current-user',
         senderRole: 'member',
-        senderName: state.profile.name,
-        senderAvatar: state.profile.avatarUrl,
+        senderName: bookingMemberName,
+        senderAvatar: bookingMemberAvatar,
         kind: 'text',
         text: studentBookingMsg,
         topicTag: 'Seguimiento',
@@ -5526,6 +5566,13 @@ export default function App() {
     }));
 
     if (authUser) {
+      setLiveClassBookings((prev) =>
+        prev.map((b) =>
+          b.classId === target.id && b.memberId === authUser.uid
+            ? { ...b, status: 'anulada', cancelReason: cleanReason }
+            : b
+        )
+      );
       void cancelLiveClassBooking({
         memberId: authUser.uid,
         classId: target.id,
@@ -6795,10 +6842,10 @@ export default function App() {
           liveClassBookings={liveClassBookings}
           liveMembers={reconciledLiveMembers}
           currentMemberProfile={{
-            id: authUser?.uid || state.profile.memberId || 'current-user',
-            name: state.profile.name,
-            avatarUrl: state.profile.avatarUrl,
-            memberCode: sanitizeMemberCode(state.profile.founderNumber),
+            id: authUser?.uid || reconciledMemberProfile.memberId || 'current-user',
+            name: reconciledMemberProfile.name,
+            avatarUrl: reconciledMemberProfile.avatarUrl,
+            memberCode: sanitizeMemberCode(reconciledMemberProfile.founderNumber),
           }}
           directMessages={mergedDirectMessages}
           onSendDirectMessage={handleSendDirectMessage}

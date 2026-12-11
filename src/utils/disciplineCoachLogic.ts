@@ -3,6 +3,14 @@ import type { ClassDiscipline, GymClassSession } from '../types/gym';
 export type MartialCoachDiscipline = 'Jiu-Jitsu' | 'Boxeo';
 export type DisciplineCoachId = 'coach-jiujitsu' | 'coach-boxeo';
 
+export const WEEK_DAYS_MON_FRI: GymClassSession['day'][] = [
+  'Lun',
+  'Mar',
+  'Mié',
+  'Jue',
+  'Vie',
+];
+
 export const WEEK_DAYS_MON_SAT: GymClassSession['day'][] = [
   'Lun',
   'Mar',
@@ -13,7 +21,7 @@ export const WEEK_DAYS_MON_SAT: GymClassSession['day'][] = [
 ];
 
 export const MORNING_CLASS_TIMES = ['09:00', '10:00', '11:00', '12:00'] as const;
-export const AFTERNOON_CLASS_TIMES = ['16:00', '17:15', '18:30', '19:45', '21:00'] as const;
+export const AFTERNOON_CLASS_TIMES = ['16:00', '17:15', '18:30', '19:45'] as const;
 export const ALL_DAILY_CLASS_TIMES = [...MORNING_CLASS_TIMES, ...AFTERNOON_CLASS_TIMES] as const;
 
 export const DISCIPLINE_REMINDER_HOUR_OPTIONS = [1, 2, 3, 4, 6, 12] as const;
@@ -91,223 +99,42 @@ const JIUJITSU_DAILY_SLOTS: SlotTemplate[] = [
     capacity: 18,
     baseBooked: 9,
   },
-  // Tarde: 16:00 a 22:00 (5 clases)
+  // Tarde: 16:00 a 20:45 (4 clases)
   {
     time: '16:00',
-    durationMin: 65,
+    durationMin: 60,
     title: 'BJJ Iniciación & Base (Gi)',
     level: 'Iniciación',
     description: 'Clase guiada paso a paso para dominar agarres, caídas y defensas esenciales.',
     capacity: 18,
-    baseBooked: 9,
+    baseBooked: 0,
   },
   {
     time: '17:15',
-    durationMin: 65,
+    durationMin: 60,
     title: 'BJJ Técnica SIN EGO (Gi)',
     level: 'Todos los niveles',
     description: 'Trabajo estructurado de sumisiones, control lateral y toma de espalda.',
     capacity: 18,
-    baseBooked: 12,
+    baseBooked: 0,
   },
   {
     time: '18:30',
-    durationMin: 65,
+    durationMin: 60,
     title: 'Gi Avanzado & Rodaje',
     level: 'Intermedio / Avanzado',
     description: 'Estrategia de combate, encadenamiento de ataques y sparring de alta calidad.',
     capacity: 18,
-    baseBooked: 14,
+    baseBooked: 0,
   },
   {
     time: '19:45',
-    durationMin: 65,
+    durationMin: 60,
     title: 'No-Gi & Sumisiones',
     level: 'Todos los niveles',
     description: 'Grappling dinámico sin kimono enfocado en presión, transiciones y control.',
     capacity: 18,
-    baseBooked: 13,
-  },
-  {
-    time: '21:00',
-    durationMin: 60,
-    title: 'Open Mat & Sparring SIN EGO',
-    level: 'Todos los niveles',
-    description: 'Rondas libres supervisadas por Sensei Pepe y resolución de dudas en tatami.',
-    capacity: 20,
-    baseBooked: 11,
-  },
-];
-
-const BOXEO_DAILY_SLOTS: SlotTemplate[] = [
-  // Mañana: 09:00 a 13:00 (4 clases)
-  {
-    time: '09:00',
-    durationMin: 60,
-    title: 'Boxeo Técnico & Guardia',
-    level: 'Todos los niveles',
-    description: 'Desplazamientos, jab-cross limpio, esquivas y escuela de combate.',
-    capacity: 14,
-    baseBooked: 7,
-  },
-  {
-    time: '10:00',
-    durationMin: 60,
-    title: 'Boxeo Saco Pesado & Cardio',
-    level: 'Todos los niveles',
-    description: 'Asaltos intensos de combinaciones en saco pesado y acondicionamiento físico.',
-    capacity: 14,
-    baseBooked: 9,
-  },
-  {
-    time: '11:00',
-    durationMin: 60,
-    title: 'Boxing Fit Funcional',
-    level: 'Iniciación',
-    description: 'Sin contacto directo: técnica limpia, coordinación de piernas y descarga total.',
-    capacity: 14,
-    baseBooked: 8,
-  },
-  {
-    time: '12:00',
-    durationMin: 60,
-    title: 'Boxeo Manoplas & Precisión',
-    level: 'Todos los niveles',
-    description: 'Trabajo por parejas con manoplas, defensa activa y reflejos defensivos.',
-    capacity: 14,
-    baseBooked: 6,
-  },
-  // Tarde: 16:00 a 22:00 (5 clases)
-  {
-    time: '16:00',
-    durationMin: 60,
-    title: 'Escuela de Boxeo Iniciación',
-    level: 'Iniciación',
-    description: 'Vendaje, guardia cerrada, golpeo recto y desplazamiento básico en ring.',
-    capacity: 14,
-    baseBooked: 8,
-  },
-  {
-    time: '17:15',
-    durationMin: 60,
-    title: 'Boxeo Combinaciones & Saco',
-    level: 'Todos los niveles',
-    description: 'Series encadenadas a zona media y alta con ritmo de combate profesional.',
-    capacity: 14,
-    baseBooked: 10,
-  },
-  {
-    time: '18:30',
-    durationMin: 60,
-    title: 'Boxeo Técnico & Manoplas',
-    level: 'Todos los niveles',
-    description: 'Contragolpeo, ángulos de salida y potencia controlada con Coach Diego.',
-    capacity: 14,
-    baseBooked: 11,
-  },
-  {
-    time: '19:45',
-    durationMin: 60,
-    title: 'Sparring Controlado & Ring',
-    level: 'Intermedio / Avanzado',
-    description: 'Lectura de distancia, bloqueos y asaltos guiados bajo supervisión técnica.',
-    capacity: 12,
-    baseBooked: 9,
-  },
-  {
-    time: '21:00',
-    durationMin: 60,
-    title: 'Boxing Night Burn & Saco',
-    level: 'Todos los niveles',
-    description: 'Última sesión del día: saco, comba, core de boxeador y descarga máxima.',
-    capacity: 14,
-    baseBooked: 8,
-  },
-];
-
-const JUMPING_DAILY_SLOTS: SlotTemplate[] = [
-  // Mañana: 09:00 a 13:00 (4 clases)
-  {
-    time: '09:00',
-    durationMin: 50,
-    title: 'Body Jump Morning Power',
-    level: 'Todos los niveles',
-    description: 'Cardio explosivo en cama elástica protegiendo rodillas y espalda baja.',
-    capacity: 16,
-    baseBooked: 9,
-  },
-  {
-    time: '10:00',
-    durationMin: 50,
-    title: 'Jumping Core & Glúteo',
-    level: 'Todos los niveles',
-    description: 'Intervalos en trampolín combinados con tonificación de glúteo y abdomen.',
-    capacity: 16,
-    baseBooked: 11,
-  },
-  {
-    time: '11:00',
-    durationMin: 50,
-    title: 'Jumping Cardio Burn',
-    level: 'Iniciación',
-    description: 'Coreografías accesibles y alta quema calórica sin impacto articular.',
-    capacity: 16,
-    baseBooked: 8,
-  },
-  {
-    time: '12:00',
-    durationMin: 50,
-    title: 'Jumping HIIT Express',
-    level: 'Todos los niveles',
-    description: 'Bloques metabólicos rápidos con picos de intensidad y recuperación activa.',
-    capacity: 16,
-    baseBooked: 7,
-  },
-  // Tarde: 16:00 a 22:00 (5 clases)
-  {
-    time: '16:00',
-    durationMin: 50,
-    title: 'Body Jump Iniciación',
-    level: 'Iniciación',
-    description: 'Domina el rebote, la postura y el ritmo en cama elástica desde cero.',
-    capacity: 16,
-    baseBooked: 8,
-  },
-  {
-    time: '17:15',
-    durationMin: 50,
-    title: 'Jumping Cardio & Piernas',
-    level: 'Todos los niveles',
-    description: 'Resistencia aeróbica y trabajo intenso de tren inferior sobre trampolín.',
-    capacity: 16,
-    baseBooked: 11,
-  },
-  {
-    time: '18:30',
-    durationMin: 50,
-    title: 'Body Jump Power',
-    level: 'Todos los niveles',
-    description: 'Sesión estrella de alta energía con música electrónica FitnessDreams.',
-    capacity: 16,
-    baseBooked: 13,
-  },
-  {
-    time: '19:45',
-    durationMin: 50,
-    title: 'Jumping Core & Sculpt',
-    level: 'Todos los niveles',
-    description: 'Rebote dinámico más bloque final de estabilidad de core y fuerza.',
-    capacity: 16,
-    baseBooked: 12,
-  },
-  {
-    time: '21:00',
-    durationMin: 50,
-    title: 'Body Jump Neon Night',
-    level: 'Todos los niveles',
-    description: 'Cierre del día con luces LED, ritmo constante y máxima adrenalina.',
-    capacity: 16,
-    baseBooked: 10,
+    baseBooked: 0,
   },
 ];
 
@@ -317,54 +144,31 @@ export function isMorningClassTime(time: string): boolean {
   return hh < 14;
 }
 
+/**
+ * Generates ONLY the confirmed real weekly class schedule:
+ * - Jiu-Jitsu (Sensei Pepe · SIN EGO BJJ): Lunes a Viernes, 4 clases por la mañana + 4 clases por la tarde (40 sesiones).
+ * - Boxeo y Jumping Fitness: horarios por confirmar (0 clases inventadas).
+ */
 export function generateFullWeeklyClassSchedule(): GymClassSession[] {
   const result: GymClassSession[] = [];
 
-  const configs: Array<{
-    discipline: ClassDiscipline;
-    prefix: string;
-    instructor: string;
-    slots: SlotTemplate[];
-  }> = [
-    {
-      discipline: 'Jiu-Jitsu',
-      prefix: 'jj',
-      instructor: 'Sensei Pepe (SIN EGO BJJ)',
-      slots: JIUJITSU_DAILY_SLOTS,
-    },
-    {
-      discipline: 'Boxeo',
-      prefix: 'bx',
-      instructor: 'Coach Diego Morales',
-      slots: BOXEO_DAILY_SLOTS,
-    },
-    {
-      discipline: 'Jumping Fitness',
-      prefix: 'jp',
-      instructor: 'Sofía Herrero',
-      slots: JUMPING_DAILY_SLOTS,
-    },
-  ];
-
-  configs.forEach(({ discipline, prefix, instructor, slots }) => {
-    WEEK_DAYS_MON_SAT.forEach((day) => {
-      const daySlug = DAY_SLUG_MAP[day];
-      slots.forEach((slot) => {
-        const timeSlug = slot.time.replace(':', '');
-        result.push({
-          id: `cls-${prefix}-${daySlug}-${timeSlug}`,
-          discipline,
-          title: slot.title,
-          instructor,
-          day,
-          time: slot.time,
-          durationMin: slot.durationMin,
-          capacity: slot.capacity,
-          bookedCount: 0,
-          isBookedByUser: false,
-          level: slot.level,
-          description: slot.description,
-        });
+  WEEK_DAYS_MON_FRI.forEach((day) => {
+    const daySlug = DAY_SLUG_MAP[day];
+    JIUJITSU_DAILY_SLOTS.forEach((slot) => {
+      const timeSlug = slot.time.replace(':', '');
+      result.push({
+        id: `cls-jj-${daySlug}-${timeSlug}`,
+        discipline: 'Jiu-Jitsu',
+        title: slot.title,
+        instructor: 'Sensei Pepe (SIN EGO BJJ)',
+        day,
+        time: slot.time,
+        durationMin: slot.durationMin,
+        capacity: slot.capacity,
+        bookedCount: 0,
+        isBookedByUser: false,
+        level: slot.level,
+        description: slot.description,
       });
     });
   });
@@ -505,7 +309,7 @@ export function computeClassAttendanceAnalytics(params: {
       }));
     }
   } else if (period === 'semana') {
-    rawBars = WEEK_DAYS_MON_SAT.map((day) => {
+    rawBars = WEEK_DAYS_MON_FRI.map((day) => {
       const dayClasses = scopedClasses.filter((c) => c.day === day);
       const booked = dayClasses.reduce((sum, s) => sum + s.bookedCount, 0);
       const capacity = dayClasses.reduce((sum, s) => sum + s.capacity, 0);
