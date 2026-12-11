@@ -26,6 +26,22 @@
   }
 }
 
+.dossier-typography {
+  font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+.dossier-typography h1,
+.dossier-typography h2,
+.dossier-typography h3,
+.dossier-typography .font-dossier-display {
+  font-family: "Space Grotesk", system-ui, sans-serif;
+}
+
+.dossier-typography .font-dossier-metric {
+  font-family: "Space Grotesk", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

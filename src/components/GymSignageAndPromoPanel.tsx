@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Briefcase,
   Check,
   Download,
   FileCode2,
@@ -14,6 +15,7 @@ import {
   Scissors,
   Volume2,
 } from 'lucide-react';
+import { ExecutiveLaunchDossierPanel } from './ExecutiveLaunchDossierPanel';
 import {
   GYM_ZONE_AVATARS,
   TELJU_LOGO_URL,
@@ -48,7 +50,7 @@ import {
   triggerPngDownload,
 } from '../utils/zoneSignageGenerator';
 
-type SignageStudioTab = 'logo-oficial' | 'vinilos' | 'mapa-mural' | 'video-promo';
+type SignageStudioTab = 'dossiers' | 'logo-oficial' | 'vinilos' | 'mapa-mural' | 'video-promo';
 
 interface PromoChapterMeta {
   id: string;
@@ -92,7 +94,7 @@ function formatMb(bytes: number): string {
 }
 
 export const GymSignageAndPromoPanel: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<SignageStudioTab>('logo-oficial');
+  const [activeTab, setActiveTab] = useState<SignageStudioTab>('dossiers');
   const [includeCropMarks, setIncludeCropMarks] = useState<boolean>(true);
   const [busyZoneId, setBusyZoneId] = useState<GymZoneId | 'all' | null>(null);
   const [busyMapAction, setBusyMapAction] = useState<'png' | 'print' | null>(null);
@@ -300,21 +302,22 @@ export const GymSignageAndPromoPanel: React.FC = () => {
           />
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-[#33C1FF]">
-              Imprenta, Cartelería de Club y Publicidad · FitnessDreams Benidorm
+              Dossiers Ejecutivos, Imprenta y Cartelería · FitnessDreams Benidorm
             </p>
             <h2 className="text-2xl sm:text-3xl font-bold text-white mt-0.5">
-              Logo Oficial BENIDORM, Vinilos, Mapa y Vídeo
+              Dossiers, Logo Oficial BENIDORM, Vinilos y Vídeo
             </h2>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              Descarga el nuevo Logo Oficial FitnessDreams Benidorm en vectorial (SVG) y JPG HD, los 9 vinilos de zona, el mapa gigante de pared y el vídeo del Toro.
+              Descarga los 2 dossiers separados (Interno Dirección y Comercial para Gimnasios), el Logo Oficial en vectorial (SVG) y JPG HD, los 9 vinilos de zona, el mapa gigante y el vídeo del Toro.
             </p>
           </div>
         </div>
 
-        {/* 4 Studio Subtabs */}
+        {/* 5 Studio Subtabs */}
         <div className="inline-flex flex-wrap items-center gap-1.5 p-1.5 rounded-xl bg-[#06080D] border border-white/10 self-start">
           {(
             [
+              { id: 'dossiers', label: 'Dossiers (Interno y Venta)', icon: Briefcase },
               { id: 'logo-oficial', label: 'Logo Oficial (SVG / JPG)', icon: FileCode2 },
               { id: 'vinilos', label: 'Vinilos por Zona (9)', icon: ImageIcon },
               { id: 'mapa-mural', label: 'Mapa Gigante Pared', icon: MapIcon },
@@ -352,7 +355,10 @@ export const GymSignageAndPromoPanel: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 0: LOGO OFICIAL FITNESSDREAMS BENIDORM (VECTORIAL SVG & JPG HD) */}
+      {/* TAB 0: DOSSIERS (INTERNO DIRECCIÓN Y COMERCIAL PARA OTROS GIMNASIOS) */}
+      {activeTab === 'dossiers' && <ExecutiveLaunchDossierPanel embedded />}
+
+      {/* TAB 1: LOGO OFICIAL FITNESSDREAMS BENIDORM (VECTORIAL SVG & JPG HD) */}
       {activeTab === 'logo-oficial' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {/* Full Logo */}

@@ -1150,7 +1150,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               badge: lowDemandClasses.length > 0 ? lowDemandClasses.length : undefined,
             },
             { id: 'retos', label: `Retos y Premios (${activeChallenges.length})`, icon: Trophy },
-            { id: 'vinilos', label: 'Logo, Vinilos, Mapa y Vídeo', icon: ImageIcon },
+            { id: 'vinilos', label: 'Dossiers, Logo, Vinilos y Vídeo', icon: ImageIcon },
           ] as Array<{
             id: DireccionSubtab;
             label: string;
