@@ -39,6 +39,7 @@ import {
   CHALLENGE_PEDESTAL_IMG,
   COACH_TEAM,
 } from '../data/seedData';
+import { LiquidGlassDockBar } from './ui/liquid-glass-nav';
 import type {
   ActiveExercise,
   CafeCategory,
@@ -529,82 +530,25 @@ export const ClubView: React.FC<ClubViewProps> = ({
           </h1>
         </div>
 
-        <div
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#0D121B] border border-white/10 self-start"
-          role="tablist"
-          aria-label="Secciones del club"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subtab === 'challenge'}
-            onClick={() => setSubtab('challenge')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              subtab === 'challenge'
-                ? 'bg-[#00A8FF] text-[#04070D] font-bold'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <Trophy className="w-3.5 h-3.5 shrink-0" />
-            <span>Challenger</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subtab === 'amigos'}
-            onClick={() => setSubtab('amigos')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              subtab === 'amigos'
-                ? 'bg-[#00A8FF] text-[#04070D] font-bold'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <BicepsFlexed className="w-3.5 h-3.5 shrink-0" />
-            <span>Gym Bro{pendingSocialCount > 0 ? ` (${pendingSocialCount})` : ''}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subtab === 'fundador'}
-            onClick={() => setSubtab('fundador')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              subtab === 'fundador'
-                ? 'bg-[#00A8FF] text-[#04070D] font-bold'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <Gift className="w-3.5 h-3.5 shrink-0" />
-            <span>Pase Cortesía</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subtab === 'cafeteria'}
-            onClick={() => setSubtab('cafeteria')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              subtab === 'cafeteria'
-                ? 'bg-[#00A8FF] text-[#04070D] font-bold'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5 shrink-0" />
-            <span>Fit Café</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subtab === 'tablon'}
-            onClick={() => setSubtab('tablon')}
-            className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              subtab === 'tablon'
-                ? 'bg-[#00A8FF] text-[#04070D] font-bold'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <Flame className="w-3.5 h-3.5 shrink-0" />
-            <span>Tablón &amp; Buzón</span>
-          </button>
-        </div>
+        <LiquidGlassDockBar
+          tone="cyan"
+          ariaLabel="Secciones del club"
+          activeId={subtab}
+          onSelect={(id) => setSubtab(id)}
+          className="self-start"
+          items={[
+            { id: 'challenge', label: 'Challenger', icon: Trophy },
+            {
+              id: 'amigos',
+              label: 'Gym Bro',
+              icon: BicepsFlexed,
+              badge: pendingSocialCount > 0 ? pendingSocialCount : undefined,
+            },
+            { id: 'fundador', label: 'Pase Cortesía', icon: Gift },
+            { id: 'cafeteria', label: 'Fit Café', icon: Zap },
+            { id: 'tablon', label: 'Tablón & Buzón', icon: Flame },
+          ]}
+        />
       </div>
 
       {/* Club-Wide #1 Leader Alert Banner */}

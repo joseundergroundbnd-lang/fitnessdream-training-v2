@@ -41,6 +41,11 @@ import type {
   LiveGymMember,
   LiveWorkoutLogDoc,
 } from '../services/liveGymService';
+import {
+  LiquidGlassBottomTabBar,
+  LiquidGlassDockBar,
+  type LiquidGlassNavItem,
+} from './ui/liquid-glass-nav';
 import type {
   ClubAnnouncement,
   ClubAnnouncementCategory,
@@ -1037,100 +1042,50 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
             </div>
           </div>
         )}
-        {/* Portal Mode Switcher: 100% Parity for Coach Javi & Coach Joel (Routines, Chat, Class Bookings & Weekly Demand) */}
-        <div
-          className="flex flex-wrap items-center gap-2 pt-3 border-t border-white/8"
-          role="tablist"
-          aria-label="Herramientas del Portal Coaches"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={portalSection === 'rutinas'}
-            onClick={() => setPortalSection('rutinas')}
-            className={`min-h-[42px] px-4 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
-              portalSection === 'rutinas'
-                ? 'bg-[#00A8FF] text-[#04070D]'
-                : 'bg-[#06080D] border border-white/12 text-slate-300 hover:text-white hover:border-[#00A8FF]/50'
-            }`}
-          >
-            <Dumbbell className="w-4 h-4 shrink-0" />
-            <span>Constructor de Rutinas</span>
-          </button>
-          {onSendDirectMessage && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={portalSection === 'chat'}
-              onClick={() => setPortalSection('chat')}
-              className={`min-h-[42px] px-4 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
-                portalSection === 'chat'
-                  ? 'bg-[#00A8FF] text-[#04070D]'
-                  : 'bg-[#06080D] border border-white/12 text-slate-300 hover:text-white hover:border-[#00A8FF]/50'
-              }`}
-            >
-              <BicepsFlexed className="w-4 h-4 shrink-0" />
-              <span>Chat y Audios con Socios</span>
-              <span
-                className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums ${
-                  portalSection === 'chat'
-                    ? 'bg-[#04070D]/20 text-[#04070D]'
-                    : waitingChatsCount > 0
-                      ? 'bg-emerald-500/25 text-emerald-300'
-                      : 'bg-[#00A8FF]/18 text-[#33C1FF]'
-                }`}
-              >
-                {waitingChatsCount > 0 ? `${waitingChatsCount} nuevos · ` : ''}
-                {activeCoachMessagesCount}
-              </span>
-            </button>
-          )}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={portalSection === 'clases'}
-            onClick={() => setPortalSection('clases')}
-            className={`min-h-[42px] px-4 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
-              portalSection === 'clases'
-                ? 'bg-amber-400 text-[#04070D]'
-                : 'bg-[#06080D] border border-white/12 text-slate-300 hover:text-white hover:border-amber-400/50'
-            }`}
-          >
-            <Swords className="w-4 h-4 shrink-0" />
-            <span>Reservas y Demanda</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums ${
-                portalSection === 'clases'
-                  ? 'bg-[#04070D]/20 text-[#04070D]'
-                  : 'bg-amber-500/18 text-amber-200'
-              }`}
-            >
-              {weeklyBookedClassesCount}
-            </span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={portalSection === 'tablon'}
-            onClick={() => setPortalSection('tablon')}
-            className={`min-h-[42px] px-4 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
-              portalSection === 'tablon'
-                ? 'bg-[#00A8FF] text-[#04070D]'
-                : 'bg-[#06080D] border border-white/12 text-slate-300 hover:text-white hover:border-[#00A8FF]/50'
-            }`}
-          >
-            <Flame className="w-4 h-4 shrink-0" />
-            <span>Tablón y Buzón</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums ${
-                portalSection === 'tablon'
-                  ? 'bg-[#04070D]/20 text-[#04070D]'
-                  : 'bg-[#00A8FF]/18 text-[#33C1FF]'
-              }`}
-            >
-              {memberSuggestions.length}
-            </span>
-          </button>
+        {/* Portal Mode Switcher: 100% Parity for Coach Javi & Coach Joel in Liquid Glass Dock */}
+        <div className="pt-3 border-t border-white/8">
+          <LiquidGlassDockBar
+            tone="cyan"
+            wrap
+            ariaLabel="Herramientas del Portal Coaches"
+            activeId={portalSection}
+            onSelect={(id) => setPortalSection(id)}
+            items={(
+              [
+                {
+                  id: 'rutinas',
+                  label: 'Constructor de Rutinas',
+                  icon: Dumbbell,
+                },
+                ...(onSendDirectMessage
+                  ? [
+                      {
+                        id: 'chat' as const,
+                        label: 'Chat y Audios con Socios',
+                        icon: BicepsFlexed,
+                        badge:
+                          waitingChatsCount > 0
+                            ? `${waitingChatsCount} nuevos · ${activeCoachMessagesCount}`
+                            : activeCoachMessagesCount,
+                      },
+                    ]
+                  : []),
+                {
+                  id: 'clases',
+                  label: 'Reservas y Demanda',
+                  icon: Swords,
+                  badge: weeklyBookedClassesCount,
+                  toneOverride: 'gold' as const,
+                },
+                {
+                  id: 'tablon',
+                  label: 'Tablón y Buzón',
+                  icon: Flame,
+                  badge: memberSuggestions.length,
+                },
+              ] as LiquidGlassNavItem<'rutinas' | 'chat' | 'clases' | 'tablon'>[]
+            )}
+          />
         </div>
       </div>
 
@@ -2651,6 +2606,50 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
         subtitle={lightboxMember?.subtitle}
         avatarUrl={lightboxMember?.avatarUrl}
         onClose={() => setLightboxMember(null)}
+      />
+
+      {/* Mobile Floating Liquid Glass Bottom Tab Bar for Coach Javi / Coach Joel */}
+      <LiquidGlassBottomTabBar
+        tone="cyan"
+        ariaLabel="Navegación inferior App Coach"
+        activeId={portalSection}
+        onSelect={(id) => setPortalSection(id)}
+        items={(
+          [
+            {
+              id: 'rutinas',
+              label: 'Constructor de Rutinas',
+              shortLabel: 'Rutinas',
+              icon: Dumbbell,
+            },
+            ...(onSendDirectMessage
+              ? [
+                  {
+                    id: 'chat' as const,
+                    label: 'Chat y Audios con Socios',
+                    shortLabel: 'Chat',
+                    icon: BicepsFlexed,
+                    badge: waitingChatsCount > 0 ? waitingChatsCount : undefined,
+                  },
+                ]
+              : []),
+            {
+              id: 'clases',
+              label: 'Reservas y Demanda',
+              shortLabel: 'Clases',
+              icon: Swords,
+              badge: weeklyBookedClassesCount > 0 ? weeklyBookedClassesCount : undefined,
+              toneOverride: 'gold' as const,
+            },
+            {
+              id: 'tablon',
+              label: 'Tablón y Buzón',
+              shortLabel: 'Tablón',
+              icon: Flame,
+              badge: memberSuggestions.length > 0 ? memberSuggestions.length : undefined,
+            },
+          ] as LiquidGlassNavItem<'rutinas' | 'chat' | 'clases' | 'tablon'>[]
+        )}
       />
     </div>
   );

@@ -43,6 +43,10 @@ import type {
 } from '../types/gym';
 import type { LiveClassBookingDoc, LiveGymMember } from '../services/liveGymService';
 import {
+  LiquidGlassBottomTabBar,
+  LiquidGlassDockBar,
+} from './ui/liquid-glass-nav';
+import {
   DISCIPLINE_REMINDER_HOUR_OPTIONS,
   WEEK_DAYS_MON_SAT,
   buildCoachAutoReplyMessage,
@@ -691,7 +695,7 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#07080C] text-[#F1F5F9] flex flex-col pb-20 lg:pb-8">
+    <div className="min-h-screen bg-[#07080C] text-[#F1F5F9] flex flex-col pb-28 lg:pb-8">
       {/* Compact Sticky Top Bar */}
       <header className="sticky top-0 z-30 h-14 sm:h-16 bg-[#07080C]/95 backdrop-blur-md border-b border-red-600/35">
         <div className="max-w-6xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-3">
@@ -722,31 +726,18 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
             </div>
           </div>
 
-          {/* Desktop Navigation (>= lg) */}
-          <nav
-            aria-label="Navegación App Coach"
-            className="hidden lg:flex items-center gap-1"
-          >
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-red-600 text-white'
-                      : 'text-slate-300 hover:text-white hover:bg-white/6'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
+          {/* Desktop Navigation (>= lg) in Liquid Glass Dock */}
+          <div className="hidden lg:flex">
+            <LiquidGlassDockBar
+              items={navItems}
+              activeId={activeTab}
+              onSelect={(id) => setActiveTab(id)}
+              tone="crimson"
+              role="navigation"
+              variant="header"
+              ariaLabel="Navegación App Coach"
+            />
+          </div>
 
           {/* Right Action Cluster: Install App + QR Turnstile */}
           <div className="flex items-center gap-2 shrink-0">
@@ -1646,31 +1637,14 @@ export const DisciplineCoachAppView: React.FC<DisciplineCoachAppViewProps> = ({
         )}
       </main>
 
-      {/* Mobile Fixed Bottom Tab Bar (< lg, matching reference mockup) */}
-      <nav
-        aria-label="Navegación inferior App Coach"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0A0C12]/95 backdrop-blur-md border-t border-white/10"
-      >
-        <div className="grid grid-cols-5 h-16">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
-                  active ? 'text-red-500' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Icon className="w-5 h-5" />
-                <span className="text-[10px] font-bold">{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      {/* Mobile Floating Liquid Glass Bottom Tab Bar (< lg) */}
+      <LiquidGlassBottomTabBar
+        items={navItems}
+        activeId={activeTab}
+        onSelect={(id) => setActiveTab(id)}
+        tone="crimson"
+        ariaLabel="Navegación inferior App Coach"
+      />
 
       {/* ===================================================================== */}
       {/* MODAL: DETALLE DE CLASE (Matching Reference Mockup Screen 3)           */}

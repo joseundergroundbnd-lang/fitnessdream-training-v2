@@ -55,7 +55,13 @@ import {
   type InsideMemberPresence,
 } from '../utils/gymOccupancyAnalytics';
 import { ClassAttendanceAnalyticsPanel } from './ClassAttendanceAnalyticsPanel';
+import { ClubCorbelAnalyticsDashboard } from './ClubCorbelAnalyticsDashboard';
 import { GymOccupancyAnalyticsPanel } from './GymOccupancyAnalyticsPanel';
+import {
+  LiquidGlassBottomTabBar,
+  LiquidGlassDockBar,
+  type LiquidGlassNavItem,
+} from './ui/liquid-glass-nav';
 import type {
   AccountingTransaction,
   ActivityPack,
@@ -1121,13 +1127,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       )}
 
-      {/* CLEAN 6-TAB NAVIGATION (NO Rutinas, NO Chat Coach, NO Cartel/PDF/Vídeo) */}
-      <div
-        className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-[#0D121B] border border-amber-400/25"
-        role="tablist"
-        aria-label="Secciones de la app de Dirección"
-      >
-        {(
+      {/* LIQUID GLASS CORPORATE BOTONERA (DIRECCIÓN Y RECEPCIÓN) */}
+      <LiquidGlassDockBar
+        tone="gold"
+        wrap
+        ariaLabel="Secciones de la app de Dirección"
+        activeId={subtab}
+        onSelect={(id) => setSubtab(id)}
+        items={(
           [
             { id: 'recepcion', label: 'Recepción y Altas', icon: BicepsFlexed },
             { id: 'gestion', label: 'MEMBRESIAS y TPV', icon: Dumbbell },
@@ -1145,45 +1152,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             },
             {
               id: 'estadisticas',
-              label: `Estadísticas y Aforo`,
+              label: 'Estadísticas y Aforo',
               icon: Activity,
               badge: lowDemandClasses.length > 0 ? lowDemandClasses.length : undefined,
             },
             { id: 'retos', label: `Retos y Premios (${activeChallenges.length})`, icon: Trophy },
             { id: 'vinilos', label: 'Dossiers, Logo, Vinilos y Vídeo', icon: ImageIcon },
-          ] as Array<{
-            id: DireccionSubtab;
-            label: string;
-            icon: React.FC<{ className?: string }>;
-            badge?: number;
-          }>
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = subtab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setSubtab(tab.id)}
-              className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
-                active
-                  ? 'bg-amber-400 text-[#04070D]'
-                  : 'text-slate-300 hover:text-white hover:bg-white/5'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span>{tab.label}</span>
-              {tab.badge && !active ? (
-                <span className="px-1.5 py-0.5 rounded-md bg-rose-500/25 text-rose-200 text-[10px] font-mono">
-                  {tab.badge}
-                </span>
-              ) : null}
-            </button>
-          );
-        })}
-      </div>
+          ] as LiquidGlassNavItem<DireccionSubtab>[]
+        )}
+      />
 
       {/* TAB 1: RECEPCIÓN, COACH DE TURNO, ALTA DE SOCIO, LECTOR QR Y PANEL DE AVISOS */}
       {subtab === 'recepcion' && (
@@ -2660,6 +2637,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* TAB 5: ESTADÍSTICAS, AFORO EN DIRECTO, HORAS CRÍTICAS, REGISTRO DEL TORNO Y CLASES */}
       {subtab === 'estadisticas' && (
         <div className="space-y-6">
+          {/* PANEL EJECUTIVO DE ESTADÍSTICAS E INFORMACIÓN EN DIRECTO (ESTILO CORBEL CORPORATIVO) */}
+          <ClubCorbelAnalyticsDashboard
+            members={members}
+            liveMembers={liveMembers}
+            accountingTransactions={accountingTransactions}
+            liveAccessLogs={liveAccessLogs}
+            classes={classes}
+            liveClassBookings={liveClassBookings}
+            onOpenTurnstileScanner={onOpenTurnstileScanner}
+            onJumpToBilling={() => setSubtab('gestion')}
+            onJumpToUsers={() => setSubtab('usuarios')}
+          />
+
           {/* AFORO ACTUAL EN SALA, HORAS CRÍTICAS DE PERSONAL Y REGISTRO DEL TORNO EN DIRECTO */}
           <GymOccupancyAnalyticsPanel
             liveAccessLogs={liveAccessLogs}
@@ -3323,6 +3313,44 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           }
         }}
         onClose={() => setPhotoCaptureMember(null)}
+      />
+
+      {/* Mobile Floating Liquid Glass Bottom Dock for Dirección y Recepción */}
+      <LiquidGlassBottomTabBar
+        tone="gold"
+        scrollable
+        ariaLabel="Navegación inferior App Dirección"
+        activeId={subtab}
+        onSelect={(id) => setSubtab(id)}
+        items={(
+          [
+            { id: 'recepcion', label: 'Recepción y Altas', shortLabel: 'Recepción', icon: BicepsFlexed },
+            { id: 'gestion', label: 'MEMBRESIAS y TPV', shortLabel: 'TPV', icon: Dumbbell },
+            {
+              id: 'usuarios',
+              label: `Usuarios y Chat (${directoryMembers.length})`,
+              shortLabel: 'Usuarios',
+              icon: HeartPulse,
+              badge: receptionUnreadCount > 0 ? receptionUnreadCount : undefined,
+            },
+            { id: 'fichajes', label: 'Fichaje Empleados', shortLabel: 'Fichajes', icon: Timer },
+            {
+              id: 'tablon',
+              label: `Tablón y Buzón (${memberSuggestions.length})`,
+              shortLabel: 'Tablón',
+              icon: Flame,
+            },
+            {
+              id: 'estadisticas',
+              label: 'Estadísticas y Aforo',
+              shortLabel: 'Stats',
+              icon: Activity,
+              badge: lowDemandClasses.length > 0 ? lowDemandClasses.length : undefined,
+            },
+            { id: 'retos', label: `Retos y Premios (${activeChallenges.length})`, shortLabel: 'Retos', icon: Trophy },
+            { id: 'vinilos', label: 'Dossiers, Logo, Vinilos y Vídeo', shortLabel: 'Dossiers', icon: ImageIcon },
+          ] as LiquidGlassNavItem<DireccionSubtab>[]
+        )}
       />
     </div>
   );

@@ -28,6 +28,7 @@ import {
   TORO_PREMIUM_AVATAR,
 } from '../data/seedData';
 import ReadingMorphCard, { type ReadingScene } from './ui/reading-morph-card';
+import { MemberCorbelStatsPanel } from './MemberCorbelStatsPanel';
 import type {
   CoachRoutine,
   CompletedWorkout,
@@ -1011,6 +1012,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
           )}
         </div>
       </section>
+
+      {/* 2B. Panel Interactivo de Estadísticas y Rendimiento del Socio (Estilo Corbel Corporativo) */}
+      <MemberCorbelStatsPanel
+        profile={profile}
+        completedWorkouts={completedWorkouts}
+        bookedClasses={bookedClasses}
+        todayPeerChallenges={todayPeerChallenges}
+        activeExercisesCount={activeExercisesCount}
+        period={period}
+        onPeriodChange={setPeriod}
+        onNavigate={onNavigate}
+      />
 
       {/* 3. Rutina de Hoy (se oculta al terminar y pasa al Aro Semanal) */}
       <section

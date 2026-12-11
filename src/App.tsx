@@ -41,6 +41,10 @@ import {
   type StaffQrClockResult,
 } from './components/TurnstileScannerView';
 import type { WalkInMemberCreateInput } from './components/ReceptionLivePanel';
+import {
+  LiquidGlassBottomTabBar,
+  LiquidGlassDockBar,
+} from './components/ui/liquid-glass-nav';
 import { WorkoutView } from './components/WorkoutView';
 import {
   BOOTSTRAPPED_OWNER_EMAIL,
@@ -6999,31 +7003,19 @@ export default function App() {
             )}
           </div>
 
-          {/* Zone 2: 5 concise single-line nav links (desktop >= 1024px, App Socio ONLY) */}
+          {/* Zone 2: 5 concise single-line nav links in Liquid Glass dock (desktop >= 1024px, App Socio ONLY) */}
           {workspaceMode === 'socio' && (
-            <nav
-              aria-label="Navegación principal"
-              className="hidden lg:flex items-center gap-5 xl:gap-7 text-sm font-medium shrink-0"
-            >
-              {NAV_ITEMS.map((item) => {
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    aria-current={isActive ? 'page' : undefined}
-                    className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isActive
-                        ? 'text-[#33C1FF] border-b-2 border-[#00A8FF]'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </nav>
+            <div className="hidden lg:flex shrink-0">
+              <LiquidGlassDockBar
+                items={NAV_ITEMS}
+                activeId={activeTab}
+                onSelect={(id) => setActiveTab(id)}
+                tone="cyan"
+                role="navigation"
+                variant="header"
+                ariaLabel="Navegación principal"
+              />
+            </div>
           )}
 
           {/* Zone 3: App-Specific Primary Action + Install / Video / PDF Cluster */}
@@ -7313,7 +7305,7 @@ export default function App() {
       )}
 
       {/* Main Content Container */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-24 lg:pb-12 space-y-6">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-28 lg:pb-12 space-y-6">
         {/* Clean 1-tap notification activation for App Socio ONLY when browser permission isn't granted yet */}
         {workspaceMode === 'socio' &&
           notificationPermission !== 'granted' &&
@@ -7725,33 +7717,15 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Mobile & Tablet Ergonomic Bottom Navigation Bar (only on App Socio) */}
+      {/* Mobile & Tablet Floating Liquid Glass Bottom Navigation Bar (App Socio) */}
       {workspaceMode === 'socio' && (
-        <nav
-          aria-label="Navegación móvil"
-          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#06080D]/95 backdrop-blur-md border-t border-[#00A8FF]/25"
-        >
-          <div className="grid grid-cols-5 h-full">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors cursor-pointer ${
-                    isActive ? 'text-[#00A8FF]' : 'text-slate-400'
-                  }`}
-                >
-                  <Icon className="w-5 h-5" />
-                  <span className="text-[10px] font-medium tracking-tight">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </nav>
+        <LiquidGlassBottomTabBar
+          items={NAV_ITEMS}
+          activeId={activeTab}
+          onSelect={(id) => setActiveTab(id)}
+          tone="cyan"
+          ariaLabel="Navegación móvil"
+        />
       )}
 
       {/* Gym Access QR / NFC Modal with Real Scannable QR & Red Overdue Fee Alarm */}
