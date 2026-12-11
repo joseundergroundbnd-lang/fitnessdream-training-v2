@@ -5,6 +5,7 @@ import {
   inkCut,
   lead,
   lerp,
+  resolveHorizontalGestureStep,
   ringOffset,
   seg,
   springStep,
@@ -20,10 +21,17 @@ export interface ReadingStat {
 }
 
 export interface ReadingScene {
+  id?: string;
   src: string;
   alt: string;
   caption?: string;
   objectPosition?: string;
+  /** Optional per-scene overrides so swiping/scrolling updates the entire card context. */
+  title?: string;
+  author?: string;
+  synopsis?: string;
+  resumeLabel?: string;
+  stats?: ReadingStat[];
 }
 
 export interface ReadingMorphCardProps {
@@ -34,7 +42,15 @@ export interface ReadingMorphCardProps {
   /** The first scene is the cover visual; the rest join it in the interactive carousel. */
   scenes?: ReadingScene[];
   resumeLabel?: string;
-  onResume?: () => void;
+  onResume?: (scene?: ReadingScene, index?: number) => void;
+  /** Optional controlled slide index (0..scenes.length-1). */
+  activeIndex?: number;
+  /** Fired whenever the user swipes, scrolls horizontally, or clicks arrows/dots. */
+  onSceneChange?: (scene: ReadingScene, index: number) => void;
+  /** Keep left/right carousel arrows & pagination dots accessible even on the dark rest face. */
+  alwaysShowNav?: boolean;
+  /** Enable horizontal touch/mouse swipe and horizontal trackpad scroll to switch slides. */
+  enableHorizontalGestures?: boolean;
   /** Force a face: true = light, false = dark. Leave undefined for hover/focus/tap. */
   open?: boolean;
   /** Card width; it never grows past its container. */
@@ -63,7 +79,7 @@ const R_IN = R_OUT - INSET;
 const OMEGA = 6;
 
 const css =
-  '.rmc-card{position:relative;flex:none;max-width:100%;overflow:hidden;border-radius:22px;contain:layout paint;isolation:isolate;background:#f8fafc;font-family:"Plus Jakarta Sans",ui-sans-serif,system-ui,sans-serif;-webkit-tap-highlight-color:transparent;outline:none;box-shadow:0 28px 60px -24px rgba(0,0,0,.65),0 0 0 1px rgba(0,168,255,.32)}' +
+  '.rmc-card{position:relative;flex:none;max-width:100%;overflow:hidden;border-radius:22px;contain:layout paint;isolation:isolate;background:#f8fafc;font-family:"Plus Jakarta Sans",ui-sans-serif,system-ui,sans-serif;-webkit-tap-highlight-color:transparent;outline:none;touch-action:pan-y;box-shadow:0 28px 60px -24px rgba(0,0,0,.65),0 0 0 1px rgba(0,168,255,.32)}' +
   '.rmc-card *,.rmc-card *::before,.rmc-card *::after{box-sizing:border-box}' +
   '.rmc-card img{max-width:none}' +
   '.rmc-card:focus-visible{box-shadow:0 28px 60px -24px rgba(0,0,0,.65),0 0 0 2px #00A8FF}' +
@@ -100,15 +116,15 @@ const css =
   '.rmc-frame{position:absolute;left:0;top:0;overflow:hidden;background:#090d14;z-index:0}' +
   '.rmc-slide{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 20%;display:block;user-select:none;-webkit-user-drag:none}' +
   '.rmc-scrim{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(6,8,13,.76) 0%,rgba(6,8,13,.15) 32%,rgba(6,8,13,.12) 58%,rgba(6,8,13,.88) 100%)}' +
-  '.rmc-ctl{position:absolute;inset:0;pointer-events:none}' +
+  '.rmc-ctl{position:absolute;inset:0;pointer-events:none;z-index:4}' +
   '.rmc-caption{position:absolute;top:10px;left:10px;border-radius:999px;border:1px solid rgba(255,255,255,.26);background:rgba(6,8,13,.66);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:#f8fafc;font-size:11px;font-weight:700;letter-spacing:.04em;padding:4px 10px;pointer-events:none}' +
-  '.rmc-arrow{position:absolute;top:50%;width:32px;height:32px;margin-top:-16px;border-radius:999px;border:1px solid rgba(255,255,255,.35);background:rgba(6,8,13,.52);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:#fff;display:grid;place-items:center;cursor:pointer;padding:0;transition:background-color .2s,border-color .2s}' +
-  '.rmc-arrow:hover{background:rgba(0,168,255,.85);border-color:#00A8FF;color:#001D32}' +
-  '.rmc-dots{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);display:flex;gap:3px;padding:3px 7px;border-radius:999px;background:rgba(6,8,13,.48);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}' +
+  '.rmc-arrow{position:absolute;top:50%;width:34px;height:34px;margin-top:-17px;border-radius:999px;border:1px solid rgba(255,255,255,.35);background:rgba(6,8,13,.56);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:#fff;display:grid;place-items:center;cursor:pointer;padding:0;transition:background-color .2s,border-color .2s;pointer-events:auto}' +
+  '.rmc-arrow:hover{background:rgba(0,168,255,.88);border-color:#00A8FF;color:#001D32}' +
+  '.rmc-dots{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);display:flex;gap:3px;padding:3px 7px;border-radius:999px;background:rgba(6,8,13,.52);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);pointer-events:auto}' +
   '.rmc-dot{width:16px;height:16px;padding:0;border:0;background:none;cursor:pointer;display:grid;place-items:center}' +
   '.rmc-dot::before{content:"";width:6px;height:6px;border-radius:999px;background:rgba(255,255,255,.45);transition:background-color .25s,transform .25s}' +
   '.rmc-dot[aria-current=true]::before{background:#00A8FF;transform:scale(1.25)}' +
-  '.rmc-btn{position:absolute;left:0;top:0;border:0;padding:0;border-radius:999px;cursor:pointer;font:inherit;font-size:12.5px;font-weight:700;line-height:1;white-space:nowrap;display:grid;place-items:center;overflow:hidden;background:none;z-index:3}' +
+  '.rmc-btn{position:absolute;left:0;top:0;border:0;padding:0;border-radius:999px;cursor:pointer;font:inherit;font-size:12.5px;font-weight:700;line-height:1;white-space:nowrap;display:grid;place-items:center;overflow:hidden;background:none;z-index:5}' +
   '.rmc-btn>.rmc-glass{position:absolute;inset:0;border-radius:inherit;background:rgba(0,168,255,.22);box-shadow:inset 0 0 0 1px rgba(56,189,248,.55),inset 0 1px 0 rgba(255,255,255,.35);-webkit-backdrop-filter:blur(12px) saturate(1.2);backdrop-filter:blur(12px) saturate(1.2)}' +
   '.rmc-btn>.rmc-solid{position:absolute;inset:0;border-radius:inherit;background:linear-gradient(180deg,#0ea5e9 0%,#0284c7 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 0 0 1px rgba(2,132,199,.3)}' +
   '.rmc-btn>.rmc-bl{position:absolute;inset:0;display:grid;place-items:center}.rmc-btn>.rmc-bl-l{color:#f8fafc}.rmc-btn>.rmc-bl-d{color:#ffffff}' +
@@ -121,6 +137,8 @@ type Live = {
   frame: HTMLDivElement | null;
   scrim: HTMLDivElement | null;
   ctl: HTMLDivElement | null;
+  caption: HTMLSpanElement | null;
+  dots: HTMLDivElement | null;
   title: HTMLDivElement | null;
   author: HTMLDivElement | null;
   btn: HTMLButtonElement | null;
@@ -150,6 +168,10 @@ export default function ReadingMorphCard({
   scenes = [],
   resumeLabel = 'Solicitar Demo',
   onResume,
+  activeIndex,
+  onSceneChange,
+  alwaysShowNav = false,
+  enableHorizontalGestures = true,
   open,
   width = '100%',
   height = '520px',
@@ -163,6 +185,8 @@ export default function ReadingMorphCard({
     frame: null,
     scrim: null,
     ctl: null,
+    caption: null,
+    dots: null,
     title: null,
     author: null,
     btn: null,
@@ -179,14 +203,43 @@ export default function ReadingMorphCard({
   const geo = React.useRef<Geo | null>(null);
   const anim = React.useRef({ m: 0, mv: 0, s: 0, sv: 0, raf: 0, last: 0, reduced: false });
   const target = React.useRef({ m: 0, s: 0 });
+  const swipeOriginRef = React.useRef<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
+  const lastWheelStepMsRef = React.useRef<number>(0);
 
   const [hovered, setHovered] = React.useState(false);
   const [focusOpen, setFocusOpen] = React.useState(false);
   const [tapped, setTapped] = React.useState(false);
-  const [index, setIndex] = React.useState(0);
+  const [index, setIndex] = React.useState<number>(activeIndex ?? 0);
   const isOpen = open ?? (hovered || focusOpen || tapped);
   const n = Math.max(scenes.length, 1);
-  const shownStats = stats.filter((s) => !s.restOnly);
+
+  const current = ((index % n) + n) % n;
+  const activeScene = scenes[current];
+
+  const resolvedTitle = activeScene?.title ?? title;
+  const resolvedAuthor = activeScene?.author ?? author;
+  const resolvedSynopsis = activeScene?.synopsis ?? synopsis;
+  const resolvedResumeLabel = activeScene?.resumeLabel ?? resumeLabel;
+  const resolvedStats = activeScene?.stats ?? stats;
+  const shownStats = resolvedStats.filter((s) => !s.restOnly);
+
+  // Sync external activeIndex changes along shortest ring path
+  React.useEffect(() => {
+    if (typeof activeIndex !== 'number') return;
+    setIndex((prev) => {
+      const cur = ((prev % n) + n) % n;
+      const desired = ((activeIndex % n) + n) % n;
+      if (cur === desired) return prev;
+      let d = desired - cur;
+      if (d > n / 2) d -= n;
+      if (d < -n / 2) d += n;
+      return prev + d;
+    });
+  }, [activeIndex, n]);
 
   const draw = React.useCallback(() => {
     const g = geo.current;
@@ -226,8 +279,15 @@ export default function ReadingMorphCard({
     if (L.scrim) L.scrim.style.opacity = String(1 - seg(m, 0, 0.5));
     const ctl = seg(m, 0.9, 1);
     if (L.ctl) {
-      L.ctl.style.opacity = String(ctl);
-      L.ctl.style.pointerEvents = ctl > 0.6 ? 'auto' : 'none';
+      L.ctl.style.opacity = String(alwaysShowNav ? 1 : ctl);
+      L.ctl.style.pointerEvents = alwaysShowNav || ctl > 0.6 ? 'auto' : 'none';
+    }
+    if (L.caption) {
+      L.caption.style.opacity = String(ctl);
+    }
+    if (L.dots) {
+      L.dots.style.opacity = String(alwaysShowNav ? lerp(0.85, 1, ctl) : ctl);
+      L.dots.style.bottom = `${alwaysShowNav ? lerp(74, 10, mf) : 10}px`;
     }
     L.slides.forEach((img, j) => {
       if (!img) return;
@@ -275,7 +335,9 @@ export default function ReadingMorphCard({
       if (!el) return;
       const r = at(p, m);
       place(el, r);
-      el.style.opacity = String(stats[i] && stats[i].restOnly ? 1 - seg(m, 0, 0.25) : 1);
+      el.style.opacity = String(
+        resolvedStats[i] && resolvedStats[i].restOnly ? 1 - seg(m, 0, 0.25) : 1,
+      );
       ink(el, r, fb);
     });
     g.dividers.forEach((d, i) => {
@@ -291,7 +353,7 @@ export default function ReadingMorphCard({
       L.syn.style.width = `${g.synopsis.w}px`;
       L.syn.style.opacity = String(syn);
     }
-  }, [n, stats]);
+  }, [alwaysShowNav, n, resolvedStats]);
 
   const measure = React.useCallback(() => {
     const card = cardRef.current;
@@ -311,7 +373,7 @@ export default function ReadingMorphCard({
     const statsBEls = qa(B, '.rmc-gs').map(r);
     let bi = 0;
     const pairs: [Box, Box][] = statsA.map((sa, i) => {
-      if (stats[i] && stats[i].restOnly) {
+      if (resolvedStats[i] && resolvedStats[i].restOnly) {
         const prev = statsBEls[Math.max(bi - 1, 0)] || sa;
         const prevA = statsA[Math.max(i - 1, 0)];
         return [sa, { x: prev.x + (sa.x - prevA.x), y: prev.y, w: sa.w, h: sa.h }];
@@ -330,7 +392,7 @@ export default function ReadingMorphCard({
       synopsis: r(q(B, '.rmc-syn')),
     };
     draw();
-  }, [draw, stats]);
+  }, [draw, resolvedStats]);
 
   const kick = React.useCallback(() => {
     const st = anim.current;
@@ -380,6 +442,11 @@ export default function ReadingMorphCard({
     kick();
   }, [index, kick]);
 
+  // Re-measure whenever per-scene text changes so button & labels never clip
+  React.useLayoutEffect(() => {
+    measure();
+  }, [measure, resolvedTitle, resolvedAuthor, resolvedSynopsis, resolvedResumeLabel]);
+
   React.useLayoutEffect(() => {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     const onMq = () => {
@@ -428,17 +495,62 @@ export default function ReadingMorphCard({
     return () => document.removeEventListener('pointerdown', onDown);
   }, [tapped]);
 
-  const go = (d: number) => setIndex((i) => i + d);
-  const goTo = (j: number) =>
-    setIndex((i) => {
-      const cur = ((i % n) + n) % n;
-      let d = j - cur;
-      if (d > n / 2) d -= n;
-      if (d < -n / 2) d += n;
-      return i + d;
-    });
-  const current = ((index % n) + n) % n;
-  const activeScene = scenes[current];
+  const notifyScene = React.useCallback(
+    (nextRawIndex: number) => {
+      if (!onSceneChange || scenes.length === 0) return;
+      const normalized = ((nextRawIndex % n) + n) % n;
+      const sc = scenes[normalized];
+      if (sc) onSceneChange(sc, normalized);
+    },
+    [n, onSceneChange, scenes],
+  );
+
+  const go = React.useCallback(
+    (d: number) => {
+      setIndex((i) => {
+        const next = i + d;
+        notifyScene(next);
+        return next;
+      });
+    },
+    [notifyScene],
+  );
+
+  const goTo = React.useCallback(
+    (j: number) => {
+      setIndex((i) => {
+        const cur = ((i % n) + n) % n;
+        let d = j - cur;
+        if (d > n / 2) d -= n;
+        if (d < -n / 2) d += n;
+        const next = i + d;
+        notifyScene(next);
+        return next;
+      });
+    },
+    [n, notifyScene],
+  );
+
+  // Horizontal trackpad / shift-wheel scroll listener (non-passive so preventDefault works cleanly without console warnings)
+  const goRef = React.useRef(go);
+  goRef.current = go;
+  React.useEffect(() => {
+    const el = cardRef.current;
+    if (!el || !enableHorizontalGestures || n <= 1) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      const step = resolveHorizontalGestureStep(e.deltaX, e.deltaY, 'wheel');
+      if (step === 0) return;
+      if (e.cancelable) e.preventDefault();
+      const now = Date.now();
+      if (now - lastWheelStepMsRef.current < 360) return;
+      lastWheelStepMsRef.current = now;
+      goRef.current(step);
+    };
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onNativeWheel);
+    };
+  }, [enableHorizontalGestures, n]);
 
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
@@ -458,18 +570,37 @@ export default function ReadingMorphCard({
       tabIndex={0}
       role="group"
       aria-roledescription="interactive showcase card"
-      aria-label={`${title}, ${author}`}
+      aria-label={`${resolvedTitle}, ${resolvedAuthor}`}
       data-open={isOpen ? 'true' : 'false'}
+      data-scene-index={current}
       onPointerEnter={(e) => {
         if (e.pointerType === 'mouse') setHovered(true);
       }}
       onPointerLeave={(e) => {
         if (e.pointerType === 'mouse') setHovered(false);
       }}
+      onPointerDown={(e) => {
+        if (!enableHorizontalGestures || n <= 1) return;
+        if ((e.target as Element).closest('button')) return;
+        swipeOriginRef.current = { x: e.clientX, y: e.clientY, active: true };
+      }}
       onPointerUp={(e) => {
+        if (swipeOriginRef.current.active && enableHorizontalGestures && n > 1) {
+          const dx = e.clientX - swipeOriginRef.current.x;
+          const dy = e.clientY - swipeOriginRef.current.y;
+          swipeOriginRef.current.active = false;
+          const step = resolveHorizontalGestureStep(dx, dy, 'swipe');
+          if (step !== 0) {
+            go(step);
+            return;
+          }
+        }
         if (e.pointerType === 'mouse') return;
         if ((e.target as Element).closest('button')) return;
         setTapped((v) => !v);
+      }}
+      onPointerCancel={() => {
+        swipeOriginRef.current.active = false;
       }}
       onFocus={(e) => {
         let visible = false;
@@ -491,12 +622,11 @@ export default function ReadingMorphCard({
           setTapped(false);
           return;
         }
-        if (!isOpen) return;
-        if (e.key === 'ArrowRight') {
+        if (e.key === 'ArrowRight' && n > 1) {
           e.preventDefault();
           go(1);
         }
-        if (e.key === 'ArrowLeft') {
+        if (e.key === 'ArrowLeft' && n > 1) {
           e.preventDefault();
           go(-1);
         }
@@ -510,14 +640,14 @@ export default function ReadingMorphCard({
         <div className="rmc-head">
           <div className="rmc-headtxt">
             <span className="rmc-t" style={{ fontSize: 24 }}>
-              {title}
+              {resolvedTitle}
             </span>
-            <span className="rmc-a">{author}</span>
+            <span className="rmc-a">{resolvedAuthor}</span>
           </div>
-          <span className="rmc-gbtn">{resumeLabel}</span>
+          <span className="rmc-gbtn">{resolvedResumeLabel}</span>
         </div>
         <div className="rmc-gstats">
-          {stats.map((s, i) => (
+          {resolvedStats.map((s, i) => (
             <div key={i} style={{ position: 'relative' }}>
               {i > 0 ? (
                 <span
@@ -537,10 +667,10 @@ export default function ReadingMorphCard({
         <div className="rmc-gframe" />
         <div className="rmc-body">
           <span className="rmc-t" style={{ fontSize: 28 }}>
-            {title}
+            {resolvedTitle}
           </span>
-          <span className="rmc-a">{author}</span>
-          <p className="rmc-syn">{synopsis}</p>
+          <span className="rmc-a">{resolvedAuthor}</span>
+          <p className="rmc-syn">{resolvedSynopsis}</p>
           <div className="rmc-foot">
             <div className="rmc-gstats">
               {shownStats.map((s, i) => (
@@ -549,7 +679,7 @@ export default function ReadingMorphCard({
                 </div>
               ))}
             </div>
-            <span className="rmc-gbtn">{resumeLabel}</span>
+            <span className="rmc-gbtn">{resolvedResumeLabel}</span>
           </div>
         </div>
       </div>
@@ -593,10 +723,15 @@ export default function ReadingMorphCard({
           ref={(el) => {
             L.ctl = el;
           }}
-          style={{ opacity: 0 }}
+          style={{ opacity: alwaysShowNav ? 1 : 0 }}
         >
           {activeScene?.caption && (
-            <span className="rmc-caption">
+            <span
+              className="rmc-caption"
+              ref={(el) => {
+                L.caption = el;
+              }}
+            >
               {String(current + 1).padStart(2, '0')}/{String(n).padStart(2, '0')} ·{' '}
               {activeScene.caption}
             </span>
@@ -607,7 +742,7 @@ export default function ReadingMorphCard({
                 type="button"
                 className="rmc-arrow"
                 style={{ left: 10 }}
-                aria-label="Escena anterior"
+                aria-label="Sección anterior"
                 onClick={() => go(-1)}
                 onPointerUp={stop}
               >
@@ -617,19 +752,24 @@ export default function ReadingMorphCard({
                 type="button"
                 className="rmc-arrow"
                 style={{ right: 10 }}
-                aria-label="Escena siguiente"
+                aria-label="Sección siguiente"
                 onClick={() => go(1)}
                 onPointerUp={stop}
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
-              <div className="rmc-dots">
+              <div
+                className="rmc-dots"
+                ref={(el) => {
+                  L.dots = el;
+                }}
+              >
                 {scenes.map((sc, j) => (
                   <button
                     key={j}
                     type="button"
                     className="rmc-dot"
-                    aria-label={`Ver ${sc.caption || `escena ${j + 1}`} (${j + 1} de ${n})`}
+                    aria-label={`Ver ${sc.title || sc.caption || `escena ${j + 1}`} (${j + 1} de ${n})`}
                     aria-current={j === current ? 'true' : 'false'}
                     onClick={() => goTo(j)}
                     onPointerUp={stop}
@@ -650,12 +790,12 @@ export default function ReadingMorphCard({
       >
         <span className="rmc-inkl">
           <span className="rmc-t" style={{ fontSize: 'inherit' }}>
-            {title}
+            {resolvedTitle}
           </span>
         </span>
         <span className="rmc-inkd" aria-hidden="true">
           <span className="rmc-t" style={{ fontSize: 'inherit' }}>
-            {title}
+            {resolvedTitle}
           </span>
         </span>
       </div>
@@ -669,12 +809,12 @@ export default function ReadingMorphCard({
       >
         <span className="rmc-inkl">
           <span className="rmc-a" style={{ marginTop: 0 }}>
-            {author}
+            {resolvedAuthor}
           </span>
         </span>
         <span className="rmc-inkd" aria-hidden="true">
           <span className="rmc-a" style={{ marginTop: 0 }}>
-            {author}
+            {resolvedAuthor}
           </span>
         </span>
       </div>
@@ -686,10 +826,10 @@ export default function ReadingMorphCard({
         }}
         style={{ margin: 0, opacity: 0, zIndex: 1 }}
       >
-        {synopsis}
+        {resolvedSynopsis}
       </p>
 
-      {stats.map((s, i) => (
+      {resolvedStats.map((s, i) => (
         <div
           key={i}
           className="rmc-live rmc-ink"
@@ -705,7 +845,7 @@ export default function ReadingMorphCard({
         </div>
       ))}
 
-      {stats.slice(1).map((_, i) => (
+      {resolvedStats.slice(1).map((_, i) => (
         <div
           key={i}
           className="rmc-live rmc-div"
@@ -732,7 +872,7 @@ export default function ReadingMorphCard({
           L.btn = el;
         }}
         onClick={() => {
-          if (onResume) onResume();
+          if (onResume) onResume(activeScene, current);
         }}
         onPointerUp={stop}
       >
@@ -754,7 +894,7 @@ export default function ReadingMorphCard({
             L.labelL = el;
           }}
         >
-          {resumeLabel}
+          {resolvedResumeLabel}
         </span>
         <span
           className="rmc-bl rmc-bl-d"
@@ -763,7 +903,7 @@ export default function ReadingMorphCard({
           }}
           aria-hidden="true"
         >
-          {resumeLabel}
+          {resolvedResumeLabel}
         </span>
       </button>
     </div>

@@ -9,14 +9,25 @@ import {
   Clock,
   Dumbbell,
   Flame,
+  Home,
   KeyRound,
+  Map,
+  MoveHorizontal,
   QrCode,
   RotateCcw,
   ShieldAlert,
   Swords,
+  Trophy,
   UserCog,
   X,
 } from 'lucide-react';
+import {
+  CHALLENGE_PEDESTAL_IMG,
+  TORO_JIUJITSU_AVATAR,
+  TORO_MANCUERNAS_AVATAR,
+  TORO_PREMIUM_AVATAR,
+} from '../data/seedData';
+import ReadingMorphCard, { type ReadingScene } from './ui/reading-morph-card';
 import type {
   CoachRoutine,
   CompletedWorkout,
@@ -61,6 +72,8 @@ const PERIOD_OPTIONS: { id: ConstancyPeriod; label: string }[] = [
   { id: 'anual', label: 'Anual' },
 ];
 
+const GYM_MAP_3D_IMG = '/src/assets/images/fitnessdreams_sala_3d_render_1795622225345.jpg';
+
 export const HomeView: React.FC<HomeViewProps> = ({
   profile,
   completedWorkouts,
@@ -79,6 +92,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 }) => {
   const [period, setPeriod] = useState<ConstancyPeriod>('semanal');
   const [selectedDayIso, setSelectedDayIso] = useState<string | null>(null);
+  const [activeHubIndex, setActiveHubIndex] = useState(0);
   const ringSectionRef = useRef<HTMLDivElement | null>(null);
 
   const weekDays = useMemo(
@@ -138,6 +152,203 @@ export const HomeView: React.FC<HomeViewProps> = ({
     ringSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
 
+  const memberHubItems = useMemo(
+    () => [
+      {
+        tab: 'inicio' as MainTab,
+        label: 'Inicio',
+        shortNote: `${constancy.pct}% constancia · ${profile.streakDays} días`,
+        actionText: isQrBlocked ? 'Estado QR' : 'Pase QR',
+        icon: Home,
+        thumb: TORO_PREMIUM_AVATAR,
+        thumbPos: 'object-[50%_18%]',
+        scene: {
+          id: 'inicio',
+          src: TORO_PREMIUM_AVATAR,
+          alt: 'Toro FitnessDreams Campeón · Inicio del Socio',
+          caption: 'INICIO',
+          objectPosition: '50% 18%',
+          title: 'Inicio',
+          author: `Hola, @${displayAlias} · ${profile.tier}`,
+          synopsis: `Tu centro de mando diario en FitnessDreams Benidorm: pase QR de acceso, aro de constancia (${constancy.pct}%), racha de ${profile.streakDays} días y rutina del día.`,
+          resumeLabel: isQrBlocked ? 'Ver bloqueo QR' : 'Abrir Pase QR',
+          stats: [
+            { value: `${constancy.pct}%`, label: 'Constancia' },
+            { value: `${profile.streakDays}d`, label: 'Racha' },
+            { value: `${profile.loyaltyPoints}`, label: 'Puntos' },
+            { value: profile.founderNumber, label: 'Socio', restOnly: true },
+          ],
+        } as ReadingScene,
+      },
+      {
+        tab: 'entreno' as MainTab,
+        label: 'Entreno',
+        shortNote:
+          activeExercisesCount > 0
+            ? `${activeExercisesCount} ejercicios en curso`
+            : `${completedWorkouts.length} sesiones · Telju`,
+        actionText: 'Entrar',
+        icon: Dumbbell,
+        thumb: TORO_MANCUERNAS_AVATAR,
+        thumbPos: 'object-[50%_18%]',
+        scene: {
+          id: 'entreno',
+          src: TORO_MANCUERNAS_AVATAR,
+          alt: 'Toro FitnessDreams con mancuernas · Zona de Entreno',
+          caption: 'ENTRENO',
+          objectPosition: '50% 18%',
+          title: 'Entreno',
+          author: latestCoachRoutine
+            ? `Coach ${latestCoachRoutine.coachName} · Rutinas Telju`
+            : 'Rutinas, máquinas Telju y tu Coach',
+          synopsis:
+            activeExercisesCount > 0
+              ? `Tienes ${activeExercisesCount} ejercicios activos hoy. Registra pesos, series y descansos en tiempo real desde la sala.`
+              : 'Registra pesos en máquinas Telju, carga la rutina de tu Coach y consulta tu progreso y récords personales.',
+          resumeLabel: 'Ir a Entreno',
+          stats: [
+            { value: `${completedWorkouts.length}`, label: 'Sesiones' },
+            {
+              value:
+                activeExercisesCount > 0
+                  ? `${activeExercisesCount}`
+                  : `${latestCoachRoutine?.exercises.length ?? 6}`,
+              label: activeExercisesCount > 0 ? 'En curso' : 'Ejercicios',
+            },
+            { value: 'Telju', label: 'Catálogo' },
+            { value: 'LIVE', label: 'Tracker', restOnly: true },
+          ],
+        } as ReadingScene,
+      },
+      {
+        tab: 'clases' as MainTab,
+        label: 'Clases',
+        shortNote:
+          bookedClasses.length > 0
+            ? `${bookedClasses.length} ${bookedClasses.length === 1 ? 'reservada' : 'reservadas'} esta semana`
+            : 'Jiu-Jitsu · Boxeo · Jumping',
+        actionText: 'Entrar',
+        icon: CalendarCheck,
+        thumb: TORO_JIUJITSU_AVATAR,
+        thumbPos: 'object-[50%_18%]',
+        scene: {
+          id: 'clases',
+          src: TORO_JIUJITSU_AVATAR,
+          alt: 'Toro FitnessDreams Jiu-Jitsu · Clases Dirigidas',
+          caption: 'CLASES',
+          objectPosition: '50% 18%',
+          title: 'Clases',
+          author: 'Jiu-Jitsu · Boxeo · Jumping Fitness',
+          synopsis:
+            bookedClasses.length > 0
+              ? `Tienes ${bookedClasses.length} ${bookedClasses.length === 1 ? 'clase reservada' : 'clases reservadas'}. Gestiona tu plaza o explora nuevos horarios de la semana.`
+              : 'Reserva plaza en Jiu-Jitsu con Pepe Sensei, Boxeo técnico y Jumping Fitness en un toque desde tu móvil.',
+          resumeLabel: 'Ir a Clases',
+          stats: [
+            { value: `${bookedClasses.length}`, label: 'Reservadas' },
+            { value: '3', label: 'Disciplinas' },
+            { value: 'En vivo', label: 'Plazas' },
+            { value: 'Tatami', label: 'Sala Multi', restOnly: true },
+          ],
+        } as ReadingScene,
+      },
+      {
+        tab: 'mapa' as MainTab,
+        label: 'Mapa',
+        shortNote: 'Plano 3D interactivo · 9 zonas',
+        actionText: 'Entrar',
+        icon: Map,
+        thumb: GYM_MAP_3D_IMG,
+        thumbPos: 'object-center',
+        scene: {
+          id: 'mapa',
+          src: GYM_MAP_3D_IMG,
+          alt: 'Mapa 3D interactivo de las 9 zonas de FitnessDreams',
+          caption: 'MAPA 3D',
+          objectPosition: '50% 50%',
+          title: 'Mapa',
+          author: 'Plano 3D interactivo · 9 Zonas del Club',
+          synopsis:
+            'Recorre FitnessDreams en 3D: Cardio, Fuerza Telju, Peso Libre, Funcional, Multifunción, Fit Café, Peke Gym y vestuarios.',
+          resumeLabel: 'Ir a Mapa',
+          stats: [
+            { value: '9', label: 'Zonas 3D' },
+            { value: 'Telju', label: 'Máquinas' },
+            { value: 'Tour', label: 'Vídeo Club' },
+            { value: 'Benidorm', label: 'Sala', restOnly: true },
+          ],
+        } as ReadingScene,
+      },
+      {
+        tab: 'club' as MainTab,
+        label: 'Club',
+        shortNote:
+          todayPeerChallenges.length > 0
+            ? `${todayPeerChallenges.length} retos hoy · Reto 70 kg`
+            : 'Reto 70 kg · Gym Bro · Fit Café',
+        actionText: 'Entrar',
+        icon: Trophy,
+        thumb: CHALLENGE_PEDESTAL_IMG,
+        thumbPos: 'object-center',
+        scene: {
+          id: 'club',
+          src: CHALLENGE_PEDESTAL_IMG,
+          alt: 'Mancuerna de 70 kg en el pedestal · Zona Club y Retos',
+          caption: 'CLUB',
+          objectPosition: '50% 50%',
+          title: 'Club',
+          author: 'Reto 70 kg · Gym Bro · Fit Café',
+          synopsis:
+            todayPeerChallenges.length > 0
+              ? `Tienes ${todayPeerChallenges.length} ${todayPeerChallenges.length === 1 ? 'reto Gym Bro activo' : 'retos Gym Bro activos'} hoy. Compite por la mancuerna de 70 kg del pedestal y canjea puntos.`
+              : 'Compite en el Reto oficial de la mancuerna de 70 kg del pedestal, lanza duelos Gym Bro y pide en Fit Café.',
+          resumeLabel: 'Ir a Club',
+          stats: [
+            { value: '70 kg', label: 'Reto Rey' },
+            { value: `${todayPeerChallenges.length}`, label: 'Retos hoy' },
+            { value: `${profile.loyaltyPoints}`, label: 'Puntos' },
+            { value: 'Fit Café', label: 'Carta', restOnly: true },
+          ],
+        } as ReadingScene,
+      },
+    ],
+    [
+      activeExercisesCount,
+      bookedClasses.length,
+      completedWorkouts.length,
+      constancy.pct,
+      displayAlias,
+      isQrBlocked,
+      latestCoachRoutine,
+      profile.founderNumber,
+      profile.loyaltyPoints,
+      profile.streakDays,
+      profile.tier,
+      todayPeerChallenges.length,
+    ]
+  );
+
+  const memberHubScenes = useMemo(
+    () => memberHubItems.map((item) => item.scene),
+    [memberHubItems]
+  );
+
+  const handleHubDestination = (tab: MainTab) => {
+    if (tab === 'inicio') {
+      onOpenAccessPass();
+      return;
+    }
+    onNavigate(tab);
+  };
+
+  const handleMorphResume = (_scene?: ReadingScene, idx?: number) => {
+    const resolvedIdx = typeof idx === 'number' ? idx : activeHubIndex;
+    const target = memberHubItems[resolvedIdx] ?? memberHubItems[0];
+    if (target) {
+      handleHubDestination(target.tab);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* 1. Compact Greeting & Profile Access Bar */}
@@ -155,23 +366,180 @@ export const HomeView: React.FC<HomeViewProps> = ({
           type="button"
           onClick={onOpenProfileModal}
           aria-label="Abrir Mi Perfil, pagos y puntos"
-          className="min-h-[48px] flex items-center gap-3 rounded-2xl bg-[#0D121B] hover:bg-[#131B28] border border-white/12 hover:border-[#00A8FF]/50 px-3.5 py-2 transition-colors cursor-pointer"
+          className="min-h-[48px] shrink-0 flex items-center gap-2.5 sm:gap-3 rounded-2xl bg-[#0D121B] hover:bg-[#131B28] border border-white/12 hover:border-[#00A8FF]/50 px-3 sm:px-3.5 py-2 transition-colors cursor-pointer whitespace-nowrap"
         >
           <img
             src={profile.avatarUrl}
             alt={`Foto de ${displayAlias}`}
             referrerPolicy="no-referrer"
-            className="w-9 h-9 rounded-full object-cover border border-[#00A8FF]"
+            className="w-9 h-9 rounded-full object-cover border border-[#00A8FF] shrink-0"
           />
           <div className="text-left">
-            <p className="text-xs font-bold text-white leading-tight">Mi Perfil</p>
-            <p className="text-[11px] font-mono text-[#33C1FF] flex items-center gap-1 mt-0.5">
-              <Award className="w-3 h-3" />
+            <p className="text-xs font-bold text-white leading-tight whitespace-nowrap">Mi Perfil</p>
+            <p className="text-[11px] font-mono text-[#33C1FF] flex items-center gap-1 mt-0.5 whitespace-nowrap">
+              <Award className="w-3 h-3 shrink-0" />
               {profile.loyaltyPoints} pts
             </p>
           </div>
-          <UserCog className="w-4 h-4 text-slate-400 ml-1" />
+          <UserCog className="w-4 h-4 text-slate-400 ml-0.5 shrink-0" />
         </button>
+      </section>
+
+      {/* 1.5 Interactive Toro Morph Hub (Scroll left/right to switch Inicio, Entreno, Clases, Mapa & Club) */}
+      <section
+        aria-label="Explorador interactivo de secciones"
+        className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch"
+      >
+        {/* Morph Card with Horizontal Swipe / Scroll */}
+        <div className="lg:col-span-7 flex flex-col gap-3 min-w-0">
+          <ReadingMorphCard
+            scenes={memberHubScenes}
+            activeIndex={activeHubIndex}
+            onSceneChange={(_scene, idx) => setActiveHubIndex(idx)}
+            onResume={handleMorphResume}
+            alwaysShowNav
+            enableHorizontalGestures
+            width="100%"
+            height="min(470px, 66svh)"
+            fontHref={null}
+          />
+
+          <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <MoveHorizontal className="w-3.5 h-3.5 text-[#33C1FF] shrink-0" />
+              <span className="truncate">
+                Desliza izquierda/derecha o usa el scroll horizontal para cambiar de menú
+              </span>
+            </span>
+            <span className="font-mono text-[11px] font-bold text-[#33C1FF] shrink-0">
+              {String(activeHubIndex + 1).padStart(2, '0')} / 05
+            </span>
+          </div>
+
+          {/* Mobile / Tablet Quick Section Selector synced with the Morph Card */}
+          <div
+            className="grid grid-cols-5 gap-1.5 lg:hidden"
+            role="tablist"
+            aria-label="Selector rápido de secciones"
+          >
+            {memberHubItems.map((item, idx) => {
+              const Icon = item.icon;
+              const isActive = idx === activeHubIndex;
+              return (
+                <button
+                  key={item.tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => {
+                    if (isActive && item.tab !== 'inicio') {
+                      handleHubDestination(item.tab);
+                    } else {
+                      setActiveHubIndex(idx);
+                    }
+                  }}
+                  className={`min-h-[50px] px-1 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+                    isActive
+                      ? 'bg-[#00A8FF]/18 border-[#00A8FF] text-white shadow-[0_0_16px_rgba(0,168,255,0.22)]'
+                      : 'bg-[#0D121B] border-white/10 text-slate-400 hover:text-white hover:border-white/25'
+                  }`}
+                >
+                  <Icon
+                    className={`w-4 h-4 ${isActive ? 'text-[#33C1FF]' : 'text-slate-400'}`}
+                  />
+                  <span className="text-[11px] font-bold leading-none truncate max-w-full">
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Desktop Synchronized 5-Section Menu Panel */}
+        <div className="hidden lg:flex lg:col-span-5 flex-col justify-between rounded-2xl bg-[#0D121B] border border-white/10 p-4 sm:p-5 gap-3">
+          <div className="space-y-1">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#33C1FF]">
+              Menú interactivo · App Socio
+            </p>
+            <h2 className="text-xl font-bold text-white tracking-tight">
+              Muévete por FitnessDreams
+            </h2>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Pasa por cada sección o desliza la tarjeta del Toro para previsualizar y entrar al instante.
+            </p>
+          </div>
+
+          <div className="space-y-2 flex-1 flex flex-col justify-center">
+            {memberHubItems.map((item, idx) => {
+              const Icon = item.icon;
+              const isActive = idx === activeHubIndex;
+              return (
+                <div
+                  key={item.tab}
+                  onMouseEnter={() => setActiveHubIndex(idx)}
+                  className={`rounded-xl border p-2 flex items-center gap-2.5 transition-all ${
+                    isActive
+                      ? 'bg-[#00A8FF]/12 border-[#00A8FF]/65 shadow-[0_0_24px_rgba(0,168,255,0.14)]'
+                      : 'bg-[#06080D]/80 border-white/8 hover:border-white/20'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setActiveHubIndex(idx)}
+                    aria-pressed={isActive}
+                    className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
+                  >
+                    <img
+                      src={item.thumb}
+                      alt={item.label}
+                      className={`w-11 h-11 rounded-lg object-cover shrink-0 border ${item.thumbPos} ${
+                        isActive ? 'border-[#33C1FF]' : 'border-white/12'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <Icon
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isActive ? 'text-[#33C1FF]' : 'text-slate-400'
+                          }`}
+                        />
+                        <span
+                          className={`text-sm font-bold truncate ${
+                            isActive ? 'text-white' : 'text-slate-200'
+                          }`}
+                        >
+                          {item.label}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                        {item.shortNote}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleHubDestination(item.tab)}
+                    aria-label={
+                      item.tab === 'inicio'
+                        ? 'Abrir pase QR desde Inicio'
+                        : `Entrar en ${item.label}`
+                    }
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-bold flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D]'
+                        : 'bg-[#131B28] hover:bg-[#1B2638] text-slate-200 border border-white/10'
+                    }`}
+                  >
+                    <span>{item.actionText}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </section>
 
       {/* 2. Primary Row: QR Gym Access (First!) + Aro de Constancia (Semanal / Mensual / Anual) */}

@@ -36,3 +36,22 @@ export function inkCut(y: number, h: number, fb: number): [number, number] {
   const cut = Math.min(Math.max(fb - y, 0), h);
   return [h - cut, cut];
 }
+
+/**
+ * Resolves a horizontal swipe or trackpad scroll delta into a carousel step (-1, 0, or +1).
+ * For pointer swipe (dx = endX - startX), swiping left (negative dx) moves forward (+1).
+ * For wheel scroll (deltaX > 0 scrolling right), positive deltaX moves forward (+1).
+ */
+export function resolveHorizontalGestureStep(
+  dx: number,
+  dy: number,
+  mode: 'swipe' | 'wheel',
+): -1 | 0 | 1 {
+  const threshold = mode === 'swipe' ? 40 : 20;
+  if (Math.abs(dx) < threshold) return 0;
+  if (Math.abs(dx) <= Math.abs(dy) * 1.15) return 0;
+  if (mode === 'swipe') {
+    return dx < 0 ? 1 : -1;
+  }
+  return dx > 0 ? 1 : -1;
+}

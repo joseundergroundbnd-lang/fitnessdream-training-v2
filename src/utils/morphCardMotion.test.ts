@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clamp01, inkCut, lead, lerp, ringOffset, seg, springStep } from './morphCardMotion';
+import {
+  clamp01,
+  inkCut,
+  lead,
+  lerp,
+  resolveHorizontalGestureStep,
+  ringOffset,
+  seg,
+  springStep,
+} from './morphCardMotion';
 
 test('morph motion easing and clamping stay within [0, 1]', () => {
   assert.equal(clamp01(-0.5), 0);
@@ -22,14 +31,26 @@ test('critically damped spring approaches target without overshoot', () => {
   assert.ok(Math.abs(x - 1) < 1e-3);
 });
 
-test('ringOffset wraps circularly across 5 Toro slides', () => {
+test('ringOffset wraps circularly across 5 slides', () => {
   assert.equal(ringOffset(0, 0, 5), 0);
   assert.equal(ringOffset(4, 0, 5), -1);
   assert.equal(ringOffset(0, 4, 5), 1);
 });
 
 test('inkCut splits light and dark ink cleanly at frame bottom edge', () => {
-  assert.deepEqual(inkCut(100, 40, 200), [0, 40]); // completely above edge -> all light
-  assert.deepEqual(inkCut(220, 40, 200), [40, 0]); // completely below edge -> all dark
-  assert.deepEqual(inkCut(185, 40, 200), [25, 15]); // crossing edge -> split cleanly
+  assert.deepEqual(inkCut(100, 40, 200), [0, 40]);
+  assert.deepEqual(inkCut(220, 40, 200), [40, 0]);
+  assert.deepEqual(inkCut(185, 40, 200), [25, 15]);
+});
+
+test('horizontal swipe and wheel gesture resolver distinguishes horizontal vs vertical intent', () => {
+  assert.equal(resolveHorizontalGestureStep(-65, 10, 'swipe'), 1);
+  assert.equal(resolveHorizontalGestureStep(65, -8, 'swipe'), -1);
+  assert.equal(resolveHorizontalGestureStep(-20, 5, 'swipe'), 0);
+  assert.equal(resolveHorizontalGestureStep(-50, 80, 'swipe'), 0);
+
+  assert.equal(resolveHorizontalGestureStep(32, 4, 'wheel'), 1);
+  assert.equal(resolveHorizontalGestureStep(-32, 6, 'wheel'), -1);
+  assert.equal(resolveHorizontalGestureStep(12, 0, 'wheel'), 0);
+  assert.equal(resolveHorizontalGestureStep(24, 40, 'wheel'), 0);
 });
