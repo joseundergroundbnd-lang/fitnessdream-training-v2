@@ -39,6 +39,16 @@ import type {
   MessageTopicTag,
 } from '../types/gym';
 import { getMachineByCode } from '../data/teljuCatalog';
+import {
+  countRoutineVideos,
+  getExerciseVideoByCode,
+  type ExerciseVideoAsset,
+} from '../data/exerciseVideos';
+import {
+  ExerciseVideoInlineBadgeButton,
+  ExerciseVideoModal,
+  type PrescribedExerciseMeta,
+} from './ExerciseVideoModal';
 import { formatSecondsClock, getConversationMessages } from '../utils/gymLogic';
 import {
   MAX_AUDIO_RECORDING_SECONDS,
@@ -185,6 +195,10 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_MESSAGES);
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [hasUnseenBelow, setHasUnseenBelow] = useState(false);
+  const [activeExerciseVideo, setActiveExerciseVideo] = useState<{
+    video: ExerciseVideoAsset;
+    prescribed?: PrescribedExerciseMeta;
+  } | null>(null);
 
   // Voice audio recording state (preserved 100%)
   const [isRecording, setIsRecording] = useState(false);
@@ -1387,13 +1401,14 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
                 <div className="space-y-2">
                   {inspectedRoutine.routine.exercises.map((ex, idx) => {
                     const machine = getMachineByCode(ex.machineCode);
+                    const toroVideo = getExerciseVideoByCode(ex.machineCode);
                     const exTitle = ex.exerciseName || machine?.name || ex.machineCode;
                     return (
                       <div
                         key={`${ex.machineCode}-${idx}`}
                         className="rounded-xl bg-[#06080D] border border-white/8 p-3 flex items-center justify-between gap-3"
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <p className="text-sm font-semibold text-white truncate">
                             <span className="font-mono text-[#33C1FF] mr-1.5">
                               {String(idx + 1).padStart(2, '0')}
@@ -1405,14 +1420,39 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
                             {ex.note ? ` · ${ex.note}` : ''}
                           </p>
                         </div>
-                        <div className="text-right shrink-0 font-mono tabular-nums">
-                          <p className="text-xs font-bold text-white">
-                            {ex.targetSets} × {ex.targetReps}
-                          </p>
-                          <p className="text-[11px] text-slate-400">
-                            {ex.suggestedWeightKg > 0 ? `${ex.suggestedWeightKg} kg · ` : ''}
-                            {ex.restSeconds}s
-                          </p>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <div className="text-right font-mono tabular-nums">
+                            <p className="text-xs font-bold text-white">
+                              {ex.targetSets} × {ex.targetReps}
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              {ex.suggestedWeightKg > 0 ? `${ex.suggestedWeightKg} kg · ` : ''}
+                              {ex.restSeconds}s
+                            </p>
+                          </div>
+                          {toroVideo && (
+                            <ExerciseVideoInlineBadgeButton
+                              video={toroVideo}
+                              compact
+                              onPlay={() =>
+                                setActiveExerciseVideo({
+                                  video: toroVideo,
+                                  prescribed: {
+                                    setsLabel: `${ex.targetSets} × ${ex.targetReps}`,
+                                    weightLabel:
+                                      ex.suggestedWeightKg > 0
+                                        ? `${ex.suggestedWeightKg} kg`
+                                        : undefined,
+                                    restLabel: `${ex.restSeconds}s`,
+                                    coachName:
+                                      inspectedRoutine.routine?.coachName || coach.name,
+                                    coachNote:
+                                      ex.note || inspectedRoutine.routine?.coachMessage,
+                                  },
+                                })
+                              }
+                            />
+                          )}
                         </div>
                       </div>
                     );
@@ -1809,7 +1849,14 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
                             <span className="font-mono tabular-nums text-slate-400 shrink-0">
                               {matchedRoutine?.exercises.length ??
                                 parsed.routineCard.exerciseCount}{' '}
-                              ejercicios · {parsed.routineCard.sentDate}
+                              ejercicios
+                              {(() => {
+                                const videoCount = countRoutineVideos(matchedRoutine);
+                                return videoCount > 0
+                                  ? ` · ${videoCount} vídeo${videoCount === 1 ? '' : 's'} Toro`
+                                  : '';
+                              })()}{' '}
+                              · {parsed.routineCard.sentDate}
                             </span>
                           </div>
 
@@ -2387,6 +2434,12 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
           </button>
         </form>
       </div>
+
+      <ExerciseVideoModal
+        video={activeExerciseVideo?.video ?? null}
+        prescribed={activeExerciseVideo?.prescribed ?? null}
+        onClose={() => setActiveExerciseVideo(null)}
+      />
     </div>
   );
 };

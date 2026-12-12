@@ -505,28 +505,30 @@ export default function ReadingMorphCard({
     [n, onSceneChange, scenes],
   );
 
+  const indexRef = React.useRef(index);
+  indexRef.current = index;
+
   const go = React.useCallback(
     (d: number) => {
-      setIndex((i) => {
-        const next = i + d;
-        notifyScene(next);
-        return next;
-      });
+      const next = indexRef.current + d;
+      indexRef.current = next;
+      setIndex(next);
+      notifyScene(next);
     },
     [notifyScene],
   );
 
   const goTo = React.useCallback(
     (j: number) => {
-      setIndex((i) => {
-        const cur = ((i % n) + n) % n;
-        let d = j - cur;
-        if (d > n / 2) d -= n;
-        if (d < -n / 2) d += n;
-        const next = i + d;
-        notifyScene(next);
-        return next;
-      });
+      const i = indexRef.current;
+      const cur = ((i % n) + n) % n;
+      let d = j - cur;
+      if (d > n / 2) d -= n;
+      if (d < -n / 2) d += n;
+      const next = i + d;
+      indexRef.current = next;
+      setIndex(next);
+      notifyScene(next);
     },
     [n, notifyScene],
   );
@@ -824,7 +826,7 @@ export default function ReadingMorphCard({
         ref={(el) => {
           L.syn = el;
         }}
-        style={{ margin: 0, opacity: 0, zIndex: 1 }}
+        style={{ margin: 0, opacity: 0, zIndex: 1, pointerEvents: 'none' }}
       >
         {resolvedSynopsis}
       </p>

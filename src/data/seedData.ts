@@ -720,6 +720,16 @@ export const INITIAL_COACH_ROUTINES: CoachRoutine[] = [
         restSeconds: 60,
         note: 'Cruce de poleas alto apretando 1s en el centro',
       },
+      {
+        machineCode: '4SHO013-P',
+        targetSets: 3,
+        repScheme: 'fijas',
+        targetReps: '12-15',
+        suggestedWeightKg: 45,
+        intensityLabel: 'Contracción máxima (1s pausa)',
+        restSeconds: 60,
+        note: 'Pecho alto, codos semiflexionados y cierra fuerte 1 segundo en el centro',
+      },
     ],
     cardioBlock: {
       enabled: true,

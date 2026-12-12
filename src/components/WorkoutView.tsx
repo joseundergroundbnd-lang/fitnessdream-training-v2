@@ -41,6 +41,18 @@ import type { NotificationPermissionState } from '../utils/notifications';
 import { CoachMessageThread, type SendDirectMessageResult } from './CoachMessageThread';
 import { MemberAvatar } from './MemberPhotoTools';
 import {
+  ExerciseVideoInlineBadgeButton,
+  ExerciseVideoModal,
+  type PrescribedExerciseMeta,
+} from './ExerciseVideoModal';
+import { ToroTechniqueLab } from './ToroTechniqueLab';
+import {
+  EXERCISE_VIDEOS,
+  countRoutineVideos,
+  getExerciseVideoByCode,
+  type ExerciseVideoAsset,
+} from '../data/exerciseVideos';
+import {
   buildMemberConversationList,
   loadChatReadMarkers,
   saveChatReadMarker,
@@ -123,13 +135,21 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
   onConsumeRequestedSubtab,
   clubOperationsConfig,
 }) => {
-  const [mode, setMode] = useState<'libre' | 'coach'>(
-    requestedSubtab === 'coach' || requestedSubtab === 'mensajes' ? 'coach' : 'libre'
+  const [mode, setMode] = useState<'libre' | 'coach' | 'tecnica'>(
+    requestedSubtab === 'coach' || requestedSubtab === 'mensajes'
+      ? 'coach'
+      : requestedSubtab === 'catalogo'
+        ? 'tecnica'
+        : 'libre'
   );
   const [coachWindowTab, setCoachWindowTab] = useState<'chat' | 'rutinas' | 'recepcion'>(
     requestedSubtab === 'mensajes' ? 'chat' : 'rutinas'
   );
   const [selectedCoachWindowOpen, setSelectedCoachWindowOpen] = useState<boolean>(true);
+  const [activeVideoModal, setActiveVideoModal] = useState<{
+    video: ExerciseVideoAsset;
+    prescribed?: PrescribedExerciseMeta;
+  } | null>(null);
   const [memberReadMarkers, setMemberReadMarkers] = useState<Record<string, string>>(() =>
     loadChatReadMarkers()
   );
@@ -157,6 +177,8 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
       setMode('coach');
       setCoachWindowTab('chat');
       setSelectedCoachWindowOpen(true);
+    } else if (requestedSubtab === 'catalogo') {
+      setMode('tecnica');
     } else {
       setMode('libre');
     }
@@ -302,6 +324,38 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
         isCardio ? `${builderReps} min` : `${builderReps} reps · ${builderWeightKg} kg`
       }).`
     );
+  };
+
+  const handleQuickAddFromTechniqueLab = (machineCode: string) => {
+    const machine = getMachineByCode(machineCode);
+    if (!machine) return;
+    const isCardio = machine.trackingMode === 'cardio';
+    const defaultWeight = isCardio ? 5 : 30;
+    const defaultReps = isCardio ? 15 : 10;
+    const setsCount = isCardio ? 1 : 4;
+    const sets = Array.from({ length: setsCount }, (_, idx) => ({
+      id: `tech-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+      weightKg: defaultWeight,
+      reps: defaultReps,
+      rir: 2,
+      completed: false,
+      previous: isCardio ? `Nivel ${defaultWeight} · ${defaultReps} min` : `${defaultWeight} kg × ${defaultReps}`,
+    }));
+    const newExercise: ActiveExercise = {
+      id: `ex-${machine.code}-${Date.now()}`,
+      machineCode: machine.code,
+      machineName: machine.name,
+      category: machine.category,
+      trackingMode: machine.trackingMode,
+      muscleGroup: machine.muscleGroup,
+      restSeconds: isCardio ? 60 : 90,
+      repScheme: 'fijas',
+      coachNote: machine.tip,
+      sets,
+    };
+    onUpdateExercises([...activeExercises, newExercise]);
+    setMode('libre');
+    showToast(`«${machine.name}» añadido a tu sesión desde Técnica Toro.`);
   };
 
   const handleToggleSet = (exId: string, setId: string, restSec: number) => {
@@ -451,9 +505,9 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
         </div>
       </div>
 
-      {/* 2 Big Intuitive Choice Cards */}
+      {/* 3 Clear Path Choice Cards: Por tu cuenta · Con Coach · Técnica Toro */}
       <div
-        className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+        className="grid grid-cols-1 md:grid-cols-3 gap-4"
         role="tablist"
         aria-label="Elegir modo de entrenamiento"
       >
@@ -505,6 +559,31 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
           </div>
           <div className="w-12 h-12 rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 flex items-center justify-center shrink-0">
             <MessageSquare className="w-6 h-6 text-[#33C1FF]" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'tecnica'}
+          onClick={() => setMode('tecnica')}
+          className={`rounded-2xl p-5 border text-left transition-all cursor-pointer flex items-center justify-between gap-4 ${
+            mode === 'tecnica'
+              ? 'bg-[#00A8FF]/15 border-[#00A8FF] ring-1 ring-[#00A8FF]/30'
+              : 'bg-[#0D121B] border-white/10 hover:border-white/25'
+          }`}
+        >
+          <div className="space-y-1">
+            <p className="text-xs font-bold text-[#33C1FF]">
+              Opción 3 · Vídeos Toro Coach ({EXERCISE_VIDEOS.length} activos)
+            </p>
+            <p className="text-xl font-bold text-white">Técnica Toro</p>
+            <p className="text-xs text-slate-400">
+              Elige grupo muscular y mira al Toro Coach explicar cada ejercicio en 8 segundos.
+            </p>
+          </div>
+          <div className="w-12 h-12 rounded-xl bg-[#00A8FF]/15 border border-[#00A8FF]/40 flex items-center justify-center shrink-0">
+            <Play className="w-6 h-6 text-[#33C1FF] fill-current ml-0.5" />
           </div>
         </button>
       </div>
@@ -969,7 +1048,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                     className="rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-4"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
+                      <div className="min-w-0">
                         <p className="text-xs text-[#33C1FF] font-mono">
                           {ex.category} · {ex.machineCode} · {ex.muscleGroup}
                         </p>
@@ -978,7 +1057,31 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                           <p className="text-xs text-slate-400 mt-1">{ex.coachNote}</p>
                         )}
                       </div>
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        {(() => {
+                          const toroVideo = getExerciseVideoByCode(ex.machineCode);
+                          if (!toroVideo) return null;
+                          const firstSet = ex.sets[0];
+                          return (
+                            <ExerciseVideoInlineBadgeButton
+                              video={toroVideo}
+                              onPlay={() =>
+                                setActiveVideoModal({
+                                  video: toroVideo,
+                                  prescribed: {
+                                    setsLabel: `${ex.sets.length} × ${firstSet?.reps ?? 10}`,
+                                    weightLabel:
+                                      firstSet && firstSet.weightKg > 0
+                                        ? `${firstSet.weightKg} kg`
+                                        : undefined,
+                                    restLabel: `${ex.restSeconds}s`,
+                                    coachNote: ex.coachNote,
+                                  },
+                                })
+                              }
+                            />
+                          );
+                        })()}
                         <span className="text-xs text-slate-400 font-mono tabular-nums">
                           {isCardio ? `${bestSet} min` : `1RM est. ${bestSet} kg`}
                         </span>
@@ -1579,6 +1682,12 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                                 <div className="min-w-0 flex-1">
                                   <p className="text-xs text-[#33C1FF] font-semibold">
                                     {routine.frequency} · {routine.sentAt}
+                                    {(() => {
+                                      const vCount = countRoutineVideos(routine);
+                                      return vCount > 0
+                                        ? ` · ${vCount} vídeo${vCount === 1 ? '' : 's'} Toro`
+                                        : '';
+                                    })()}
                                   </p>
                                   <h4 className="text-lg font-bold text-white leading-tight mt-0.5">
                                     {routine.title}
@@ -1597,6 +1706,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                               <div className="divide-y divide-white/8 border-t border-white/8 pt-2">
                                 {routine.exercises.map((item, exIdx) => {
                                   const machine = getMachineByCode(item.machineCode);
+                                  const toroVideo = getExerciseVideoByCode(item.machineCode);
                                   const equipLabel = normalizeEquipmentCategory(
                                     item.equipmentType ?? machine?.category ?? 'Máquinas Telju'
                                   );
@@ -1604,9 +1714,9 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                                   return (
                                     <div
                                       key={`${item.machineCode}-${exIdx}`}
-                                      className="py-2 flex items-start justify-between gap-3 text-xs"
+                                      className="py-2.5 flex items-center justify-between gap-3 text-xs"
                                     >
-                                      <div className="min-w-0">
+                                      <div className="min-w-0 flex-1">
                                         <p className="font-semibold text-white">
                                           {item.exerciseName ?? machine?.name ?? item.machineCode}
                                         </p>
@@ -1620,9 +1730,32 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                                           </p>
                                         )}
                                       </div>
-                                      <span className="font-mono tabular-nums text-white font-semibold shrink-0">
-                                        {item.targetSets} × {item.targetReps}
-                                      </span>
+                                      <div className="flex items-center gap-2.5 shrink-0">
+                                        <span className="font-mono tabular-nums text-white font-semibold">
+                                          {item.targetSets} × {item.targetReps}
+                                        </span>
+                                        {toroVideo && (
+                                          <ExerciseVideoInlineBadgeButton
+                                            video={toroVideo}
+                                            compact
+                                            onPlay={() =>
+                                              setActiveVideoModal({
+                                                video: toroVideo,
+                                                prescribed: {
+                                                  setsLabel: `${item.targetSets} × ${item.targetReps}`,
+                                                  weightLabel:
+                                                    item.suggestedWeightKg > 0
+                                                      ? `${item.suggestedWeightKg} kg`
+                                                      : undefined,
+                                                  restLabel: `${item.restSeconds}s`,
+                                                  coachName: routine.coachName,
+                                                  coachNote: item.note || routine.coachMessage,
+                                                },
+                                              })
+                                            }
+                                          />
+                                        )}
+                                      </div>
                                     </div>
                                   );
                                 })}
@@ -1664,6 +1797,26 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
           )}
         </div>
       )}
+
+      {/* ===================================================================== */}
+      {/* PATH 3: TÉCNICA TORO (Interactive Morph Selector + 8s Video Gallery)   */}
+      {/* ===================================================================== */}
+      {mode === 'tecnica' && (
+        <ToroTechniqueLab
+          onOpenVideo={(video) => setActiveVideoModal({ video })}
+          onAddExerciseToWorkout={handleQuickAddFromTechniqueLab}
+        />
+      )}
+
+      {/* Vertical 9:16 Toro Coach Explainer Video Modal */}
+      <ExerciseVideoModal
+        video={activeVideoModal?.video ?? null}
+        prescribed={activeVideoModal?.prescribed ?? null}
+        onClose={() => setActiveVideoModal(null)}
+        onAddToWorkout={
+          mode === 'tecnica' ? handleQuickAddFromTechniqueLab : undefined
+        }
+      />
     </div>
   );
 };

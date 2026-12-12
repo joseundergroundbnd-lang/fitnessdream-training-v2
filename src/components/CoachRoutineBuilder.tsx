@@ -35,6 +35,7 @@ import type { User } from 'firebase/auth';
 import { BOOTSTRAPPED_OWNER_EMAIL, OFFICIAL_GYM_EMAIL } from '../firebase';
 import { COACH_TEAM, INITIAL_CLASSES } from '../data/seedData';
 import { getMachineByCode, TELJU_MACHINES } from '../data/teljuCatalog';
+import { getExerciseVideoByCode } from '../data/exerciseVideos';
 import type {
   LiveAccessLog,
   LiveClassBookingDoc,
@@ -2030,6 +2031,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-80 overflow-y-auto pr-1">
               {exercisesForMuscle.map((machine) => {
                 const alreadyAdded = draftExercises.some((ex) => ex.machineCode === machine.code);
+                const hasToroVideo = Boolean(getExerciseVideoByCode(machine.code));
                 return (
                   <button
                     key={machine.code}
@@ -2045,6 +2047,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                       <p className="text-sm font-bold text-white leading-snug">{machine.name}</p>
                       <p className="text-xs text-[#33C1FF] mt-0.5">
                         {normalizeEquipmentCategory(machine.category)} · {machine.code}
+                        {hasToroVideo ? ' · Vídeo Toro 8s' : ''}
                       </p>
                       {machine.maxLoad && (
                         <p className="text-[11px] text-slate-400 truncate mt-0.5">
