@@ -1,6 +1,7 @@
-import type { CoachRoutine, MuscleGroup } from '../types/gym';
+import type { CoachRoutine, CoachRoutineExercise, MuscleGroup } from '../types/gym';
 import { getMachineByCode } from './teljuCatalog';
 import type { ReadingScene } from '../components/ui/reading-morph-card';
+import type { FolderSheet } from '../components/ui/frosted-folder-lookbook';
 
 export interface ExerciseVideoAsset {
   /** Exact canonical machine/exercise code in teljuCatalog.ts (e.g. '4SHP01/0', 'MANC-01') */
@@ -75,6 +76,102 @@ export const EXERCISE_VIDEOS: ExerciseVideoAsset[] = [
   },
 
   // =========================================================================
+  // ESPALDA — 4 vídeos oficiales Toro Coach (100% activos)
+  // =========================================================================
+  {
+    machineCode: '4SHP05/0',
+    title: 'Jalón Dorsal Convergente Telju',
+    muscleGroup: 'Espalda',
+    equipmentLabel: 'Máquina Telju Plate-Loaded · 4SHP05/0',
+    videoUrl: '/assets/aistudio/4SHP05_0_2306e315.mp4',
+    durationSec: 8,
+    coachCue:
+      'Saca pecho, dirige los codos hacia las costillas y estira arriba sin perder la tensión.',
+    focusTag: 'Dorsal ancho · Carga de discos',
+  },
+  {
+    machineCode: 'MANC-03',
+    title: 'Remo a Una Mano con Mancuerna',
+    muscleGroup: 'Espalda',
+    equipmentLabel: 'Mancuernas Iron Captain · Banco plano',
+    videoUrl: '/assets/aistudio/MAN-03_e741d8d3.mp4',
+    durationSec: 8,
+    coachCue:
+      'Espalda recta, lleva el codo hacia tu cadera activando el dorsal y baja despacio.',
+    focusTag: 'Unilateral · Peso libre',
+  },
+  {
+    machineCode: 'POL-ES01',
+    title: 'Jalón al Pecho en Polea Telju',
+    muscleGroup: 'Espalda',
+    equipmentLabel: 'Torre de Poleas Telju · POL-ES01',
+    videoUrl: '/assets/aistudio/POL-ES01_941194ee.mp4',
+    durationSec: 8,
+    coachCue:
+      'Baja los hombros antes de tirar, lleva la barra al pecho alto y sube controlando.',
+    focusTag: 'Tracción vertical · Polea alta',
+  },
+  {
+    machineCode: 'POL-ES02',
+    title: 'Remo en Polea Baja',
+    muscleGroup: 'Espalda',
+    equipmentLabel: 'Torre de Poleas Telju · POL-ES02',
+    videoUrl: '/assets/aistudio/POL-ES02_69e86adf.mp4',
+    durationSec: 8,
+    coachCue:
+      'Torso firme sin balancearte, lleva el agarre al abdomen juntando escápulas y estira con control.',
+    focusTag: 'Densidad dorsal · Polea baja',
+  },
+
+  // =========================================================================
+  // HOMBRO — 4 vídeos oficiales Toro Coach (100% activos)
+  // =========================================================================
+  {
+    machineCode: '4SHP03/0',
+    title: 'Press de Hombro Convergente Telju',
+    muscleGroup: 'Hombro',
+    equipmentLabel: 'Máquina Telju Plate-Loaded · 4SHP03/0',
+    videoUrl: '/assets/aistudio/4SHP03_0_25007081.mp4',
+    durationSec: 8,
+    coachCue:
+      'Ajusta el asiento, core firme, empuja arriba con potencia y baja suave sin rebotar.',
+    focusTag: 'Deltoides anterior · Carga de discos',
+  },
+  {
+    machineCode: 'MANC-04',
+    title: 'Press Militar con Mancuernas',
+    muscleGroup: 'Hombro',
+    equipmentLabel: 'Mancuernas Iron Captain · Banco vertical',
+    videoUrl: '/assets/aistudio/MANC-04_30bad9e0.mp4',
+    durationSec: 8,
+    coachCue:
+      'Espalda bien apoyada, codos ligeramente adelantados, empuja firme arriba y baja controlado hasta las orejas.',
+    focusTag: 'Fuerza vertical · Peso libre',
+  },
+  {
+    machineCode: 'MANC-05',
+    title: 'Elevaciones Laterales con Mancuernas',
+    muscleGroup: 'Hombro',
+    equipmentLabel: 'Mancuernas Iron Captain · MANC-05',
+    videoUrl: '/assets/aistudio/MANC-05_e763c4d2.mp4',
+    durationSec: 8,
+    coachCue:
+      'Sube guiando con el codo hasta la altura del hombro y baja frenando dos segundos.',
+    focusTag: 'Deltoides lateral · Aislamiento',
+  },
+  {
+    machineCode: 'POL-HO02',
+    title: 'Face Pull en Polea Alta',
+    muscleGroup: 'Hombro',
+    equipmentLabel: 'Torre de Poleas Telju · Cuerda',
+    videoUrl: '/assets/aistudio/POL-HO02_6e60a8c2.mp4',
+    durationSec: 8,
+    coachCue:
+      'Lleva la cuerda hacia tu frente separando las manos, junta escápulas atrás y controla el regreso.',
+    focusTag: 'Deltoides posterior · Salud escapular',
+  },
+
+  // =========================================================================
   // BRAZOS — 1 vídeo oficial Toro Coach ya cargado
   // =========================================================================
   {
@@ -98,20 +195,20 @@ export const MUSCLE_GROUP_VIDEO_SHOWCASES: MuscleGroupVideoShowcase[] = [
     subtitle: 'Telju Convergente · Mancuernas · Polea · Pec Deck',
     synopsis:
       'Domina los 4 ejercicios clave de empuje y aislamiento pectoral con el Toro Coach en sala FitnessDreams: trayectoria, escápulas y control excéntrico en 8 segundos.',
-    coverImage: '/assets/aistudio/toro-coach-fitnessdreams_658b2946.jpg',
-    objectPosition: '50% 18%',
+    coverImage: '/src/assets/images/toro_grupo_pecho_1797081061417.jpg',
+    objectPosition: '50% 24%',
     plannedCodes: ['4SHP01/0', 'MANC-01', 'POL-PE01', '4SHO013-P'],
   },
   {
     id: 'espalda',
     muscleGroup: 'Espalda',
     headline: 'Espalda',
-    subtitle: 'Jalón Polea Alta · Remo Gironda · Remo Mancuerna · Dorsal Telju',
+    subtitle: 'Jalón Dorsal Telju · Remo Mancuerna · Jalón Pecho · Polea Baja',
     synopsis:
       'Técnica exacta de tracción vertical y horizontal en torres Telju y peso libre para activar dorsal ancho y cintura escapular sin sobrecargar lumbares.',
-    coverImage: '/src/assets/images/toro_zona_funcional_1796659143845.jpg',
+    coverImage: '/src/assets/images/toro_grupo_espalda_1797081062246.jpg',
     objectPosition: '50% 20%',
-    plannedCodes: ['POL-ES01', 'POL-ES02', 'MANC-03', '4SHP05/0'],
+    plannedCodes: ['4SHP05/0', 'MANC-03', 'POL-ES01', 'POL-ES02'],
   },
   {
     id: 'hombro',
@@ -120,8 +217,8 @@ export const MUSCLE_GROUP_VIDEO_SHOWCASES: MuscleGroupVideoShowcase[] = [
     subtitle: 'Press Militar · Laterales · Face Pull · Hombro Telju',
     synopsis:
       'Estabilidad escapular y recorrido limpio en los 4 básicos de deltoides anterior, lateral y posterior para hombros fuertes y sanos.',
-    coverImage: '/src/assets/images/toro_avatar_mancuernas_1796163008018.jpg',
-    objectPosition: '50% 16%',
+    coverImage: '/assets/aistudio/toro-coach-fitnessdreams_658b2946.jpg',
+    objectPosition: '50% 18%',
     plannedCodes: ['MANC-04', 'MANC-05', 'POL-HO02', '4SHP03/0'],
   },
   {
@@ -131,8 +228,8 @@ export const MUSCLE_GROUP_VIDEO_SHOWCASES: MuscleGroupVideoShowcase[] = [
     subtitle: 'Curl Martillo · Tríceps Cuerda · Bíceps Polea · Press Francés',
     synopsis:
       'Codos fijos y tensión continua en bíceps y tríceps con mancuernas Iron Captain, barra Z y poleas Telju sin balanceos innecesarios.',
-    coverImage: '/src/assets/images/toro_avatar_premium_campeon_1796579486550.jpg',
-    objectPosition: '50% 18%',
+    coverImage: '/src/assets/images/toro_grupo_brazos_1797081062834.jpg',
+    objectPosition: '50% 20%',
     plannedCodes: ['MANC-06', 'POL-BR01', 'POL-BR02', 'BARR-06'],
   },
   {
@@ -142,7 +239,7 @@ export const MUSCLE_GROUP_VIDEO_SHOWCASES: MuscleGroupVideoShowcase[] = [
     subtitle: 'Prensa 45° · Jaca Telju · Extensión · Sentadilla Goblet',
     synopsis:
       'Biomecánica de tren inferior en maquinaria de carga de discos Telju y peso libre: colocación de pies, profundidad y empuje seguro.',
-    coverImage: '/src/assets/images/toro_zona_piernas_1796659144179.jpg',
+    coverImage: '/src/assets/images/toro_grupo_cuadriceps_1797081063092.jpg',
     objectPosition: '50% 22%',
     plannedCodes: ['4SHO053/0', '4SHO055/0', '4SHO050/2', 'MANC-09'],
   },
@@ -153,8 +250,8 @@ export const MUSCLE_GROUP_VIDEO_SHOWCASES: MuscleGroupVideoShowcase[] = [
     subtitle: 'Glute-Up Telju · Peso Muerto Rumano · Búlgaras · Patada Polea',
     synopsis:
       'Bisagra de cadera, retroversión pélvica y control en la pausa superior para sacar el máximo partido al Glute-Up y peso libre.',
-    coverImage: '/src/assets/images/toro_zona_piernas_1796659144179.jpg',
-    objectPosition: '50% 35%',
+    coverImage: '/src/assets/images/toro_grupo_gluteo_1797081064179.jpg',
+    objectPosition: '50% 26%',
     plannedCodes: ['4SHP10/0', 'MANC-08', 'MANC-07', 'POL-GL01'],
   },
   {
@@ -164,8 +261,8 @@ export const MUSCLE_GROUP_VIDEO_SHOWCASES: MuscleGroupVideoShowcase[] = [
     subtitle: 'Crunch Polea · Press Pallof · Farmer Walk · Kettlebell Swing',
     synopsis:
       'Trabajo abdominal real de flexión, antirrotación y potencia de cadera en nuestra zona funcional y torres de poleas Telju.',
-    coverImage: '/src/assets/images/toro_zona_cardio_1796659143083.jpg',
-    objectPosition: '50% 22%',
+    coverImage: '/src/assets/images/toro_grupo_core_1797081065569.jpg',
+    objectPosition: '50% 24%',
     plannedCodes: ['POL-CO01', 'POL-CO02', 'MANC-12', '1DIS0138'],
   },
 ];
@@ -188,7 +285,7 @@ export function getExerciseVideoByCode(machineCode?: string | null): ExerciseVid
 }
 
 export function getExerciseVideosByMuscleGroup(
-  muscleGroup: Exclude<MuscleGroup, 'Cardio'>
+  muscleGroup: MuscleGroup
 ): ExerciseVideoAsset[] {
   return EXERCISE_VIDEOS.filter((v) => v.muscleGroup === muscleGroup);
 }
@@ -270,4 +367,57 @@ export function getPlannedExercisesForGroup(
       video,
     };
   });
+}
+
+export function buildVideoExercisesForMuscleGroup(
+  muscleGroup: MuscleGroup
+): CoachRoutineExercise[] {
+  const videos = getExerciseVideosByMuscleGroup(muscleGroup);
+  return videos.map((video) => {
+    const machine = getMachineByCode(video.machineCode);
+    const equipmentType =
+      machine?.category === 'Polea'
+        ? 'Polea'
+        : machine?.category === 'Mancuernas y Barra'
+          ? 'Mancuernas y Barra'
+          : 'Máquinas Telju';
+    const suggestedWeightKg =
+      equipmentType === 'Mancuernas y Barra'
+        ? 22
+        : equipmentType === 'Polea'
+          ? 20
+          : machine?.isPlateLoaded
+            ? 60
+            : 45;
+
+    return {
+      machineCode: video.machineCode,
+      exerciseName: machine?.name ?? video.title,
+      muscleGroup: video.muscleGroup,
+      equipmentType,
+      targetSets: 4,
+      repScheme: 'fijas',
+      targetReps: equipmentType === 'Polea' ? '12-15' : '10-12',
+      suggestedWeightKg,
+      intensityLabel: 'Alta (RPE 8 · RIR 2)',
+      restSeconds: equipmentType === 'Polea' ? 60 : 90,
+      note: video.coachCue,
+    };
+  });
+}
+
+export function buildFolderSheetsForGroup(
+  group: MuscleGroupVideoShowcase
+): FolderSheet[] {
+  return getPlannedExercisesForGroup(group).map((item) => ({
+    id: `${group.id}-${item.code}`,
+    image: group.coverImage,
+    videoUrl: item.video?.videoUrl,
+    alt: `${item.name} · Toro Coach FitnessDreams`,
+    code: item.code,
+    title: item.name,
+    detail: item.video?.focusTag ?? item.equipmentLabel,
+    durationSec: item.video?.durationSec ?? 8,
+    hasVideo: Boolean(item.video),
+  }));
 }

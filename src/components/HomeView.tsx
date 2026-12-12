@@ -29,6 +29,8 @@ import {
 } from '../data/seedData';
 import ReadingMorphCard, { type ReadingScene } from './ui/reading-morph-card';
 import { MemberCorbelStatsPanel } from './MemberCorbelStatsPanel';
+import { countRoutineVideos } from '../data/exerciseVideos';
+import { RoutineVideoSymbol } from './ExerciseVideoModal';
 import type {
   CoachRoutine,
   CompletedWorkout,
@@ -1100,9 +1102,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   {latestCoachRoutine ? latestCoachRoutine.title : 'Entrena por tu cuenta o con Coach'}
                 </h2>
                 {latestCoachRoutine && (
-                  <p className="text-xs text-slate-400 mt-0.5 truncate">
-                    {latestCoachRoutine.exercises.length} ejercicios · {latestCoachRoutine.frequency} · Pulsa para abrir en Entreno
-                  </p>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 mt-0.5">
+                    <span>
+                      {latestCoachRoutine.exercises.length} ejercicios · {latestCoachRoutine.frequency}
+                    </span>
+                    {countRoutineVideos(latestCoachRoutine) > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-600">
+                          ·
+                        </span>
+                        <RoutineVideoSymbol
+                          count={countRoutineVideos(latestCoachRoutine)}
+                          compact
+                        />
+                      </>
+                    )}
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                    <span className="truncate">Pulsa para abrir en Entreno</span>
+                  </div>
                 )}
               </div>
             </div>

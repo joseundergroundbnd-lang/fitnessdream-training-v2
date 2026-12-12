@@ -304,7 +304,7 @@ export const TELJU_MACHINES: TeljuMachine[] = [
     muscleGroup: 'Espalda',
     zoneId: 'fuerza-telju',
     maxLoad: 'Carga de discos olímpicos',
-    tip: 'Inicia el tirón deprimiendo los hombros y lleva los codos hacia las costillas.',
+    tip: 'Saca pecho, dirige los codos hacia las costillas y estira arriba sin perder la tensión.',
     isPlateLoaded: true,
   },
 
@@ -527,7 +527,7 @@ export const TELJU_MACHINES: TeljuMachine[] = [
     muscleGroup: 'Espalda',
     zoneId: 'peso-libre',
     maxLoad: 'Mancuernero 2–50 kg + Banco 4SHO082/0',
-    tip: 'Lleva la mancuerna hacia la cadera trazando un arco limpio para activar el dorsal.',
+    tip: 'Espalda recta, lleva el codo hacia tu cadera activando el dorsal y baja despacio.',
     isPlateLoaded: false,
   },
   {
@@ -757,7 +757,7 @@ export const TELJU_MACHINES: TeljuMachine[] = [
     muscleGroup: 'Espalda',
     zoneId: 'fuerza-telju',
     maxLoad: 'Torre Telju 4SHO026/1 · 4SHO023/0',
-    tip: 'Deprime escápulas antes de flexionar codos y lleva la barra hacia la parte alta del pecho.',
+    tip: 'Baja los hombros antes de tirar, lleva la barra al pecho alto y sube controlando.',
     isPlateLoaded: false,
   },
   {
@@ -769,7 +769,7 @@ export const TELJU_MACHINES: TeljuMachine[] = [
     muscleGroup: 'Espalda',
     zoneId: 'fuerza-telju',
     maxLoad: 'Torre Telju 4SHO026/1 · 4SHO023/0',
-    tip: 'Torso estable, lleva el agarre estrecho hacia el abdomen sacando pecho.',
+    tip: 'Torso firme sin balancearte, lleva el agarre al abdomen juntando escápulas y estira con control.',
     isPlateLoaded: false,
   },
   {

@@ -43,6 +43,7 @@ import { MemberAvatar } from './MemberPhotoTools';
 import {
   ExerciseVideoInlineBadgeButton,
   ExerciseVideoModal,
+  RoutineVideoSymbol,
   type PrescribedExerciseMeta,
 } from './ExerciseVideoModal';
 import { ToroTechniqueLab } from './ToroTechniqueLab';
@@ -1680,15 +1681,12 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                                   className="w-12 h-14 rounded-xl object-cover object-top border border-[#00A8FF]/45 shrink-0"
                                 />
                                 <div className="min-w-0 flex-1">
-                                  <p className="text-xs text-[#33C1FF] font-semibold">
-                                    {routine.frequency} · {routine.sentAt}
-                                    {(() => {
-                                      const vCount = countRoutineVideos(routine);
-                                      return vCount > 0
-                                        ? ` · ${vCount} vídeo${vCount === 1 ? '' : 's'} Toro`
-                                        : '';
-                                    })()}
-                                  </p>
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#33C1FF] font-semibold">
+                                    <span>
+                                      {routine.frequency} · {routine.sentAt}
+                                    </span>
+                                    <RoutineVideoSymbol count={countRoutineVideos(routine)} compact />
+                                  </div>
                                   <h4 className="text-lg font-bold text-white leading-tight mt-0.5">
                                     {routine.title}
                                   </h4>

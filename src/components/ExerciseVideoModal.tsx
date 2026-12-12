@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Play, Plus, RotateCcw, Volume2, X } from 'lucide-react';
+import { Play, Plus, RotateCcw, Video, Volume2, X } from 'lucide-react';
 import type { ExerciseVideoAsset } from '../data/exerciseVideos';
 
 export interface PrescribedExerciseMeta {
@@ -196,3 +196,23 @@ export const ExerciseVideoInlineBadgeButton: React.FC<{
     <span>{compact ? 'Vídeo 8s' : 'Ver técnica'}</span>
   </button>
 );
+
+export const RoutineVideoSymbol: React.FC<{
+  count: number;
+  compact?: boolean;
+}> = ({ count, compact = false }) => {
+  if (count <= 0) return null;
+  return (
+    <span
+      title={`Incluye ${count} vídeo${count === 1 ? '' : 's'} explicativo${count === 1 ? '' : 's'} del Toro Coach`}
+      className={`inline-flex items-center gap-1 font-semibold text-[#33C1FF] whitespace-nowrap shrink-0 ${
+        compact ? 'text-[11px]' : 'text-xs'
+      }`}
+    >
+      <Video className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} aria-hidden="true" />
+      <span className="font-mono tabular-nums">
+        {count} vídeo{count === 1 ? '' : 's'}
+      </span>
+    </span>
+  );
+};

@@ -47,6 +47,7 @@ import {
 import {
   ExerciseVideoInlineBadgeButton,
   ExerciseVideoModal,
+  RoutineVideoSymbol,
   type PrescribedExerciseMeta,
 } from './ExerciseVideoModal';
 import { formatSecondsClock, getConversationMessages } from '../utils/gymLogic';
@@ -1144,15 +1145,19 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
               ) : (
                 sharedRoutinesInThread.map((item) => {
                   const sv = statusVisual(item.status);
+                  const videoCount = countRoutineVideos(item.routine);
                   return (
                     <div
                       key={item.id}
                       className="rounded-xl bg-[#121722] border border-white/8 p-3.5 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0 space-y-1">
-                        <p className="font-display text-sm font-bold text-white truncate">
-                          {item.title}
-                        </p>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <p className="font-display text-sm font-bold text-white truncate">
+                            {item.title}
+                          </p>
+                          <RoutineVideoSymbol count={videoCount} compact />
+                        </div>
                         <p className="text-xs text-slate-400 truncate">
                           {item.muscleFocus} ·{' '}
                           <span className="font-mono tabular-nums">{item.exerciseCount}</span>{' '}
@@ -1241,6 +1246,7 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
                 filteredPickerRoutines.map((routine) => {
                   const focus = deriveRoutineMuscleFocus(routine);
                   const cover = resolveRoutineCoverImage(routine);
+                  const videoCount = countRoutineVideos(routine);
                   return (
                     <div
                       key={routine.id}
@@ -1252,9 +1258,12 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
                         className="w-14 h-14 rounded-xl object-cover bg-[#06080D] border border-white/10 shrink-0"
                       />
                       <div className="flex-1 min-w-0">
-                        <p className="font-display text-sm font-bold text-white truncate">
-                          {routine.title}
-                        </p>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <p className="font-display text-sm font-bold text-white truncate">
+                            {routine.title}
+                          </p>
+                          <RoutineVideoSymbol count={videoCount} compact />
+                        </div>
                         <p className="text-xs text-slate-400 truncate">
                           {focus} ·{' '}
                           <span className="font-mono tabular-nums">
@@ -1819,11 +1828,21 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
                             className="w-full h-full object-cover opacity-70"
                           />
                           <div className="absolute inset-0 bg-gradient-to-t from-[#0A0E16] via-[#0A0E16]/45 to-transparent" />
-                          <div className="absolute top-2.5 left-3 right-3 flex items-center justify-between text-[11px]">
-                            <span className="font-mono uppercase tracking-wider text-[10px] font-bold text-[#33C1FF] bg-[#06080D]/80 px-2 py-0.5 rounded-md border border-[#00A8FF]/30">
-                              Rutina
-                            </span>
-                            <span className="flex items-center gap-1.5 bg-[#06080D]/80 px-2 py-0.5 rounded-md border border-white/10">
+                          <div className="absolute top-2.5 left-3 right-3 flex items-center justify-between gap-2 text-[11px]">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-mono uppercase tracking-wider text-[10px] font-bold text-[#33C1FF] bg-[#06080D]/80 px-2 py-0.5 rounded-md border border-[#00A8FF]/30">
+                                Rutina
+                              </span>
+                              {countRoutineVideos(matchedRoutine) > 0 && (
+                                <span className="bg-[#06080D]/85 px-2 py-0.5 rounded-md border border-[#00A8FF]/35 inline-flex items-center">
+                                  <RoutineVideoSymbol
+                                    count={countRoutineVideos(matchedRoutine)}
+                                    compact
+                                  />
+                                </span>
+                              )}
+                            </div>
+                            <span className="flex items-center gap-1.5 bg-[#06080D]/80 px-2 py-0.5 rounded-md border border-white/10 shrink-0">
                               <span
                                 className={`w-1.5 h-1.5 rounded-full ${
                                   statusVisual(routineStatus).dot
@@ -1849,14 +1868,7 @@ export const CoachMessageThread: React.FC<CoachMessageThreadProps> = ({
                             <span className="font-mono tabular-nums text-slate-400 shrink-0">
                               {matchedRoutine?.exercises.length ??
                                 parsed.routineCard.exerciseCount}{' '}
-                              ejercicios
-                              {(() => {
-                                const videoCount = countRoutineVideos(matchedRoutine);
-                                return videoCount > 0
-                                  ? ` · ${videoCount} vídeo${videoCount === 1 ? '' : 's'} Toro`
-                                  : '';
-                              })()}{' '}
-                              · {parsed.routineCard.sentDate}
+                              ejercicios · {parsed.routineCard.sentDate}
                             </span>
                           </div>
 

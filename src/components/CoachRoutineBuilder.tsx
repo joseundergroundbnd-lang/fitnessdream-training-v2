@@ -29,13 +29,19 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { BOOTSTRAPPED_OWNER_EMAIL, OFFICIAL_GYM_EMAIL } from '../firebase';
 import { COACH_TEAM, INITIAL_CLASSES } from '../data/seedData';
 import { getMachineByCode, TELJU_MACHINES } from '../data/teljuCatalog';
-import { getExerciseVideoByCode } from '../data/exerciseVideos';
+import {
+  buildVideoExercisesForMuscleGroup,
+  countRoutineVideos,
+  getExerciseVideoByCode,
+  getExerciseVideosByMuscleGroup,
+} from '../data/exerciseVideos';
 import type {
   LiveAccessLog,
   LiveClassBookingDoc,
@@ -89,6 +95,8 @@ import {
 import { buildCoachChatContacts } from '../utils/messaging';
 import {
   countUnreadIncomingMessages,
+  deriveRoutineMuscleFocus,
+  encodeRichChatText,
   extractShortClockFromTimestamp,
   getChatReadKey,
   loadChatReadMarkers,
@@ -108,6 +116,7 @@ import { ClubBulletinBoardPanel } from './ClubBulletinBoardPanel';
 import { CoachClassDemandPanel } from './CoachClassDemandPanel';
 import { CoachMemberDossierCard } from './CoachMemberDossierCard';
 import { CoachMessageThread, type SendDirectMessageResult } from './CoachMessageThread';
+import { RoutineVideoSymbol } from './ExerciseVideoModal';
 import { MemberAvatar, MemberPhotoLightbox } from './MemberPhotoTools';
 import type { PresentationKitTab } from './PresentationKitModal';
 
@@ -764,6 +773,112 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
     setDayLabel(DEFAULT_DAY_LABEL_BY_FREQ[nextFreq]);
   };
 
+  const [historySentNoticeId, setHistorySentNoticeId] = useState<string | null>(null);
+
+  const selectedMuscleVideoCount = useMemo(
+    () => getExerciseVideosByMuscleGroup(selectedMuscle).length,
+    [selectedMuscle]
+  );
+
+  const draftVideoCount = useMemo(
+    () => countRoutineVideos({ exercises: draftExercises }),
+    [draftExercises]
+  );
+
+  const handleLoadMuscleVideoPack = () => {
+    const preset = buildVideoExercisesForMuscleGroup(selectedMuscle);
+    if (preset.length === 0) return;
+    setDraftExercises((prev) => {
+      const existingCodes = new Set(prev.map((ex) => ex.machineCode));
+      const toAdd = preset.filter((ex) => !existingCodes.has(ex.machineCode));
+      return [...prev, ...toAdd];
+    });
+    if (!title.trim()) {
+      setTitle(
+        `Pack ${selectedMuscle} con Vídeos Toro${
+          selectedRecipient ? ` · ${selectedRecipient.name.split(' ')[0]}` : ''
+        }`
+      );
+    }
+    setFormError(null);
+  };
+
+  const dispatchRoutineCardToRecipientChat = async (
+    routine: CoachRoutine,
+    recipient: { id: string; uid?: string; name: string; memberCode?: string }
+  ) => {
+    const linkedContact = chatContacts.find(
+      (c) =>
+        c.recipientMemberId === recipient.id ||
+        c.threadMemberId === recipient.uid ||
+        c.threadMemberId === recipient.id
+    );
+    const threadMemberId = linkedContact?.threadMemberId || recipient.uid || recipient.id;
+    const now = new Date();
+    const sentDate = now.toLocaleDateString('es-ES', {
+      day: '2-digit',
+      month: 'short',
+    });
+    const encoded = encodeRichChatText({
+      routineCard: {
+        routineId: routine.id,
+        title: routine.title,
+        muscleFocus: deriveRoutineMuscleFocus(routine),
+        exerciseCount: routine.exercises.length,
+        sentDate,
+      },
+      bodyText: routine.coachMessage?.trim()
+        ? routine.coachMessage.trim().slice(0, 260)
+        : `Te envío la rutina ${routine.title} con vídeos explicativos del Toro Coach.`,
+    });
+
+    if (!onSendDirectMessage) return;
+    await onSendDirectMessage({
+      coachId: activeCoach.id,
+      memberId: threadMemberId,
+      senderRole: 'coach',
+      senderName: `Coach ${activeCoach.name}`,
+      senderAvatar: activeCoach.avatarUrl,
+      kind: 'text',
+      text: encoded,
+    });
+  };
+
+  const handleSendHistoryRoutineToRecipient = async (routine: CoachRoutine) => {
+    if (!selectedRecipient) return;
+    const targetId = selectedRecipient.uid || selectedRecipient.id;
+    const now = new Date();
+    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}`;
+    const clonedRoutine: CoachRoutine = {
+      ...routine,
+      id: `cr-coach-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      coachId: activeCoach.id,
+      coachName: activeCoach.name,
+      coachRole: activeCoach.role,
+      coachAvatar: activeCoach.avatarUrl,
+      targetMemberId: targetId,
+      targetMemberName: selectedRecipient.name,
+      targetMemberCode: selectedRecipient.memberCode,
+      sentAt: `Hoy, ${timeStr}`,
+      isNew: true,
+    };
+
+    onSendCoachRoutine(clonedRoutine);
+    await dispatchRoutineCardToRecipientChat(clonedRoutine, selectedRecipient);
+    setHistorySentNoticeId(routine.id);
+    const vCount = countRoutineVideos(clonedRoutine);
+    setFormSuccess(
+      `Rutina «${clonedRoutine.title}»${
+        vCount > 0 ? ` (${vCount} vídeo${vCount === 1 ? '' : 's'} Toro)` : ''
+      } enviada a ${selectedRecipient.name} (Entreno y Chat directo).`
+    );
+    window.setTimeout(() => {
+      setHistorySentNoticeId((curr) => (curr === routine.id ? null : curr));
+    }, 3200);
+  };
+
   const handleSubmitRoutine = (e?: React.FormEvent) => {
     e?.preventDefault();
     setFormError(null);
@@ -800,7 +915,7 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
       title: cleanTitle,
       frequency,
       dayLabel: dayLabel.trim() || DEFAULT_DAY_LABEL_BY_FREQ[frequency],
-      targetMemberId: selectedRecipient ? selectedRecipient.id : 'all',
+      targetMemberId: selectedRecipient ? selectedRecipient.uid || selectedRecipient.id : 'all',
       targetMemberName: selectedRecipient ? selectedRecipient.name : 'Todos los socios',
       targetMemberCode: selectedRecipient ? selectedRecipient.memberCode : undefined,
       coachId: activeCoach.id,
@@ -817,11 +932,23 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
       cardioBlock,
     };
 
+    const videosInCreated = countRoutineVideos(createdRoutine);
     onSendCoachRoutine(createdRoutine);
+    if (selectedRecipient) {
+      void dispatchRoutineCardToRecipientChat(createdRoutine, selectedRecipient);
+    }
     setFormSuccess(
       selectedRecipient
-        ? `Rutina ${frequency.toLowerCase()} «${createdRoutine.title}» enviada exclusivamente a ${selectedRecipient.name} (${selectedRecipient.memberCode}) por Coach ${activeCoach.name}.`
-        : `Rutina general «${createdRoutine.title}» publicada para todos los socios por Coach ${activeCoach.name}.`
+        ? `Rutina ${frequency.toLowerCase()} «${createdRoutine.title}»${
+            videosInCreated > 0
+              ? ` con ${videosInCreated} vídeo${videosInCreated === 1 ? '' : 's'} Toro`
+              : ''
+          } enviada a ${selectedRecipient.name} (${selectedRecipient.memberCode}) en su Entreno y Chat directo.`
+        : `Rutina general «${createdRoutine.title}»${
+            videosInCreated > 0
+              ? ` (${videosInCreated} vídeo${videosInCreated === 1 ? '' : 's'} Toro)`
+              : ''
+          } publicada para todos los socios por Coach ${activeCoach.name}.`
     );
     setTitle('');
     setCoachMessage('');
@@ -2027,6 +2154,31 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
               />
             </div>
 
+            {/* Quick-Load Toro Video Pack when muscle group has active videos */}
+            {selectedMuscleVideoCount > 0 && (
+              <div className="rounded-xl bg-[#00A8FF]/8 border border-[#00A8FF]/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2 text-xs text-slate-200 min-w-0">
+                  <Video className="w-4 h-4 text-[#33C1FF] shrink-0" aria-hidden="true" />
+                  <span>
+                    <strong className="text-white">{selectedMuscle}</strong> tiene{' '}
+                    <strong className="text-[#33C1FF]">
+                      {selectedMuscleVideoCount} vídeo{selectedMuscleVideoCount === 1 ? '' : 's'} del
+                      Toro Coach
+                    </strong>{' '}
+                    listos para enviar con la rutina.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLoadMuscleVideoPack}
+                  className="min-h-[38px] px-3.5 rounded-lg bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Cargar {selectedMuscleVideoCount === 1 ? 'ejercicio' : `${selectedMuscleVideoCount} ejercicios`} con vídeo
+                </button>
+              </div>
+            )}
+
             {/* Exercise list for selected muscle + equipment */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-80 overflow-y-auto pr-1">
               {exercisesForMuscle.map((machine) => {
@@ -2044,10 +2196,22 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-white leading-snug">{machine.name}</p>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <p className="text-sm font-bold text-white leading-snug truncate">
+                          {machine.name}
+                        </p>
+                        {hasToroVideo && (
+                          <span
+                            title="Incluye vídeo explicativo de 8s del Toro Coach"
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#33C1FF] shrink-0 whitespace-nowrap"
+                          >
+                            <Video className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Vídeo</span>
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-[#33C1FF] mt-0.5">
                         {normalizeEquipmentCategory(machine.category)} · {machine.code}
-                        {hasToroVideo ? ' · Vídeo Toro 8s' : ''}
                       </p>
                       {machine.maxLoad && (
                         <p className="text-[11px] text-slate-400 truncate mt-0.5">
@@ -2294,6 +2458,25 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 messages={directMessages}
                 onSendMessage={onSendDirectMessage}
                 availableRoutines={coachRoutines}
+                onShareRoutineToMember={(routine) => {
+                  const targetUid =
+                    activeChatMemberRecord?.uid || activeChatContact.threadMemberId;
+                  if (
+                    routine.targetMemberId &&
+                    routine.targetMemberId !== 'all' &&
+                    routine.targetMemberId !== targetUid
+                  ) {
+                    onSendCoachRoutine({
+                      ...routine,
+                      id: `routine_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                      targetMemberId: targetUid,
+                      targetMemberName: activeChatContact.name,
+                      targetMemberCode: activeChatContact.memberCode,
+                      sentAt: 'Hoy',
+                      isNew: true,
+                    });
+                  }
+                }}
                 isInterlocutorOnline={activeChatContact.isCloud}
                 isCloudConnected={Boolean(authUser && isLiveAdmin)}
                 cloudStatusHint={
@@ -2322,11 +2505,14 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                     ? `Rutina para ${selectedRecipient.name}`
                     : 'Plantilla para todos los socios'}
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  {draftExercises.length} ejercicios de fuerza
-                  {cardioEnabled ? ` + ${cardioMinutes} min cardio` : ''} · Firma Coach{' '}
-                  {activeCoach.name}
-                </p>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 mt-0.5">
+                  <span>
+                    {draftExercises.length} ejercicios de fuerza
+                    {cardioEnabled ? ` + ${cardioMinutes} min cardio` : ''} · Firma Coach{' '}
+                    {activeCoach.name}
+                  </span>
+                  <RoutineVideoSymbol count={draftVideoCount} compact />
+                </div>
               </div>
               <Dumbbell className="w-5 h-5 text-[#00A8FF] shrink-0 mt-1" />
             </div>
@@ -2375,13 +2561,22 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
               <div className="divide-y divide-white/8 border-t border-b border-white/8">
                 {draftExercises.map((ex, idx) => {
                   const machine = getMachineByCode(ex.machineCode);
+                  const hasVideo = Boolean(getExerciseVideoByCode(ex.machineCode));
                   return (
                     <div key={`${ex.machineCode}-${idx}`} className="py-3 space-y-1.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="text-sm font-bold text-white leading-snug">
-                            {idx + 1}. {ex.exerciseName ?? machine?.name ?? ex.machineCode}
-                          </p>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <p className="text-sm font-bold text-white leading-snug truncate">
+                              {idx + 1}. {ex.exerciseName ?? machine?.name ?? ex.machineCode}
+                            </p>
+                            {hasVideo && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#33C1FF] shrink-0 whitespace-nowrap">
+                                <Video className="w-3 h-3" aria-hidden="true" />
+                                Vídeo 8s
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs text-[#33C1FF]">
                             {ex.muscleGroup ?? machine?.muscleGroup} ·{' '}
                             {ex.equipmentType ??
@@ -2520,34 +2715,75 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
               </p>
             ) : (
               <div className="divide-y divide-white/8 border-t border-white/8 max-h-96 overflow-y-auto pr-1">
-                {visibleHistoryRoutines.map((routine) => (
-                  <div key={routine.id} className="py-3.5 space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
-                      <span className="font-semibold text-[#33C1FF]">
-                        {routine.frequency} · Coach {routine.coachName}
-                      </span>
-                      <span className="text-slate-400">{routine.sentAt}</span>
+                {visibleHistoryRoutines.map((routine) => {
+                  const videoCount = countRoutineVideos(routine);
+                  const justSent = historySentNoticeId === routine.id;
+                  return (
+                    <div key={routine.id} className="py-3.5 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-semibold text-[#33C1FF]">
+                            {routine.frequency} · Coach {routine.coachName}
+                          </span>
+                          <RoutineVideoSymbol count={videoCount} compact />
+                        </div>
+                        <span className="text-slate-400">{routine.sentAt}</span>
+                      </div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-sm font-bold text-white leading-snug">
+                            {routine.title}
+                          </p>
+                          <p className="text-xs text-emerald-300 font-medium">
+                            Para:{' '}
+                            {routine.targetMemberName
+                              ? `${routine.targetMemberName}${routine.targetMemberCode ? ` (${routine.targetMemberCode})` : ''}`
+                              : 'Todos los socios'}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-400">
+                            {routine.exercises.length} ejercicios
+                            {routine.cardioBlock?.enabled
+                              ? ` + ${routine.cardioBlock.durationMin}m cardio`
+                              : ''}{' '}
+                            ·{' '}
+                            {routine.exercises
+                              .slice(0, 2)
+                              .map(
+                                (ex) =>
+                                  ex.exerciseName ??
+                                  getMachineByCode(ex.machineCode)?.name ??
+                                  ex.machineCode
+                              )
+                              .join(' · ')}
+                          </p>
+                        </div>
+                        {selectedRecipient && (
+                          <button
+                            type="button"
+                            onClick={() => void handleSendHistoryRoutineToRecipient(routine)}
+                            className={`min-h-[36px] px-3 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer transition-colors ${
+                              justSent
+                                ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-300'
+                                : 'bg-[#00A8FF]/14 hover:bg-[#00A8FF] border border-[#00A8FF]/40 text-[#33C1FF] hover:text-[#04070D]'
+                            }`}
+                          >
+                            {justSent ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                Enviada
+                              </>
+                            ) : (
+                              <>
+                                <Send className="w-3 h-3" />
+                                Enviar a {selectedRecipient.name.split(' ')[0]}
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <p className="text-sm font-bold text-white">{routine.title}</p>
-                    <p className="text-xs text-emerald-300 font-medium">
-                      Para:{' '}
-                      {routine.targetMemberName
-                        ? `${routine.targetMemberName}${routine.targetMemberCode ? ` (${routine.targetMemberCode})` : ''}`
-                        : 'Todos los socios'}
-                    </p>
-                    <p className="text-[11px] font-mono text-slate-400">
-                      {routine.exercises.length} ejercicios
-                      {routine.cardioBlock?.enabled
-                        ? ` + ${routine.cardioBlock.durationMin}m cardio`
-                        : ''}{' '}
-                      ·{' '}
-                      {routine.exercises
-                        .slice(0, 2)
-                        .map((ex) => ex.exerciseName ?? getMachineByCode(ex.machineCode)?.name ?? ex.machineCode)
-                        .join(' · ')}
-                    </p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>

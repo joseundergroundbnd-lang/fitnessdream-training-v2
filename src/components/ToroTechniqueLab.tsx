@@ -1,13 +1,19 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { ChevronRight, Film, MoveHorizontal, Play, Plus, Volume2 } from 'lucide-react';
+import { BookOpen, ChevronRight, MoveHorizontal, Play, Plus, X } from 'lucide-react';
 import ReadingMorphCard from './ui/reading-morph-card';
+import {
+  FrostedFolderLookbook,
+  type FolderSheet,
+} from './ui/frosted-folder-lookbook';
 import {
   EXERCISE_VIDEOS,
   MUSCLE_GROUP_VIDEO_SHOWCASES,
+  buildFolderSheetsForGroup,
   buildMuscleGroupMorphScenes,
   getExerciseVideosByMuscleGroup,
   getPlannedExercisesForGroup,
   type ExerciseVideoAsset,
+  type PlannedGroupExerciseItem,
 } from '../data/exerciseVideos';
 
 interface ToroTechniqueLabProps {
@@ -20,22 +26,61 @@ export const ToroTechniqueLab: React.FC<ToroTechniqueLabProps> = ({
   onAddExerciseToWorkout,
 }) => {
   const [selectedGroupIdx, setSelectedGroupIdx] = useState<number>(0);
+  const [folderOpen, setFolderOpen] = useState<boolean>(false);
+  const [selectedPendingExercise, setSelectedPendingExercise] =
+    useState<PlannedGroupExerciseItem | null>(null);
   const galleryRef = useRef<HTMLDivElement>(null);
 
   const morphScenes = useMemo(() => buildMuscleGroupMorphScenes(), []);
-  const activeGroup = MUSCLE_GROUP_VIDEO_SHOWCASES[selectedGroupIdx] ?? MUSCLE_GROUP_VIDEO_SHOWCASES[0];
+  const activeGroup =
+    MUSCLE_GROUP_VIDEO_SHOWCASES[selectedGroupIdx] ?? MUSCLE_GROUP_VIDEO_SHOWCASES[0];
+
   const groupExercises = useMemo(
     () => getPlannedExercisesForGroup(activeGroup),
     [activeGroup]
   );
+
+  const folderSheets = useMemo(
+    () => buildFolderSheetsForGroup(activeGroup),
+    [activeGroup]
+  );
+
   const readyCountInGroup = useMemo(
     () => groupExercises.filter((item) => Boolean(item.video)).length,
     [groupExercises]
   );
 
-  const scrollToGallery = () => {
+  const handleSelectGroup = (idx: number) => {
+    setSelectedGroupIdx(idx);
+    setSelectedPendingExercise(null);
+    setFolderOpen(false);
+  };
+
+  const openAndScrollToNotebook = () => {
+    setFolderOpen(true);
     galleryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+
+  const handleSelectSheet = (_sheet: FolderSheet, idx: number) => {
+    const item = groupExercises[idx];
+    if (!item) return;
+    if (item.video) {
+      setSelectedPendingExercise(null);
+      onOpenVideo(item.video);
+    } else {
+      setSelectedPendingExercise(item);
+    }
+  };
+
+  const handleQuickAddSheet = (_sheet: FolderSheet, idx: number) => {
+    const item = groupExercises[idx];
+    if (!item || !onAddExerciseToWorkout) return;
+    onAddExerciseToWorkout(item.code);
+  };
+
+  const folderIndexLabel = `${String(selectedGroupIdx + 1).padStart(2, '0')} / ${String(
+    MUSCLE_GROUP_VIDEO_SHOWCASES.length
+  ).padStart(2, '0')}`;
 
   return (
     <section className="space-y-6" aria-label="Técnica Toro Coach · Sala de Ejecución">
@@ -46,11 +91,11 @@ export const ToroTechniqueLab: React.FC<ToroTechniqueLabProps> = ({
             Técnica Toro Coach · Sala de Ejecución FitnessDreams
           </p>
           <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight mt-0.5">
-            Elige grupo muscular y domina cada ejercicio en 8 segundos
+            Elige grupo muscular y abre el cuaderno del Toro Coach
           </h2>
         </div>
         <p className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
-          {EXERCISE_VIDEOS.length} vídeos activos · {MUSCLE_GROUP_VIDEO_SHOWCASES.length} grupos musculares
+          {EXERCISE_VIDEOS.length} vídeos activos · {MUSCLE_GROUP_VIDEO_SHOWCASES.length} cuadernos musculares
         </p>
       </div>
 
@@ -61,8 +106,8 @@ export const ToroTechniqueLab: React.FC<ToroTechniqueLabProps> = ({
           <ReadingMorphCard
             scenes={morphScenes}
             activeIndex={selectedGroupIdx}
-            onSceneChange={(_scene, idx) => setSelectedGroupIdx(idx)}
-            onResume={scrollToGallery}
+            onSceneChange={(_scene, idx) => handleSelectGroup(idx)}
+            onResume={openAndScrollToNotebook}
             alwaysShowNav
             enableHorizontalGestures
             width="100%"
@@ -78,8 +123,7 @@ export const ToroTechniqueLab: React.FC<ToroTechniqueLabProps> = ({
               </span>
             </span>
             <span className="font-mono tabular-nums font-bold text-[#33C1FF] shrink-0">
-              {String(selectedGroupIdx + 1).padStart(2, '0')} /{' '}
-              {String(MUSCLE_GROUP_VIDEO_SHOWCASES.length).padStart(2, '0')}
+              {folderIndexLabel}
             </span>
           </div>
         </div>
@@ -89,7 +133,7 @@ export const ToroTechniqueLab: React.FC<ToroTechniqueLabProps> = ({
           <div className="space-y-1">
             <p className="text-xs font-semibold text-[#33C1FF]">Grupos musculares</p>
             <p className="text-sm text-slate-400">
-              Toca cualquier grupo para girar la tarjeta y abrir sus vídeos del Toro Coach.
+              Toca un grupo para ver la portada de su cuaderno con el Toro Coach y desplegar sus 4 ejercicios.
             </p>
           </div>
 
@@ -108,7 +152,7 @@ export const ToroTechniqueLab: React.FC<ToroTechniqueLabProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={isSelected}
-                  onClick={() => setSelectedGroupIdx(idx)}
+                  onClick={() => handleSelectGroup(idx)}
                   className={`w-full min-h-[48px] px-3 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                     isSelected
                       ? 'bg-[#00A8FF]/12 text-white'
@@ -149,160 +193,123 @@ export const ToroTechniqueLab: React.FC<ToroTechniqueLabProps> = ({
 
           <button
             type="button"
-            onClick={scrollToGallery}
+            onClick={openAndScrollToNotebook}
             className="w-full min-h-[44px] rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Play className="w-4 h-4 fill-current" />
+            <BookOpen className="w-4 h-4" />
             {readyCountInGroup > 0
-              ? `Explorar vídeos de ${activeGroup.headline} (${readyCountInGroup})`
-              : `Ver ejercicios planificados de ${activeGroup.headline}`}
+              ? `Abrir cuaderno de ${activeGroup.headline} (${readyCountInGroup} vídeos)`
+              : `Abrir cuaderno de ${activeGroup.headline}`}
           </button>
         </div>
       </div>
 
-      {/* Selected Muscle Group Video Gallery */}
+      {/* Selected Muscle Group Interactive Notebook (FrostedFolderLookbook) */}
       <div
         ref={galleryRef}
-        className="rounded-2xl bg-[#0D1119] border border-white/10 p-5 sm:p-6 space-y-5 scroll-mt-24"
+        className="rounded-2xl bg-[#0D1119] border border-white/10 p-4 sm:p-6 space-y-4 scroll-mt-24"
       >
-        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/8 pb-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <p className="text-xs font-semibold text-[#33C1FF]">
-              Grupo seleccionado · {activeGroup.headline}
+              Cuaderno Técnico Toro · {activeGroup.headline}
             </p>
             <h3 className="text-xl sm:text-2xl font-bold text-white mt-0.5">
-              Ejercicios de {activeGroup.headline} con el Toro Coach
+              {folderOpen
+                ? `4 ejercicios de ${activeGroup.headline} — toca cualquier lámina para ver el vídeo`
+                : `Toca la portada del cuaderno de ${activeGroup.headline} para desplegar los vídeos`}
             </h3>
           </div>
           <p className="text-xs text-slate-400 font-mono tabular-nums">
-            {readyCountInGroup} de {groupExercises.length} vídeos disponibles con audio
+            {readyCountInGroup} de {groupExercises.length} vídeos activos con audio
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {groupExercises.map((item, idx) => {
-            const video = item.video;
+        <FrostedFolderLookbook
+          key={activeGroup.id}
+          title={activeGroup.headline}
+          subtitle={
+            readyCountInGroup > 0
+              ? `${readyCountInGroup}/${groupExercises.length} vídeos activos · 8s con audio`
+              : `${groupExercises.length} ejercicios planificados · En rodaje`
+          }
+          line="Técnica Toro · Sala Telju"
+          footer="Benidorm · Club"
+          wordmark="TORO"
+          coverImage={activeGroup.coverImage}
+          coverObjectPosition={activeGroup.objectPosition}
+          folderIndex={folderIndexLabel}
+          sheets={folderSheets}
+          open={folderOpen}
+          onOpenChange={(nextOpen) => {
+            setFolderOpen(nextOpen);
+            if (!nextOpen) setSelectedPendingExercise(null);
+          }}
+          onSelectSheet={handleSelectSheet}
+          onQuickAddSheet={onAddExerciseToWorkout ? handleQuickAddSheet : undefined}
+          openLabel={
+            readyCountInGroup > 0
+              ? `Abrir cuaderno · ${readyCountInGroup} vídeos`
+              : `Abrir cuaderno · ${activeGroup.headline}`
+          }
+          closeLabel="Cerrar cuaderno"
+          height="clamp(510px, 66svh, 640px)"
+        />
 
-            if (video) {
-              return (
-                <article
-                  key={item.code}
-                  className="rounded-2xl bg-[#06080D] border border-white/10 hover:border-[#00A8FF]/50 transition-colors overflow-hidden flex flex-col justify-between"
+        {/* Selected Pending-Video Exercise Cue Drawer (when tapping a sheet awaiting MP4 upload) */}
+        {selectedPendingExercise && (
+          <div className="rounded-xl bg-[#070B12] border border-[#00A8FF]/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 text-xs font-mono text-[#33C1FF]">
+                <span className="font-bold">{selectedPendingExercise.code}</span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="text-slate-400 truncate">{selectedPendingExercise.equipmentLabel}</span>
+              </div>
+              <p className="text-base font-bold text-white">{selectedPendingExercise.name}</p>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Indicaciones Toro Coach: {selectedPendingExercise.tip}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {onAddExerciseToWorkout && (
+                <button
+                  type="button"
+                  onClick={() => onAddExerciseToWorkout(selectedPendingExercise.code)}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  {/* Vertical 9:16 Video Preview */}
-                  <button
-                    type="button"
-                    onClick={() => onOpenVideo(video)}
-                    aria-label={`Reproducir vídeo de ${video.title}`}
-                    className="group relative w-full aspect-[9/14] bg-black overflow-hidden text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00A8FF]"
-                  >
-                    <video
-                      src={`${video.videoUrl}#t=0.4`}
-                      muted
-                      playsInline
-                      preload="metadata"
-                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#06080D] via-[#06080D]/25 to-black/20" />
-
-                    {/* Center Play Affordance */}
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <span className="w-13 h-13 rounded-full bg-[#06080D]/75 group-hover:bg-[#00A8FF] border border-white/25 group-hover:border-[#00A8FF] text-white group-hover:text-[#04070D] backdrop-blur-md flex items-center justify-center transition-colors shadow-xl">
-                        <Play className="w-5 h-5 fill-current ml-0.5" />
-                      </span>
-                    </div>
-
-                    {/* Top Meta Strip (clean unboxed text over scrim) */}
-                    <div className="absolute top-3 left-3 right-3 flex items-center justify-between text-[11px] font-mono tabular-nums text-white/90">
-                      <span className="font-bold text-[#33C1FF]">
-                        {String(idx + 1).padStart(2, '0')}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-slate-200">
-                        <Volume2 className="w-3 h-3 text-[#33C1FF]" />
-                        {video.durationSec}s
-                      </span>
-                    </div>
-
-                    {/* Bottom Title Over Measured Scrim */}
-                    <div className="absolute bottom-3 left-3.5 right-3.5 space-y-1">
-                      <p className="text-[11px] font-mono text-[#33C1FF] truncate">
-                        {video.machineCode}
-                      </p>
-                      <h4 className="text-base font-bold text-white leading-snug line-clamp-2">
-                        {video.title}
-                      </h4>
-                    </div>
-                  </button>
-
-                  {/* Card Footer */}
-                  <div className="p-3.5 space-y-3 flex-1 flex flex-col justify-between">
-                    <p className="text-xs text-slate-400 leading-relaxed line-clamp-3">
-                      {video.coachCue}
-                    </p>
-
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => onOpenVideo(video)}
-                        className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] text-[#04070D] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        Ver técnica
-                      </button>
-                      {onAddExerciseToWorkout && (
-                        <button
-                          type="button"
-                          onClick={() => onAddExerciseToWorkout(video.machineCode)}
-                          aria-label={`Añadir ${video.title} a mi entreno`}
-                          title="Añadir a mi entreno"
-                          className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl bg-white/6 hover:bg-white/12 border border-white/10 text-white inline-flex items-center justify-center transition-colors cursor-pointer"
-                        >
-                          <Plus className="w-4 h-4 text-[#33C1FF]" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              );
-            }
-
-            // Planned exercise awaiting video upload
-            return (
-              <article
-                key={item.code}
-                className="rounded-2xl bg-[#06080D] border border-white/8 p-4 flex flex-col justify-between gap-4"
+                  <Plus className="w-3.5 h-3.5" />
+                  Añadir a mi entreno
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedPendingExercise(null)}
+                aria-label="Cerrar ficha técnica"
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 inline-flex items-center justify-center transition-colors cursor-pointer"
               >
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between text-xs font-mono text-slate-500">
-                    <span>{String(idx + 1).padStart(2, '0')}</span>
-                    <span className="inline-flex items-center gap-1 text-slate-400">
-                      <Film className="w-3.5 h-3.5 text-slate-500" />
-                      En rodaje
-                    </span>
-                  </div>
-                  <div>
-                    <p className="text-[11px] font-mono text-[#33C1FF]">{item.equipmentLabel}</p>
-                    <h4 className="text-base font-bold text-white leading-snug mt-1">
-                      {item.name}
-                    </h4>
-                  </div>
-                  <p className="text-xs text-slate-400 leading-relaxed">{item.tip}</p>
-                </div>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
-                {onAddExerciseToWorkout && (
-                  <button
-                    type="button"
-                    onClick={() => onAddExerciseToWorkout(item.code)}
-                    className="w-full min-h-[40px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200 hover:text-white inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5 text-[#33C1FF]" />
-                    Añadir a mi entreno
-                  </button>
-                )}
-              </article>
-            );
-          })}
-        </div>
+        {/* Quick Direct Access Bar for Active Videos (accessible & fast on mobile) */}
+        {readyCountInGroup > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/8 text-xs text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <Play className="w-3.5 h-3.5 text-[#33C1FF]" />
+              Consejo: toca cualquier lámina abierta para reproducir el vídeo con voz del Toro Coach en pantalla completa.
+            </span>
+            <button
+              type="button"
+              onClick={() => setFolderOpen((prev) => !prev)}
+              className="text-[#33C1FF] hover:text-white font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {folderOpen ? 'Cerrar cuaderno' : 'Desplegar las 4 láminas'}
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );
