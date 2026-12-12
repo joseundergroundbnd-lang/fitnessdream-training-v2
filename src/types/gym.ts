@@ -517,6 +517,8 @@ export interface DirectMessage {
   audioUrl?: string;
   audioDurationSec?: number;
   audioLabel?: string;
+  attachmentUrl?: string;
+  createdAtMs?: number;
   timestampLabel: string;
   topicTag?: MessageTopicTag;
 }

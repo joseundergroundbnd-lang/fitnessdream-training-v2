@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Play,
   Plus,
+  Search,
   Send,
   Sparkles,
   Timer,
@@ -38,6 +39,12 @@ import type {
 } from '../types/gym';
 import type { NotificationPermissionState } from '../utils/notifications';
 import { CoachMessageThread, type SendDirectMessageResult } from './CoachMessageThread';
+import { MemberAvatar } from './MemberPhotoTools';
+import {
+  buildMemberConversationList,
+  loadChatReadMarkers,
+  saveChatReadMarker,
+} from '../utils/chatSystem';
 import {
   calculateBarbellPlates,
   calculateEstimated1RM,
@@ -69,6 +76,7 @@ interface WorkoutViewProps {
     durationMin: number;
   }) => void;
   todayCompletedWorkouts?: CompletedWorkout[];
+  allCompletedWorkouts?: CompletedWorkout[];
   onViewTodayInRing?: () => void;
   activeCoach: CoachProfile;
   onSelectCoach: (coachId: string) => void;
@@ -97,6 +105,7 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
   onUpdateExercises,
   onFinishWorkout,
   todayCompletedWorkouts = [],
+  allCompletedWorkouts,
   onViewTodayInRing,
   activeCoach,
   onSelectCoach,
@@ -121,6 +130,22 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
     requestedSubtab === 'mensajes' ? 'chat' : 'rutinas'
   );
   const [selectedCoachWindowOpen, setSelectedCoachWindowOpen] = useState<boolean>(true);
+  const [memberReadMarkers, setMemberReadMarkers] = useState<Record<string, string>>(() =>
+    loadChatReadMarkers()
+  );
+  const [memberChatSearch, setMemberChatSearch] = useState('');
+  const [memberChatFilter, setMemberChatFilter] = useState<'all' | 'unread'>('all');
+  const [activeChatTargetId, setActiveChatTargetId] = useState<string>(activeCoach.id);
+  const [mobileMemberChatOpen, setMobileMemberChatOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (coachWindowTab === 'recepcion') {
+      setActiveChatTargetId(RECEPTION_CHAT_PROFILE.id);
+    } else if (activeChatTargetId !== RECEPTION_CHAT_PROFILE.id) {
+      setActiveChatTargetId(activeCoach.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeCoach.id, coachWindowTab]);
 
   useEffect(() => {
     if (!requestedSubtab) return;
@@ -1186,126 +1211,336 @@ export const WorkoutView: React.FC<WorkoutViewProps> = ({
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={coachWindowTab === 'chat'}
+                    aria-selected={coachWindowTab === 'chat' || coachWindowTab === 'recepcion'}
                     onClick={() => setCoachWindowTab('chat')}
                     className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
-                      coachWindowTab === 'chat'
+                      coachWindowTab === 'chat' || coachWindowTab === 'recepcion'
                         ? 'bg-[#00A8FF] text-[#04070D]'
                         : 'text-slate-300 hover:text-white'
                     }`}
                   >
-                    Chat Coach
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={coachWindowTab === 'recepcion'}
-                    onClick={() => setCoachWindowTab('recepcion')}
-                    className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
-                      coachWindowTab === 'recepcion'
-                        ? 'bg-amber-400 text-[#04070D]'
-                        : 'text-amber-200/90 hover:text-white'
-                    }`}
-                  >
-                    Recepción
+                    Mensajes
                   </button>
                 </div>
               </div>
 
-              <div className="p-5 space-y-5">
-                {/* Quick Request Routine Before Arriving */}
-                <form
-                  onSubmit={(e) => void handleSendRoutineRequest(e)}
-                  className="rounded-xl bg-[#06080D] border border-[#00A8FF]/30 p-4 space-y-3"
-                >
-                  <p className="text-xs font-bold text-[#33C1FF] flex items-center gap-1.5">
-                    <Sparkles className="w-4 h-4" />
-                    Pedir rutina personal a {activeCoach.name.split(' ')[0]} para cuando llegues
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
-                    <select
-                      aria-label="Grupo o enfoque de rutina"
-                      value={routineRequestFocus}
-                      onChange={(e) => setRoutineRequestFocus(e.target.value)}
-                      className="sm:col-span-5 min-h-[42px] rounded-xl bg-[#0D121B] border border-white/12 px-3 text-xs text-white focus:outline-none focus:border-[#00A8FF]"
-                    >
-                      <option value="Tren Superior · Telju">Tren Superior · Máquinas Telju</option>
-                      <option value="Glúteo y Pierna · Telju">Glúteo y Pierna · Telju</option>
-                      <option value="Full Body 45 min">Full Body 45 min</option>
-                      <option value="Pecho, Hombro y Tríceps">Pecho, Hombro y Tríceps</option>
-                      <option value="Espalda y Bíceps">Espalda y Bíceps</option>
-                      <option value="Cardio + Core">Cardio + Core</option>
-                    </select>
-                    <select
-                      aria-label="Cuándo llegas al gimnasio"
-                      value={routineRequestArrival}
-                      onChange={(e) => setRoutineRequestArrival(e.target.value)}
-                      className="sm:col-span-4 min-h-[42px] rounded-xl bg-[#0D121B] border border-white/12 px-3 text-xs text-white focus:outline-none focus:border-[#00A8FF]"
-                    >
-                      <option value="en 15 minutos">Llego en 15 min</option>
-                      <option value="en 30 minutos">Llego en 30 min</option>
-                      <option value="en 1 hora">Llego en 1 hora</option>
-                      <option value="esta tarde">Voy esta tarde</option>
-                      <option value="mañana por la mañana">Voy mañana</option>
-                    </select>
-                    <button
-                      type="submit"
-                      disabled={sendingRequest}
-                      className="sm:col-span-3 min-h-[42px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-50 text-[#04070D] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      Pedir rutina
-                    </button>
-                  </div>
-                  {routineRequestSent && (
-                    <p role="status" className="text-xs font-semibold text-emerald-300">
-                      {routineRequestSent}
+              <div className="p-4 sm:p-5 space-y-5">
+                {/* Quick Request Routine Before Arriving (shown in Rutinas view) */}
+                {coachWindowTab === 'rutinas' && (
+                  <form
+                    onSubmit={(e) => void handleSendRoutineRequest(e)}
+                    className="rounded-xl bg-[#06080D] border border-[#00A8FF]/30 p-4 space-y-3"
+                  >
+                    <p className="text-xs font-bold text-[#33C1FF] flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4" />
+                      Pedir rutina personal a {activeCoach.name.split(' ')[0]} para cuando llegues
                     </p>
-                  )}
-                </form>
-
-                {/* Tab A: Direct Chat & Voice Audio with Selected Coach */}
-                {coachWindowTab === 'chat' && (
-                  <CoachMessageThread
-                    viewerRole="member"
-                    coach={activeCoach}
-                    memberId="current-user"
-                    memberName={profile.name}
-                    memberAvatar={profile.avatarUrl}
-                    messages={directMessages}
-                    onSendMessage={onSendDirectMessage}
-                    isCloudConnected={Boolean(authUser)}
-                    onConnectGoogle={onSignInGoogle}
-                    notificationPermission={notificationPermission}
-                    onRequestNotificationPermission={onRequestNotificationPermission}
-                    onTestNotification={onTestNotification}
-                  />
-                )}
-
-                {/* Tab A2: General Reception Chat (Dudas, cuotas, pases — NO rutinas) */}
-                {coachWindowTab === 'recepcion' && (
-                  <div className="space-y-3">
-                    <div className="rounded-xl bg-amber-950/30 border border-amber-400/35 px-4 py-3 text-xs text-amber-100">
-                      <strong className="text-amber-300">Recepción FitnessDreams:</strong> escríbenos
-                      aquí para dudas de cuotas, pases de cortesía, horarios o taquillas. Para rutinas usa la
-                      pestaña de tu Coach.
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                      <select
+                        aria-label="Grupo o enfoque de rutina"
+                        value={routineRequestFocus}
+                        onChange={(e) => setRoutineRequestFocus(e.target.value)}
+                        className="sm:col-span-5 min-h-[42px] rounded-xl bg-[#0D121B] border border-white/12 px-3 text-xs text-white focus:outline-none focus:border-[#00A8FF]"
+                      >
+                        <option value="Tren Superior · Telju">Tren Superior · Máquinas Telju</option>
+                        <option value="Glúteo y Pierna · Telju">Glúteo y Pierna · Telju</option>
+                        <option value="Full Body 45 min">Full Body 45 min</option>
+                        <option value="Pecho, Hombro y Tríceps">Pecho, Hombro y Tríceps</option>
+                        <option value="Espalda y Bíceps">Espalda y Bíceps</option>
+                        <option value="Cardio + Core">Cardio + Core</option>
+                      </select>
+                      <select
+                        aria-label="Cuándo llegas al gimnasio"
+                        value={routineRequestArrival}
+                        onChange={(e) => setRoutineRequestArrival(e.target.value)}
+                        className="sm:col-span-4 min-h-[42px] rounded-xl bg-[#0D121B] border border-white/12 px-3 text-xs text-white focus:outline-none focus:border-[#00A8FF]"
+                      >
+                        <option value="en 15 minutos">Llego en 15 min</option>
+                        <option value="en 30 minutos">Llego en 30 min</option>
+                        <option value="en 1 hora">Llego en 1 hora</option>
+                        <option value="esta tarde">Voy esta tarde</option>
+                        <option value="mañana por la mañana">Voy mañana</option>
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={sendingRequest}
+                        className="sm:col-span-3 min-h-[42px] px-4 rounded-xl bg-[#00A8FF] hover:bg-[#33C1FF] disabled:opacity-50 text-[#04070D] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        Pedir rutina
+                      </button>
                     </div>
-                    <CoachMessageThread
-                      viewerRole="member"
-                      coach={RECEPTION_CHAT_PROFILE}
-                      memberId="current-user"
-                      memberName={profile.name}
-                      memberAvatar={profile.avatarUrl}
-                      messages={directMessages}
-                      onSendMessage={onSendDirectMessage}
-                      isCloudConnected={Boolean(authUser)}
-                      onConnectGoogle={onSignInGoogle}
-                      notificationPermission={notificationPermission}
-                      onRequestNotificationPermission={onRequestNotificationPermission}
-                      onTestNotification={onTestNotification}
-                    />
-                  </div>
+                    {routineRequestSent && (
+                      <p role="status" className="text-xs font-semibold text-emerald-300">
+                        {routineRequestSent}
+                      </p>
+                    )}
+                  </form>
                 )}
+
+                {/* Tab A: Unified Member Messaging Hub (All Real Coaches + Recepción) */}
+                {(coachWindowTab === 'chat' || coachWindowTab === 'recepcion') && (() => {
+                  const allConversations = buildMemberConversationList({
+                    coaches: COACH_TEAM,
+                    receptionProfile: RECEPTION_CHAT_PROFILE,
+                    directMessages,
+                    memberId: 'current-user',
+                    onDutyCoachId: onDutyInfo.onDutyCoachId,
+                    readMarkers: memberReadMarkers,
+                  });
+                  const totalUnread = allConversations.reduce(
+                    (sum, item) => sum + item.unreadCount,
+                    0
+                  );
+                  const searchQ = memberChatSearch.trim().toLowerCase();
+                  const filteredConversations = allConversations.filter((item) => {
+                    if (memberChatFilter === 'unread' && item.unreadCount === 0) return false;
+                    if (!searchQ) return true;
+                    return (
+                      item.coach.name.toLowerCase().includes(searchQ) ||
+                      item.coach.role.toLowerCase().includes(searchQ) ||
+                      item.latestPreview.toLowerCase().includes(searchQ)
+                    );
+                  });
+                  const activeConversation =
+                    allConversations.find((item) => item.coach.id === activeChatTargetId) ||
+                    allConversations[0];
+                  const memberCompleted = allCompletedWorkouts ?? todayCompletedWorkouts;
+
+                  return (
+                    <div className="rounded-2xl bg-[#0A0E16] border border-white/10 overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[560px]">
+                      {/* LEFT PANE: CONVERSATIONS INBOX */}
+                      <aside
+                        className={`lg:col-span-4 border-b lg:border-b-0 lg:border-r border-white/8 bg-[#0D1119] flex flex-col ${
+                          mobileMemberChatOpen ? 'hidden lg:flex' : 'flex'
+                        }`}
+                      >
+                        <div className="p-4 border-b border-white/8 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <h4 className="font-display text-base font-bold text-white">
+                                Conversaciones
+                              </h4>
+                              <p className="text-xs text-slate-400">
+                                {totalUnread > 0
+                                  ? `${totalUnread} ${totalUnread === 1 ? 'mensaje nuevo' : 'mensajes nuevos'}`
+                                  : 'Equipo FitnessDreams'}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="relative">
+                            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              type="search"
+                              value={memberChatSearch}
+                              onChange={(e) => setMemberChatSearch(e.target.value)}
+                              placeholder="Buscar entrenador o mensaje..."
+                              aria-label="Buscar conversación"
+                              className="w-full min-h-[40px] pl-9 pr-3 rounded-xl bg-[#06080D] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
+                            />
+                          </div>
+
+                          <div
+                            className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#06080D] border border-white/8"
+                            role="tablist"
+                            aria-label="Filtrar chats"
+                          >
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={memberChatFilter === 'all'}
+                              onClick={() => setMemberChatFilter('all')}
+                              className={`min-h-[34px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                                memberChatFilter === 'all'
+                                  ? 'bg-[#141A26] text-white border border-white/10'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              Todas ({allConversations.length})
+                            </button>
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={memberChatFilter === 'unread'}
+                              onClick={() => setMemberChatFilter('unread')}
+                              className={`min-h-[34px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                                memberChatFilter === 'unread'
+                                  ? 'bg-[#00A8FF] text-[#04070D] font-bold'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              <span>No leídos</span>
+                              {totalUnread > 0 && (
+                                <span
+                                  className={`font-mono tabular-nums text-[11px] ${
+                                    memberChatFilter === 'unread'
+                                      ? 'text-[#04070D]'
+                                      : 'text-[#33C1FF]'
+                                  }`}
+                                >
+                                  {totalUnread}
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto max-h-[480px] divide-y divide-white/[0.04]">
+                          {filteredConversations.length === 0 ? (
+                            <div className="py-10 px-4 text-center space-y-1">
+                              <p className="text-sm font-semibold text-white">Sin resultados</p>
+                              <p className="text-xs text-slate-400">
+                                {memberChatFilter === 'unread'
+                                  ? 'Estás al día con todos tus mensajes.'
+                                  : 'No hay conversaciones que coincidan.'}
+                              </p>
+                            </div>
+                          ) : (
+                            filteredConversations.map((conv) => {
+                              const isSelected = activeConversation?.coach.id === conv.coach.id;
+                              const hasUnread = conv.unreadCount > 0;
+                              return (
+                                <button
+                                  key={conv.coach.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveChatTargetId(conv.coach.id);
+                                    if (!conv.isReception) {
+                                      onSelectCoach(conv.coach.id);
+                                      setCoachWindowTab('chat');
+                                    }
+                                    setMobileMemberChatOpen(true);
+                                  }}
+                                  aria-pressed={isSelected}
+                                  className={`w-full px-3.5 py-3 text-left flex items-center gap-3 transition-colors cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-[#00A8FF]/12'
+                                      : hasUnread
+                                        ? 'bg-[#121926]/80 hover:bg-[#162032]'
+                                        : 'hover:bg-white/[0.03]'
+                                  }`}
+                                >
+                                  <div className="relative shrink-0">
+                                    <MemberAvatar
+                                      name={conv.coach.name}
+                                      avatarUrl={conv.coach.avatarUrl}
+                                      size="sm"
+                                      accent="blue"
+                                    />
+                                    {conv.isOnDuty && (
+                                      <span
+                                        className="w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#0D1119] absolute -bottom-0.5 -right-0.5"
+                                        title="En sala ahora"
+                                      />
+                                    )}
+                                  </div>
+
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <p
+                                        className={`text-sm truncate ${
+                                          hasUnread
+                                            ? 'font-bold text-white'
+                                            : 'font-semibold text-slate-200'
+                                        }`}
+                                      >
+                                        {conv.isReception
+                                          ? conv.coach.name
+                                          : `Coach ${conv.coach.name}`}
+                                      </p>
+                                      {conv.latestTimeLabel && (
+                                        <span
+                                          className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                                            hasUnread
+                                              ? 'text-[#33C1FF] font-semibold'
+                                              : 'text-slate-500'
+                                          }`}
+                                        >
+                                          {conv.latestTimeLabel}
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-2">
+                                      <p
+                                        className={`text-xs truncate ${
+                                          hasUnread ? 'text-slate-200 font-medium' : 'text-slate-400'
+                                        }`}
+                                      >
+                                        {conv.latestPreview}
+                                      </p>
+                                      {hasUnread && (
+                                        <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#00A8FF] text-[#04070D] text-[11px] font-mono font-bold tabular-nums flex items-center justify-center shrink-0">
+                                          {conv.unreadCount}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      </aside>
+
+                      {/* RIGHT PANE: ACTIVE CHAT WINDOW */}
+                      <div
+                        className={`lg:col-span-8 flex flex-col bg-[#06080D] ${
+                          mobileMemberChatOpen ? 'flex' : 'hidden lg:flex'
+                        }`}
+                      >
+                        {activeConversation && (
+                          <CoachMessageThread
+                            fillHeight
+                            viewerRole="member"
+                            coach={activeConversation.coach}
+                            chatContext={activeConversation.isReception ? 'reception' : 'coach'}
+                            memberId="current-user"
+                            memberName={profile.name}
+                            memberAvatar={profile.avatarUrl}
+                            messages={directMessages}
+                            onSendMessage={onSendDirectMessage}
+                            availableRoutines={coachRoutines}
+                            onOpenRoutineAction={(routine) => {
+                              onLoadCoachRoutine(routine);
+                              setMode('libre');
+                            }}
+                            activeWorkoutTitle={activeWorkoutTitle}
+                            activeExercises={activeExercises}
+                            completedWorkouts={memberCompleted}
+                            isInterlocutorOnline={activeConversation.isOnDuty}
+                            interlocutorStatusLabel={
+                              activeConversation.isReception
+                                ? 'Cuotas, horarios y gestión del club'
+                                : activeConversation.isOnDuty
+                                  ? 'Disponible ahora en sala'
+                                  : activeConversation.coach.role
+                            }
+                            onBackMobile={() => setMobileMemberChatOpen(false)}
+                            onMarkThreadRead={(lastMsgId) => {
+                              const key = `member__${activeConversation.coach.id}__current-user`;
+                              setMemberReadMarkers((prev) => {
+                                if (prev[key] === lastMsgId) return prev;
+                                return saveChatReadMarker(
+                                  'member',
+                                  activeConversation.coach.id,
+                                  'current-user',
+                                  lastMsgId
+                                );
+                              });
+                            }}
+                            isCloudConnected={Boolean(authUser)}
+                            onConnectGoogle={onSignInGoogle}
+                            notificationPermission={notificationPermission}
+                            onRequestNotificationPermission={onRequestNotificationPermission}
+                            onTestNotification={onTestNotification}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Tab B: All Routines Received */}
                 {coachWindowTab === 'rutinas' && (

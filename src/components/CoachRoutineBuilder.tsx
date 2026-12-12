@@ -86,9 +86,16 @@ import {
   resolveDirectPublicUrl,
 } from '../utils/pwaUtils';
 import { buildCoachChatContacts } from '../utils/messaging';
+import {
+  countUnreadIncomingMessages,
+  extractShortClockFromTimestamp,
+  getChatReadKey,
+  loadChatReadMarkers,
+  saveChatReadMarker,
+} from '../utils/chatSystem';
 import { mergeCoachDirectoryMembers } from '../utils/memberSync';
 import { matchesMemberSearchQuery } from '../utils/accountingLogic';
-import { resolveEffectiveFeeStatus } from '../utils/gymLogic';
+import { getConversationMessages, resolveEffectiveFeeStatus } from '../utils/gymLogic';
 import type { NotificationPermissionState } from '../utils/notifications';
 import { buildMemberDossierSummary } from '../utils/coachInsights';
 import {
@@ -274,6 +281,12 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
 
   // Step 1: Member selection (exclusive recipient OR 'all') + active chat thread selection
   const [memberSearch, setMemberSearch] = useState('');
+  const [chatInboxFilter, setChatInboxFilter] = useState<'all' | 'unread'>('all');
+  const [chatReadMarkers, setChatReadMarkers] = useState<Record<string, string>>(() =>
+    loadChatReadMarkers()
+  );
+  const [mobileChatViewOpen, setMobileChatViewOpen] = useState(false);
+  const [showChatDossierModal, setShowChatDossierModal] = useState(false);
   const [selectedRecipientId, setSelectedRecipientId] = useState<string>(
     () => allDirectoryMembers[0]?.id ?? 'all'
   );
@@ -306,25 +319,63 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
     return chatContacts[0] ?? null;
   }, [chatContacts, selectedChatThreadId, selectedRecipientId]);
 
+  const contactUnreadMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of chatContacts) {
+      const thread = getConversationMessages(directMessages, activeCoach.id, c.threadMemberId);
+      const readKey = getChatReadKey('coach', activeCoach.id, c.threadMemberId);
+      const unread = countUnreadIncomingMessages({
+        threadMessages: thread,
+        viewerRole: 'coach',
+        lastReadMessageId: chatReadMarkers[readKey],
+      });
+      map.set(c.threadMemberId, unread);
+    }
+    return map;
+  }, [chatContacts, directMessages, activeCoach.id, chatReadMarkers]);
+
+  const totalUnreadCoachThreads = useMemo(() => {
+    let count = 0;
+    contactUnreadMap.forEach((n) => {
+      if (n > 0) count += 1;
+    });
+    return count;
+  }, [contactUnreadMap]);
+
   const filteredChatContacts = useMemo(() => {
     const q = memberSearch.trim();
-    if (!q) return chatContacts;
     const qLower = q.toLowerCase();
-    return chatContacts.filter(
-      (c) =>
+    return chatContacts.filter((c) => {
+      if (chatInboxFilter === 'unread') {
+        const unread = contactUnreadMap.get(c.threadMemberId) ?? 0;
+        if (unread === 0 && !c.hasMemberReplyWaiting) return false;
+      }
+      if (!q) return true;
+      return (
         matchesMemberSearchQuery({ name: c.name, memberCode: c.memberCode }, q) ||
-        c.subtitle.toLowerCase().includes(qLower)
-    );
-  }, [chatContacts, memberSearch]);
+        c.subtitle.toLowerCase().includes(qLower) ||
+        c.latestPreview.toLowerCase().includes(qLower)
+      );
+    });
+  }, [chatContacts, memberSearch, chatInboxFilter, contactUnreadMap]);
 
   const handleSelectChatContact = (threadMemberId: string, recipientMemberId: string | null) => {
     setSelectedChatThreadId(threadMemberId);
+    setMobileChatViewOpen(true);
     if (
       recipientMemberId &&
       allDirectoryMembers.some((m) => m.id === recipientMemberId)
     ) {
       setSelectedRecipientId(recipientMemberId);
     }
+  };
+
+  const handleMarkCoachThreadRead = (threadMemberId: string, lastMessageId: string) => {
+    const key = getChatReadKey('coach', activeCoach.id, threadMemberId);
+    setChatReadMarkers((prev) => {
+      if (prev[key] === lastMessageId) return prev;
+      return saveChatReadMarker('coach', activeCoach.id, threadMemberId, lastMessageId);
+    });
   };
 
   const handleQuickAddMember = async (e: React.FormEvent) => {
@@ -1121,154 +1172,348 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
         />
       )}
 
-      {/* LIVE BIDIRECTIONAL COACH <-> REAL MEMBER CHAT & VOICE AUDIO INBOX */}
+      {/* LIVE BIDIRECTIONAL COACH <-> REAL MEMBER MESSAGING WORKSPACE */}
       {portalSection === 'chat' && onSendDirectMessage && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <section className="lg:col-span-4 rounded-2xl bg-[#0D121B] border border-white/10 p-5 space-y-4">
-            <div>
-              <p className="text-xs font-semibold text-[#33C1FF]">
-                Comunicación Directa · Coach {activeCoach.name}
-              </p>
-              <h3 className="text-lg font-bold text-white mt-0.5">
-                Bandeja de Socios (Texto y Audio)
-              </h3>
-              <p className="text-xs text-slate-400 mt-1">
-                Los socios con mensajes recién recibidos aparecen primero. Pulsa cualquiera para
-                escuchar sus audios y responder en directo.
-              </p>
-            </div>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                value={memberSearch}
-                onChange={(e) => setMemberSearch(e.target.value)}
-                placeholder="Buscar socio por nombre o código FD-..."
-                aria-label="Buscar socio para chatear"
-                className="w-full min-h-[42px] pl-10 pr-3.5 rounded-xl bg-[#06080D] border border-white/12 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
-              />
-            </div>
-
-            <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1">
-              {filteredChatContacts.map((contact) => {
-                const isSelected = activeChatContact?.threadMemberId === contact.threadMemberId;
-                const matchedMember = allDirectoryMembers.find(
-                  (m) =>
-                    m.id === contact.recipientMemberId ||
-                    m.uid === contact.threadMemberId ||
-                    (contact.threadMemberId === 'current-user' &&
-                      authUser &&
-                      m.uid === authUser.uid)
-                );
-                const contactAvatar =
-                  matchedMember?.avatarUrl ||
-                  (contact.threadMemberId === 'current-user' ? currentMemberAvatarUrl : null);
-                return (
+        <>
+          {showChatDossierModal && activeChatMemberDossier && (
+            <div
+              className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+              onClick={() => setShowChatDossierModal(false)}
+            >
+              <div
+                className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-2xl bg-[#0D1119] border border-white/12 p-4 space-y-3 shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between px-1">
+                  <h4 className="font-display text-base font-bold text-white">
+                    Ficha del socio
+                  </h4>
                   <button
-                    key={contact.threadMemberId}
                     type="button"
-                    onClick={() =>
-                      handleSelectChatContact(contact.threadMemberId, contact.recipientMemberId)
-                    }
-                    aria-pressed={isSelected}
-                    className={`w-full p-3 rounded-xl border text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#00A8FF]/14 border-[#00A8FF]'
-                        : contact.hasMemberReplyWaiting
-                          ? 'bg-emerald-950/30 border-emerald-500/40 hover:border-emerald-400'
-                          : 'bg-[#06080D] border-white/10 hover:border-white/25'
+                    onClick={() => setShowChatDossierModal(false)}
+                    aria-label="Cerrar ficha del socio"
+                    className="w-9 h-9 rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <CoachMemberDossierCard dossier={activeChatMemberDossier} />
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-2xl bg-[#0A0E16] border border-white/10 overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[600px]">
+            {/* LEFT PANE: CONVERSATIONS LIST */}
+            <aside
+              className={`lg:col-span-4 border-b lg:border-b-0 lg:border-r border-white/8 bg-[#0D1119] flex flex-col ${
+                mobileChatViewOpen ? 'hidden lg:flex' : 'flex'
+              }`}
+            >
+              <div className="p-4 border-b border-white/8 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-white leading-tight">
+                      Mensajes
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Coach {activeCoach.name}
+                      {totalUnreadCoachThreads > 0
+                        ? ` · ${totalUnreadCoachThreads} pendientes`
+                        : ` · ${chatContacts.length} socios`}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Search Input */}
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={memberSearch}
+                    onChange={(e) => setMemberSearch(e.target.value)}
+                    placeholder="Buscar socio o código FD-..."
+                    aria-label="Buscar conversación con socio"
+                    className="w-full min-h-[40px] pl-9 pr-3 rounded-xl bg-[#06080D] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A8FF]"
+                  />
+                </div>
+
+                {/* Filter: Todas / No leídos */}
+                <div
+                  className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#06080D] border border-white/8"
+                  role="tablist"
+                  aria-label="Filtrar conversaciones"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={chatInboxFilter === 'all'}
+                    onClick={() => setChatInboxFilter('all')}
+                    className={`min-h-[34px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                      chatInboxFilter === 'all'
+                        ? 'bg-[#141A26] text-white border border-white/10'
+                        : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <MemberAvatar
-                        name={contact.name}
-                        avatarUrl={contactAvatar}
-                        size="sm"
-                        accent="blue"
-                        onClick={() =>
-                          setLightboxMember({
-                            name: contact.name,
-                            memberCode: contact.memberCode ?? matchedMember?.memberCode,
-                            subtitle: matchedMember?.goal || contact.subtitle,
-                            avatarUrl: contactAvatar,
-                          })
-                        }
-                      />
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-white truncate flex items-center gap-1.5">
-                          {contact.hasMemberReplyWaiting && (
-                            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                          )}
-                          <span className="truncate">{contact.name}</span>
-                          {contact.isCloud ? (
-                            <span className="text-[10px] font-mono text-emerald-300 shrink-0">
-                              · Nube
-                            </span>
-                          ) : contact.isRealMember ? (
-                            <span className="text-[10px] font-mono text-[#33C1FF] shrink-0">
-                              · Alta
-                            </span>
-                          ) : null}
-                        </p>
-                        <p className="text-xs font-mono text-slate-400 truncate">
-                          {contact.latestMessage
-                            ? contact.latestMessage.kind === 'audio'
-                              ? `Audio (${contact.latestMessage.audioDurationSec ?? 5}s) · ${contact.latestMessage.timestampLabel}`
-                              : `${(contact.latestMessage.text || '').slice(0, 36)} · ${contact.latestMessage.timestampLabel}`
-                            : contact.subtitle}
-                        </p>
-                        {contact.otherCoachCount > 0 && contact.activeCoachCount === 0 && (
-                          <p className="text-[10px] text-amber-300 mt-0.5">
-                            Tiene {contact.otherCoachCount} msg con otro coach
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    <span
-                      className={`text-xs font-mono tabular-nums shrink-0 px-2 py-0.5 rounded-md ${
-                        contact.hasMemberReplyWaiting
-                          ? 'bg-emerald-500/20 text-emerald-300 font-bold'
-                          : 'text-[#33C1FF]'
-                      }`}
-                    >
-                      {contact.activeCoachCount}
-                    </span>
+                    Todas ({chatContacts.length})
                   </button>
-                );
-              })}
-            </div>
-          </section>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={chatInboxFilter === 'unread'}
+                    onClick={() => setChatInboxFilter('unread')}
+                    className={`min-h-[34px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      chatInboxFilter === 'unread'
+                        ? 'bg-[#00A8FF] text-[#04070D] font-bold'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <span>No leídos</span>
+                    {totalUnreadCoachThreads > 0 && (
+                      <span
+                        className={`font-mono tabular-nums text-[11px] ${
+                          chatInboxFilter === 'unread' ? 'text-[#04070D]' : 'text-[#33C1FF]'
+                        }`}
+                      >
+                        {totalUnreadCoachThreads}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </div>
 
-          <div className="lg:col-span-8 space-y-4">
-            {activeChatMemberDossier && (
-              <CoachMemberDossierCard dossier={activeChatMemberDossier} compact />
-            )}
-            {activeChatContact && (
-              <CoachMessageThread
-                viewerRole="coach"
-                coach={activeCoach}
-                memberId={activeChatContact.threadMemberId}
-                memberName={activeChatContact.name}
-                memberAvatar={activeChatMemberDossier?.avatarUrl ?? undefined}
-                messages={directMessages}
-                onSendMessage={onSendDirectMessage}
-                isCloudConnected={Boolean(authUser && isLiveAdmin)}
-                cloudStatusHint={
-                  authUser && isLiveAdmin
-                    ? `Conectado como ${authUser.email} · Recibiendo mensajes y audios reales de socios.`
-                    : authUser
-                      ? `Sesión ${authUser.email} sin permisos de Coach. Entra con ${primaryGymEmail} o autoriza este correo en Dirección.`
-                      : `Conecta ${primaryGymEmail} (o una cuenta Coach autorizada) para recibir y responder mensajes reales.`
-                }
-                onConnectGoogle={onSignInGoogle}
-                notificationPermission={notificationPermission}
-                onRequestNotificationPermission={onRequestNotificationPermission}
-                onTestNotification={onTestNotification}
-              />
-            )}
+              {/* Contacts List */}
+              <div className="flex-1 overflow-y-auto max-h-[540px] divide-y divide-white/[0.04]">
+                {filteredChatContacts.length === 0 ? (
+                  <div className="py-12 px-4 text-center space-y-1.5">
+                    <p className="text-sm font-semibold text-white">Sin conversaciones</p>
+                    <p className="text-xs text-slate-400">
+                      {chatInboxFilter === 'unread'
+                        ? 'No tienes mensajes pendientes por leer.'
+                        : 'No hay socios que coincidan con tu búsqueda.'}
+                    </p>
+                  </div>
+                ) : (
+                  filteredChatContacts.map((contact) => {
+                    const isSelected =
+                      activeChatContact?.threadMemberId === contact.threadMemberId;
+                    const matchedMember = allDirectoryMembers.find(
+                      (m) =>
+                        m.id === contact.recipientMemberId ||
+                        m.uid === contact.threadMemberId ||
+                        (contact.threadMemberId === 'current-user' &&
+                          authUser &&
+                          m.uid === authUser.uid)
+                    );
+                    const contactAvatar =
+                      contact.avatarUrl ||
+                      matchedMember?.avatarUrl ||
+                      (contact.threadMemberId === 'current-user'
+                        ? currentMemberAvatarUrl
+                        : null);
+                    const unreadCount = contactUnreadMap.get(contact.threadMemberId) ?? 0;
+                    const isPending = unreadCount > 0 || contact.hasMemberReplyWaiting;
+                    const timeLabel = contact.latestMessage
+                      ? extractShortClockFromTimestamp(contact.latestMessage.timestampLabel)
+                      : '';
+
+                    return (
+                      <button
+                        key={contact.threadMemberId}
+                        type="button"
+                        onClick={() =>
+                          handleSelectChatContact(
+                            contact.threadMemberId,
+                            contact.recipientMemberId
+                          )
+                        }
+                        aria-pressed={isSelected}
+                        className={`w-full px-3.5 py-3 text-left flex items-center gap-3 transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#00A8FF]/12'
+                            : isPending
+                              ? 'bg-[#121926]/80 hover:bg-[#162032]'
+                              : 'hover:bg-white/[0.03]'
+                        }`}
+                      >
+                        <div className="relative shrink-0">
+                          <MemberAvatar
+                            name={contact.name}
+                            avatarUrl={contactAvatar}
+                            size="sm"
+                            accent="blue"
+                            onClick={() =>
+                              setLightboxMember({
+                                name: contact.name,
+                                memberCode: contact.memberCode ?? matchedMember?.memberCode,
+                                subtitle: matchedMember?.goal || contact.subtitle,
+                                avatarUrl: contactAvatar,
+                              })
+                            }
+                          />
+                          {contact.isCloud && (
+                            <span
+                              className="w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#0D1119] absolute -bottom-0.5 -right-0.5"
+                              title="Conectado en nube"
+                            />
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p
+                              className={`text-sm truncate ${
+                                isPending
+                                  ? 'font-bold text-white'
+                                  : 'font-semibold text-slate-200'
+                              }`}
+                            >
+                              {contact.name}
+                            </p>
+                            {timeLabel && (
+                              <span
+                                className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                                  isPending ? 'text-[#33C1FF] font-semibold' : 'text-slate-500'
+                                }`}
+                              >
+                                {timeLabel}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <p
+                              className={`text-xs truncate ${
+                                isPending ? 'text-slate-200 font-medium' : 'text-slate-400'
+                              }`}
+                            >
+                              {contact.latestMessage ? contact.latestPreview : contact.subtitle}
+                            </p>
+
+                            {unreadCount > 0 ? (
+                              <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#00A8FF] text-[#04070D] text-[11px] font-mono font-bold tabular-nums flex items-center justify-center shrink-0">
+                                {unreadCount}
+                              </span>
+                            ) : contact.hasMemberReplyWaiting ? (
+                              <span className="w-2 h-2 rounded-full bg-[#00A8FF] shrink-0" />
+                            ) : null}
+                          </div>
+
+                          {contact.memberCode &&
+                            (contact.latestMessage ||
+                              (contact.otherCoachCount > 0 && contact.activeCoachCount === 0)) && (
+                              <p className="text-[10px] font-mono text-slate-500 truncate">
+                                {contact.memberCode}
+                                {contact.otherCoachCount > 0 && contact.activeCoachCount === 0
+                                  ? ` · ${contact.otherCoachCount} msg con otro coach`
+                                  : ''}
+                              </p>
+                            )}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </aside>
+
+            {/* RIGHT PANE: ACTIVE CONVERSATION WINDOW */}
+            <div
+              className={`lg:col-span-8 flex flex-col bg-[#06080D] ${
+                mobileChatViewOpen ? 'flex' : 'hidden lg:flex'
+              }`}
+            >
+              {activeChatContact ? (
+                <CoachMessageThread
+                  fillHeight
+                  viewerRole="coach"
+                  coach={activeCoach}
+                  memberId={activeChatContact.threadMemberId}
+                  memberName={activeChatContact.name}
+                  memberAvatar={
+                    activeChatMemberDossier?.avatarUrl ||
+                    activeChatContact.avatarUrl ||
+                    undefined
+                  }
+                  messages={directMessages}
+                  onSendMessage={onSendDirectMessage}
+                  availableRoutines={coachRoutines}
+                  onShareRoutineToMember={(routine) => {
+                    const targetUid =
+                      activeChatMemberRecord?.uid || activeChatContact.threadMemberId;
+                    if (
+                      routine.targetMemberId &&
+                      routine.targetMemberId !== 'all' &&
+                      routine.targetMemberId !== targetUid
+                    ) {
+                      onSendCoachRoutine({
+                        ...routine,
+                        id: `routine_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                        targetMemberId: targetUid,
+                        targetMemberName: activeChatContact.name,
+                        targetMemberCode: activeChatContact.memberCode,
+                        sentAt: 'Hoy',
+                        isNew: true,
+                      });
+                    }
+                  }}
+                  completedWorkouts={liveWorkoutLogs
+                    .filter((log) => {
+                      const targetUid =
+                        activeChatMemberRecord?.uid || activeChatContact.threadMemberId;
+                      return (
+                        log.memberId === targetUid ||
+                        (log.memberName || '').trim().toLowerCase() ===
+                          activeChatContact.name.trim().toLowerCase()
+                      );
+                    })
+                    .map((log) => ({
+                      id: log.id,
+                      title: log.title,
+                      dateLabel: log.dateIso,
+                      dateIso: log.dateIso,
+                      totalVolumeKg: log.totalVolumeKg,
+                      totalSets: log.totalSets,
+                      durationMin: log.durationMin,
+                    }))}
+                  interlocutorSubtitle={activeChatContact.subtitle}
+                  interlocutorStatusLabel={
+                    activeChatContact.isCloud
+                      ? `Conectado en la app · ${activeChatContact.memberCode || 'Socio'}`
+                      : activeChatContact.subtitle
+                  }
+                  isInterlocutorOnline={activeChatContact.isCloud}
+                  onOpenProfile={
+                    activeChatMemberDossier
+                      ? () => setShowChatDossierModal(true)
+                      : undefined
+                  }
+                  onBackMobile={() => setMobileChatViewOpen(false)}
+                  onMarkThreadRead={(lastMsgId) =>
+                    handleMarkCoachThreadRead(activeChatContact.threadMemberId, lastMsgId)
+                  }
+                  isCloudConnected={Boolean(authUser && isLiveAdmin)}
+                  cloudStatusHint={
+                    authUser && isLiveAdmin
+                      ? undefined
+                      : authUser
+                        ? `Sesión ${authUser.email} sin permisos de Coach. Entra con ${primaryGymEmail}.`
+                        : `Conecta ${primaryGymEmail} para sincronizar mensajes en tiempo real.`
+                  }
+                  onConnectGoogle={onSignInGoogle}
+                  notificationPermission={notificationPermission}
+                  onRequestNotificationPermission={onRequestNotificationPermission}
+                  onTestNotification={onTestNotification}
+                />
+              ) : (
+                <div className="flex-1 flex items-center justify-center p-8 text-center">
+                  <p className="text-sm text-slate-400">
+                    Selecciona un socio de la lista para abrir su conversación.
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        </>
       )}
 
       {/* MAIN 2-COLUMN WORKSPACE: LEFT = 4-STEP BUILDER · RIGHT = LIVE CHATS + SUMMARY + SENT HISTORY */}
@@ -2038,15 +2283,22 @@ export const CoachRoutineBuilder: React.FC<CoachRoutineBuilderProps> = ({
                 coach={activeCoach}
                 memberId={activeChatContact.threadMemberId}
                 memberName={activeChatContact.name}
+                memberAvatar={
+                  activeChatMemberDossier?.avatarUrl ||
+                  activeChatContact.avatarUrl ||
+                  undefined
+                }
                 messages={directMessages}
                 onSendMessage={onSendDirectMessage}
+                availableRoutines={coachRoutines}
+                isInterlocutorOnline={activeChatContact.isCloud}
                 isCloudConnected={Boolean(authUser && isLiveAdmin)}
                 cloudStatusHint={
                   authUser && isLiveAdmin
-                    ? `En directo (${authUser.email}) · Lee, escucha audios y responde aquí mismo.`
+                    ? undefined
                     : authUser
                       ? `Cuenta ${authUser.email} sin acceso Coach. Entra con ${primaryGymEmail}.`
-                      : `Conecta Google (${primaryGymEmail}) para recibir mensajes y audios reales.`
+                      : `Conecta Google (${primaryGymEmail}) para recibir mensajes reales.`
                 }
                 onConnectGoogle={onSignInGoogle}
                 notificationPermission={notificationPermission}

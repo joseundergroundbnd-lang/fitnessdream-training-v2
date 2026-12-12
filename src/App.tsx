@@ -46,6 +46,7 @@ import {
   LiquidGlassDockBar,
 } from './components/ui/liquid-glass-nav';
 import { WorkoutView } from './components/WorkoutView';
+import { formatMessageInboxPreview } from './utils/chatSystem';
 import {
   BOOTSTRAPPED_OWNER_EMAIL,
   OFFICIAL_GYM_EMAIL,
@@ -2374,9 +2375,11 @@ export default function App() {
       senderName: lm.senderName,
       kind: lm.kind,
       text: lm.text,
-      audioUrl: lm.audioDataUrl,
+      audioUrl: lm.kind === 'audio' ? lm.audioDataUrl : undefined,
       audioDurationSec: lm.audioDurationSec,
       audioLabel: lm.kind === 'audio' ? lm.text : undefined,
+      attachmentUrl: lm.kind === 'text' ? lm.audioDataUrl : undefined,
+      createdAtMs: lm.createdAtMs,
       timestampLabel: lm.timestampLabel,
     }));
     const liveIds = new Set(mappedLive.map((m) => m.id));
@@ -6112,6 +6115,7 @@ export default function App() {
     const created: DirectMessage = {
       ...baseMsg,
       id: msgId,
+      createdAtMs: now.getTime(),
       timestampLabel: timeLabel,
     };
 
@@ -6162,8 +6166,14 @@ export default function App() {
         kind: msg.kind,
         text: msg.kind === 'audio' ? msg.audioLabel || msg.text : msg.text,
         audioDataUrl:
-          msg.audioUrl && msg.audioUrl.startsWith('data:') ? msg.audioUrl : undefined,
+          msg.kind === 'audio' && msg.audioUrl && msg.audioUrl.startsWith('data:')
+            ? msg.audioUrl
+            : undefined,
         audioDurationSec: msg.audioDurationSec,
+        attachmentDataUrl:
+          msg.kind === 'text' && msg.attachmentUrl && msg.attachmentUrl.startsWith('data:')
+            ? msg.attachmentUrl
+            : undefined,
       });
 
       // Ensure sender device stays subscribed for replies if permission is already granted
@@ -6182,7 +6192,7 @@ export default function App() {
       const pushBody =
         msg.kind === 'audio'
           ? `Nota de voz (${Math.max(1, Math.round(msg.audioDurationSec ?? 5))}s). Pulsa para escucharla.`
-          : (msg.text || 'Nuevo mensaje en FitnessDreams').slice(0, 140);
+          : formatMessageInboxPreview(created).slice(0, 140);
       const targetUrl = isCoachSender
         ? '/'
         : isReceptionThread
@@ -7662,6 +7672,11 @@ export default function App() {
                   liveWorkoutLogs,
                   authUser?.uid
                 ).filter((w) => w.dateIso === formatLocalDateIso())}
+                allCompletedWorkouts={mergeMemberWorkoutsWithCloudLogs(
+                  state.completedWorkouts,
+                  liveWorkoutLogs,
+                  authUser?.uid
+                )}
                 onViewTodayInRing={() => {
                   setRequestedRingDateIso(formatLocalDateIso());
                   setActiveTab('inicio');

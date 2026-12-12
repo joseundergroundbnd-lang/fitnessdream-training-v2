@@ -2863,6 +2863,7 @@ export async function sendLiveMessage(params: {
   text?: string;
   audioDataUrl?: string;
   audioDurationSec?: number;
+  attachmentDataUrl?: string;
 }): Promise<void> {
   const msgId = sanitizeId(
     params.id || `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
@@ -2900,6 +2901,13 @@ export async function sendLiveMessage(params: {
     }
     payload.audioDataUrl = params.audioDataUrl;
     payload.audioDurationSec = Math.min(120, Math.max(1, Math.round(Number(params.audioDurationSec ?? 5))));
+  } else if (params.attachmentDataUrl && params.attachmentDataUrl.startsWith('data:')) {
+    if (params.attachmentDataUrl.length > 345000) {
+      throw new Error(
+        'El archivo adjunto supera el límite de envío rápido en la nube (250 KB). Reduce su tamaño e inténtalo de nuevo.'
+      );
+    }
+    payload.audioDataUrl = params.attachmentDataUrl;
   }
 
   try {

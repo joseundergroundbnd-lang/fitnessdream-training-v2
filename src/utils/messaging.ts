@@ -1,4 +1,5 @@
 import type { DirectMessage } from '../types/gym';
+import { formatMessageInboxPreview } from './chatSystem';
 
 export const MAX_AUDIO_RECORDING_SECONDS = 45;
 export const MAX_FIRESTORE_AUDIO_DATAURL_CHARS = 340_000;
@@ -9,6 +10,7 @@ export interface DirectoryMemberLike {
   name: string;
   memberCode: string;
   tier: string;
+  avatarUrl?: string;
   isRealMember?: boolean;
   isCloud?: boolean;
 }
@@ -20,12 +22,14 @@ export interface CoachChatContact {
   name: string;
   subtitle: string;
   memberCode?: string;
+  avatarUrl?: string;
   isCloud: boolean;
   isRealMember: boolean;
   activeCoachCount: number;
   otherCoachCount: number;
   totalCount: number;
   latestMessage?: DirectMessage;
+  latestPreview: string;
   hasMemberReplyWaiting: boolean;
   latestOrder: number;
 }
@@ -83,11 +87,6 @@ export function validateAudioPayload(dataUrl: string): {
   return { valid: true };
 }
 
-/**
- * Unifies registered directory members AND any real member who has sent a direct message
- * (even if their /members profile document hasn't synced yet or uses a different walk-in ID),
- * sorting members with pending incoming messages straight to the top of the coach inbox.
- */
 export function buildCoachChatContacts(params: {
   directoryMembers: DirectoryMemberLike[];
   directMessages: DirectMessage[];
@@ -97,7 +96,6 @@ export function buildCoachChatContacts(params: {
   const { directoryMembers, directMessages, activeCoachId, authUid } = params;
   const byThreadId = new Map<string, CoachChatContact>();
 
-  // 1. Seed from directory members
   for (const member of directoryMembers) {
     const threadMemberId = authUid && member.uid === authUid ? 'current-user' : member.uid;
     if (!byThreadId.has(threadMemberId)) {
@@ -108,24 +106,24 @@ export function buildCoachChatContacts(params: {
         name: member.name,
         subtitle: `${member.memberCode} · ${member.tier}`,
         memberCode: member.memberCode,
+        avatarUrl: member.avatarUrl,
         isCloud: Boolean(member.isCloud),
         isRealMember: Boolean(member.isRealMember || member.isCloud),
         activeCoachCount: 0,
         otherCoachCount: 0,
         totalCount: 0,
+        latestPreview: 'Sin mensajes todavía',
         hasMemberReplyWaiting: false,
         latestOrder: -1,
       });
     }
   }
 
-  // 2. Scan every message so no sender (e.g. Unai Martínez) is ever orphaned or invisible
   directMessages.forEach((msg, index) => {
     const msgMemberId = msg.memberId;
     let contact = byThreadId.get(msgMemberId);
 
     if (!contact) {
-      // Try matching by normalized name against an existing walk-in member that has no cloud messages yet
       const senderKey =
         msg.senderRole === 'member' ? normalizeNameKey(msg.senderName) : '';
       const matchedDirectory = senderKey
@@ -148,25 +146,33 @@ export function buildCoachChatContacts(params: {
           ? `${matchedDirectory.memberCode} · Chat en directo`
           : 'Socio conectado · Chat en directo',
         memberCode: matchedDirectory?.memberCode,
+        avatarUrl:
+          matchedDirectory?.avatarUrl ||
+          (msg.senderRole === 'member' ? msg.senderAvatar : undefined),
         isCloud: true,
         isRealMember: true,
         activeCoachCount: 0,
         otherCoachCount: 0,
         totalCount: 0,
+        latestPreview: 'Sin mensajes todavía',
         hasMemberReplyWaiting: false,
         latestOrder: -1,
       };
       byThreadId.set(msgMemberId, contact);
     }
 
+    if (!contact.avatarUrl && msg.senderRole === 'member' && msg.senderAvatar) {
+      contact.avatarUrl = msg.senderAvatar;
+    }
+
     contact.totalCount += 1;
     if (msg.coachId === activeCoachId) {
       contact.activeCoachCount += 1;
       contact.latestMessage = msg;
+      contact.latestPreview = formatMessageInboxPreview(msg);
       contact.latestOrder = index;
       contact.hasMemberReplyWaiting = msg.senderRole === 'member';
       if (msg.senderRole === 'member' && msg.senderName.trim()) {
-        // Keep fresh member name if contact was synthesized
         if (contact.name === 'Socio FitnessDreams') {
           contact.name = msg.senderName.trim();
         }
@@ -175,12 +181,12 @@ export function buildCoachChatContacts(params: {
       contact.otherCoachCount += 1;
       if (!contact.latestMessage) {
         contact.latestMessage = msg;
+        contact.latestPreview = formatMessageInboxPreview(msg);
         contact.latestOrder = index;
       }
     }
   });
 
-  // 3. Sort: pending member messages for active coach first, then active coach chats, then other coach chats, then cloud/real members
   return Array.from(byThreadId.values()).sort((a, b) => {
     if (a.hasMemberReplyWaiting !== b.hasMemberReplyWaiting) {
       return a.hasMemberReplyWaiting ? -1 : 1;
